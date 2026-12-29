@@ -1,0 +1,6 @@
+Package {
+    name: "bloodrig"
+    version: "0.9.0"
+    entry: "bloodrig.main"
+    ffi: Ffi { symbols: ["bloodrig_*"] }
+}

@@ -1,0 +1,40 @@
+/// A model as one web page: it opens anywhere, needs no other files and asks nothing from the internet.
+namespace bloodrig
+
+pub fn view_page(name: str, glb: [u8]) -> str {
+    let safe = name.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;").replace("\\", "").replace("`", "")
+    VIEWER.replace("@@NAME@@", safe).replace("@@DATA@@", std.enc.base64_str(glb, std.enc.Base64.Standard))
+}
+
+priv fn b64(v: [u8]) -> str { std.enc.base64_str(v, std.enc.Base64.Standard) }
+
+/// Pictures a second of a movement; the page glides between them.
+const PAGE_FPS: f32 = 20.0
+
+/// A figure as a page that draws it itself, with the light and the surfaces of its recipe, like the pictures.
+pub fn figure_page(c: Character) -> str fails { SpecError } {
+    let (shots, counts) = page_moments(c)
+    let f = figure_from(c, shots.view_of())?
+    let far = if c.style.backdrop is .Some(b) { "[${b.r},${b.g},${b.b}]" } else { "null" }
+    let safe = c.name.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;").replace("\\", "").replace("`", "")
+    FIGURE_PAGE.replace("@@NAME@@", safe).replace("@@INDEX@@", "{\"index\":${f.index},\"counts\":$counts,\"backdrop\":$far}".replace("<", "\\u003c"))
+        .replace("@@POINTS@@", b64(f.points.view_of())).replace("@@TRIS@@", b64(f.tris.view_of())).replace("@@BONES@@", b64(f.bones.view_of()))
+}
+
+/// Moments of every clip for a page, and how many of each as JSON.
+priv fn page_moments(c: Character) -> (Vec<ShotInput>, str) {
+    let shots: Vec<ShotInput> = []
+    let counts = "{"
+    for name in clips_of(c) {
+        let n = std.f32.min(64.0, std.f32.max(2.0, std.f32.ceil((clip_frames(c, name) - 1u64).to_f32() / ANIM_FPS * PAGE_FPS))).to_i32()
+        for i in 0i32..n { shots.push(ShotInput { clip: name.clone(), at: i, of: n }) }
+        counts.push("${if counts.len() > 1u64 { "," } else { "" }}\"${json_esc(name)}\":$n")
+    }
+    counts.push("}")
+    (shots, counts)
+}
+
+test "page: nothing of a name gets out" {
+    let p = view_page("<b>\"x", [1u8, 2u8, 3u8])
+    assert p.contains("&lt;b>") && !p.contains("<b>") && p.contains("AQID")
+}

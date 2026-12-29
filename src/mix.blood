@@ -1,0 +1,415 @@
+/// Recipes made from recipes: a crowd in which nobody is the same, something between two of them, and a lighter version. They
+/// come out as plain recipes again, so anybody can read, change and share them.
+namespace bloodrig
+
+/// Any JSON; a number keeps its value, words and the rest stay as they were written.
+pub enum Tree {
+    Number(f64)
+    Text(str)
+    List(Vec<Tree>)
+    Fields(Vec<Entry>)
+}
+
+pub struct Entry {
+    pub key: str
+    pub value: Tree
+}
+
+pub fn tree_of(text: str) -> Tree fails { SpecError } {
+    match try { grow(std.json.Cursor.new(text))? } {
+        .Ok(t) => t
+        .Err(e) => fail bad("JSON decode failed: $e")
+    }
+}
+
+priv fn grow(c: std.json.Cursor) -> Tree fails { std.json.Bad } {
+    let raw = std.text.from_utf8_lossy(c.raw()?).trim().clone()
+    if raw.starts_with("{") {
+        let out: Vec<Entry> = []
+        let walk = c
+        while true {
+            let next = walk.next_field()?
+            let .Some(f) = next else { break }
+            out.push(Entry { key: f.key_str()?, value: grow(f.value)? })
+        }
+        return .Fields(out)
+    }
+    if raw.starts_with("[") {
+        let out: Vec<Tree> = []
+        let walk = c
+        while true {
+            let next = walk.next_elem()?
+            let .Some(q) = next else { break }
+            out.push(grow(q)?)
+        }
+        return .List(out)
+    }
+    if raw.starts_with("\"") || raw == "true" || raw == "false" || raw == "null" { return .Text(raw) }
+    .Number(c.as_f64()?)
+}
+
+pub fn text_of_tree(t: Tree) -> str {
+    match t {
+        .Number(v) => {
+            // four places are finer than anybody sees, and keep a recipe readable
+            let r = std.f64.round(v * 10000.0) / 10000.0
+            if r == std.f64.floor(r) && std.f64.abs(r) < 1.0e9 { "${r.to_i64()}" } else { "$r" }
+        }
+        .Text(s) => s.clone()
+        .List(all) => {
+            let s = "["
+            for i in 0u64..all.len() { s.push("${if i > 0u64 { "," } else { "" }}${text_of_tree(all[i])}") }
+            s.push("]")
+            s
+        }
+        .Fields(all) => {
+            let s = "{"
+            for i in 0u64..all.len() { s.push("${if i > 0u64 { "," } else { "" }}\"${json_esc(all[i].key)}\":${text_of_tree(all[i].value)}") }
+            s.push("}")
+            s
+        }
+    }
+}
+
+priv fn field_of(t: Tree, key: str) -> Option<Tree> {
+    if t is .Fields(all) { for e in all { if e.key == key { return .Some(e.value.clone()) } } }
+    .None
+}
+
+priv fn number_in(t: Tree, key: str) -> Option<f64> { if field_of(t, key) is .Some(v) && v is .Number(n) { .Some(n) } else { .None } }
+
+/// The word of a field without its quotes, or nothing.
+priv fn word_in(t: Tree, key: str) -> str { if field_of(t, key) is .Some(v) && v is .Text(s) && s.starts_with("\"") { s[1u64..s.len() - 1u64].clone() } else { "" } }
+
+priv fn with_field(t: Tree, key: str, value: Tree) -> Tree {
+    let .Fields(all) = t else { return t.clone() }
+    let out: Vec<Entry> = []
+    let there = false
+    for e in all {
+        if e.key == key {
+            there = true
+            out.push(Entry { key: key.clone(), value: value.clone() })
+        } else { out.push(e.clone()) }
+    }
+    if !there { out.push(Entry { key: key.clone(), value: value.clone() }) }
+    .Fields(out)
+}
+
+priv fn quoted(s: str) -> Tree { .Text("\"${json_esc(s)}\"") }
+
+// ---- by chance, but the same for the same seed
+
+priv struct Dice { at: u64 }
+
+@overflow(wrap)
+priv fn roll(mut d: Dice) -> f64 {
+    d.at = d.at.wrapping_add(11400714819323198485u64)
+    let z = d.at
+    z = (z ^ (z >> 30u32)).wrapping_mul(13787848793156543929u64)
+    z = (z ^ (z >> 27u32)).wrapping_mul(10723151780598845931u64)
+    z = z ^ (z >> 31u32)
+    (z >> 12u32).to_f64() / 4503599627370496.0
+}
+
+/// Mostly near 0, never further than 1.
+priv fn swerve(mut d: Dice) -> f64 { (roll(mut d) + roll(mut d) + roll(mut d)) * 2.0 / 3.0 - 1.0 }
+
+priv fn kept_in(v: f64, lo: f64, hi: f64) -> f64 { if v < lo { lo } else if v > hi { hi } else { v } }
+
+priv fn shaded(v: u8, k: f64) -> u8 { kept_in(v.to_f64() * k + 0.5, 0.0, 255.0).to_u8() }
+
+/// A colour a little warmer or colder, lighter or darker.
+priv fn redyed(c: Rgb, warm: f64, light: f64, own: f64) -> Rgb {
+    let k = 1.0 + light + own
+    Rgb { r: shaded(c.r, k * (1.0 + warm)), g: shaded(c.g, k * (1.0 + warm * 0.15)), b: shaded(c.b, k * (1.0 - warm)) }
+}
+
+priv fn color_text(c: Rgb) -> Tree { .Text("\"#${hex_of(c)}\"") }
+
+priv struct Knob {
+    key: str
+    v: f64
+    by: f64
+    lo: f64
+    hi: f64
+}
+
+priv fn knob(key: str, v: f64, by: f64, lo: f64, hi: f64) -> Knob { Knob { key: key.clone(), v, by, lo, hi } }
+
+priv struct Dye {
+    key: str
+    c: Rgb
+    own: f64
+}
+
+/// One of a crowd: `recipe` with other measures, colours and wear. `amount` 1 = brothers and sisters, 2 = far cousins.
+pub fn one_of_many(recipe: str, seed: u64, index: u64, amount: f64) -> str needs { std.tasks.Tasks } fails { SpecError } {
+    if is_skill(recipe) { fail bad("a crowd is made of characters, monsters, creatures or things, not of skills") }
+    let whole = tree_of(recipe)?
+    let much = amount
+    // what goes too far gets less of it
+    for _i in 0i32..5i32 {
+        let t = text_of_tree(another(whole, recipe, seed, index, much)?)
+        if fault_of(t) is .None { return t }
+        much *= 0.5
+    }
+    text_of_tree(with_field(whole, "name", quoted("${name_in(whole)}_${index + 1u64}")))
+}
+
+priv fn name_in(t: Tree) -> str { let n = word_in(t, "name"); if n.is_empty() { "somebody" } else { n } }
+
+priv fn another(whole: Tree, recipe: str, seed: u64, index: u64, k: f64) -> Tree fails { SpecError } {
+    let d = Dice { at: seed.wrapping_mul(1000003u64).wrapping_add(index.wrapping_mul(7919u64)) }
+    let _ = roll(mut d)
+    let warm = swerve(mut d) * 0.24 * k
+    let light = swerve(mut d) * 0.30 * k
+    let big = 1.0 + swerve(mut d) * 0.20 * k
+    let bulk = 1.0 + swerve(mut d) * 0.26 * k
+    let t = with_field(whole, "name", quoted("${name_in(whole)}_${index + 1u64}"))
+    let kind = word_in(whole, "kind")
+    if kind.is_empty() || kind == "character" {
+        // the preset says what is not in the recipe, so read what it comes to
+        let s = parse_recipe_json(recipe)?
+        let b = s.body
+        let body = field_of(whole, "body") ?? .Fields([])
+        let knobs: Vec<Knob> = [knob("height", b.height.to_f64(), big, 0.3, 8.0), knob("head_scale", b.head_scale.to_f64(), 2.0 - big, 0.3, 2.0), knob("shoulder_width", b.shoulder_width.to_f64(), bulk, 0.5, 2.4), knob("chest_depth", b.chest_depth.to_f64(), bulk, 0.5, 2.4), knob("waist_width", b.waist_width.to_f64(), bulk, 0.5, 2.4), knob("arm_thick", b.arm_thick.to_f64(), bulk, 0.4, 2.4), knob("leg_thick", b.leg_thick.to_f64(), bulk, 0.4, 2.4), knob("arm_length", b.arm_length.to_f64(), 1.0, 0.6, 2.2), knob("leg_length", b.leg_length.to_f64(), 1.0, 0.5, 3.2), knob("torso_length", b.torso.to_f64(), 1.0, 0.7, 1.8), knob("hand_scale", b.hand_scale.to_f64(), 1.0, 0.5, 2.2), knob("foot_scale", b.foot_scale.to_f64(), 1.0, 0.5, 2.2)]
+        for q in knobs { body = with_field(body, q.key, .Number(kept_in(q.v * q.by * (1.0 + swerve(mut d) * 0.07 * k), q.lo, q.hi))) }
+        body = with_field(body, "hunch", .Number(kept_in(b.hunch.to_f64() + swerve(mut d) * 0.09 * k, -0.2, 0.5)))
+        t = with_field(t, "body", body)
+        let look = field_of(whole, "look") ?? .Fields([])
+        let l = s.look
+        let dyes: Vec<Dye> = [Dye { key: "primary", c: l.primary, own: 0.16 }, Dye { key: "secondary", c: l.secondary, own: 0.16 }, Dye { key: "cloth", c: l.cloth, own: 0.45 }, Dye { key: "leather", c: l.leather, own: 0.35 }, Dye { key: "skin", c: l.skin, own: 0.14 }, Dye { key: "hair", c: l.hair, own: 0.35 }, Dye { key: "metal", c: l.metal, own: 0.10 }, Dye { key: "trim", c: l.trim, own: 0.10 }]
+        for q in dyes { look = with_field(look, q.key, color_text(redyed(q.c, warm, light, swerve(mut d) * q.own * k))) }
+        if l.head == "human" && l.helmet == "bare" && word_in(look, "hair_style").is_empty() && l.hair_style != "none" && l.hair_style != "snakes" {
+            let styles = ["short", "long", "bun", "ponytail", "mohawk"]
+            if roll(mut d) < 0.6 * k { look = with_field(look, "hair_style", quoted(styles[kept_in(roll(mut d) * 5.0, 0.0, 4.0).to_u64()])) }
+        }
+        if l.beard != "none" && word_in(look, "beard").is_empty() {
+            let beards = ["short", "full", "braided"]
+            if roll(mut d) < 0.6 * k { look = with_field(look, "beard", quoted(beards[kept_in(roll(mut d) * 3.0, 0.0, 2.0).to_u64()])) }
+        }
+        // what the recipe leaves to its preset may be another one of the same sort
+        if roll(mut d) < 0.55 * k && word_in(look, "pauldrons").is_empty() && l.pauldrons != "none" { look = with_field(look, "pauldrons", quoted(one_word(["light", "heavy", "spiked"], mut d))) }
+        if roll(mut d) < 0.6 * k && word_in(look, "weapon_r").is_empty() && is_in(l.weapon_r, "sword|battleaxe|warhammer|spear|dagger") {
+            let w = if l.weapon_l == "none" { one_word(["sword", "battleaxe", "warhammer", "spear", "greatsword"], mut d) } else { one_word(["sword", "warhammer", "spear", "dagger"], mut d) }
+            look = with_field(look, "weapon_r", quoted(w))
+        }
+        if roll(mut d) < 0.25 * k && word_in(look, "helmet").is_empty() && l.helmet == "bare" && l.head == "human" { look = with_field(look, "helmet", quoted(one_word(["horned", "hood"], mut d))) }
+        if roll(mut d) < 0.25 * k && field_of(look, "torn").is_none() { look = with_field(look, "torn", .Text("true")) }
+        t = with_field(t, "look", look)
+        if field_of(whole, "face").is_none() { t = with_field(t, "face", .Fields([Entry { key: "anger", value: .Number(kept_in(swerve(mut d) * 0.5 * k, -1.0, 1.0)) }, Entry { key: "smile", value: .Number(kept_in(swerve(mut d) * 0.5 * k, -1.0, 1.0)) }, Entry { key: "lift", value: .Number(kept_in(swerve(mut d) * 0.6 * k, -1.0, 1.0)) }])) }
+    } else if kind != "outfit" {
+        if kind == "monster" {
+            let knobs: Vec<Knob> = [knob("size", 1.0, big, 0.05, 20.0), knob("bulk", 1.0, bulk, 0.5, 2.0), knob("head", 1.0, 1.0 + swerve(mut d) * 0.10 * k, 0.4, 2.0), knob("legs", 1.0, 1.0 + swerve(mut d) * 0.10 * k, 0.5, 2.2)]
+            for q in knobs { t = with_field(t, q.key, .Number(kept_in((number_in(whole, q.key) ?? 1.0) * q.by, q.lo, q.hi))) }
+        } else if number_in(whole, "height") is .Some(h) { t = with_field(t, "height", .Number(h * big)) }
+    }
+    for key in COLORS.split("|") {
+        let hex = word_in(whole, key)
+        if hex.starts_with("#") && key != "glow" { t = with_field(t, key, color_text(redyed(parse_hex_rgb(hex)?, warm, light, swerve(mut d) * 0.12 * k))) }
+    }
+    let style = field_of(whole, "style") ?? .Fields([])
+    style = with_field(style, "wear", .Number(kept_in((number_in(style, "wear") ?? 0.12) + swerve(mut d) * 0.35 * k, 0.0, 1.0)))
+    if number_in(style, "crack_glow") is .Some(g) { style = with_field(style, "crack_glow", .Number(kept_in(g * (1.0 + swerve(mut d) * 0.5 * k), 0.0, 6.0))) }
+    t = with_field(t, "style", style)
+    if field_of(whole, "parts") is .Some(p) && p is .List(all) {
+        let out: Vec<Tree> = []
+        for q in all { out.push(other_part(q, mut d, warm, light, k)?) }
+        t = with_field(t, "parts", .List(out))
+    }
+    t
+}
+
+priv fn one_word(all: [str], mut d: Dice) -> str { all[kept_in(roll(mut d) * all.len().to_f64(), 0.0, all.len().to_f64() - 1.0).to_u64()].clone() }
+
+/// A part a bit larger or smaller, longer or shorter; what a body stands on keeps its place.
+priv fn other_part(q: Tree, mut d: Dice, warm: f64, light: f64, k: f64) -> Tree fails { SpecError } {
+    let role = word_in(q, "role")
+    let t = q.clone()
+    let long = 1.0 + swerve(mut d) * 0.22 * k
+    let fat = 1.0 + swerve(mut d) * 0.14 * k
+    let hex = word_in(q, "color")
+    let own = swerve(mut d) * 0.07 * k
+    if hex.starts_with("#") && word_in(q, "stuff") != "glow" { t = with_field(t, "color", color_text(redyed(parse_hex_rgb(hex)?, warm, light, own))) }
+    if number_in(q, "crag") is .Some(c) { t = with_field(t, "crag", .Number(kept_in(c * (1.0 + swerve(mut d) * 0.6 * k), 0.0, 2.0))) }
+    if number_in(q, "crack_glow") is .Some(c) { t = with_field(t, "crack_glow", .Number(kept_in(c * (1.0 + swerve(mut d) * 0.5 * k), 0.0, 6.0))) }
+    if field_of(q, "radii") is .Some(r) { t = with_field(t, "radii", scaled(r, fat)) }
+    if field_of(q, "widths") is .Some(r) { t = with_field(t, "widths", scaled(r, fat)) }
+    let shape = word_in(q, "shape")
+    if role.is_empty() || role == "detail" {
+        if shape.is_empty() || shape == "tube" { if field_of(q, "points") is .Some(p) { t = with_field(t, "points", stretched(p, long)) } }
+        if (shape == "rock" || shape == "slab" || shape == "ball") && word_in(q, "stuff") != "glow" { if field_of(q, "size") is .Some(z) { t = with_field(t, "size", scaled(z, fat)) } }
+    }
+    t
+}
+
+priv fn scaled(t: Tree, k: f64) -> Tree {
+    match t {
+        .Number(v) => .Number(v * k)
+        .List(all) => .List([scaled(e, k) for e in all])
+        _ => t.clone()
+    }
+}
+
+/// Points further from or nearer to the first one, so it stays where it grows.
+priv fn stretched(t: Tree, k: f64) -> Tree {
+    let .List(all) = t else { return t.clone() }
+    if all.len() == 0u64 { return t.clone() }
+    let first = all[0].clone()
+    .List([between_trees(first, e, k) for e in all])
+}
+
+// ---- between two
+
+/// `a` at 0, `b` at 1; numbers and colours glide, words change half way.
+priv fn between_trees(a: Tree, b: Tree, t: f64) -> Tree {
+    if a is .Number(x) && b is .Number(y) { return .Number(x + (y - x) * t) }
+    if a is .List(x) && b is .List(y) && x.len() == y.len() { return .List([between_trees(x[i], y[i], t) for i in 0u64..x.len()]) }
+    if a is .Text(x) && b is .Text(y) && x.starts_with("\"#") && y.starts_with("\"#") {
+        let c: Option<Rgb> = try { parse_hex_rgb(x[1u64..x.len() - 1u64])? }
+        let d: Option<Rgb> = try { parse_hex_rgb(y[1u64..y.len() - 1u64])? }
+        if c is .Some(p) && d is .Some(q) { return color_text(mix(p, q, t.to_f32())) }
+    }
+    if t < 0.5 { a.clone() } else { b.clone() }
+}
+
+/// A recipe on the way from one to the other, `t` 0..1. Both are of one kind; what only one has shrinks away or grows.
+pub fn morph(from: str, to: str, t: f64) -> str needs { std.tasks.Tasks } fails { SpecError } {
+    if is_skill(from) || is_skill(to) { fail bad("morph goes between two bodies, not between skills") }
+    let a = tree_of(from)?
+    let b = tree_of(to)?
+    let k = kept_in(t, 0.0, 1.0)
+    let kind = word_in(a, "kind")
+    let other = word_in(b, "kind")
+    if (if kind.is_empty() { "character" } else { kind }) != (if other.is_empty() { "character" } else { other }) { fail bad("morph needs two recipes of one kind, not a ${if kind.is_empty() { "character" } else { kind }} and a ${if other.is_empty() { "character" } else { other }}") }
+    if kind == "outfit" { fail bad("morph cannot read an outfit; use two characters") }
+    if kind == "monster" && word_in(a, "species") != word_in(b, "species") { fail bad("morph needs two monsters of one species, not '${word_in(a, "species")}' and '${word_in(b, "species")}'") }
+    if k <= 0.0 { return text_of_tree(a) }
+    if k >= 1.0 { return text_of_tree(b) }
+    let out = if k < 0.5 { a.clone() } else { b.clone() }
+    if kind.is_empty() || kind == "character" {
+        let x = parse_recipe_json(from)?
+        let y = parse_recipe_json(to)?
+        let body = field_of(out, "body") ?? .Fields([])
+        for (key, p, q) in [
+            ("height", x.body.height, y.body.height), ("head_scale", x.body.head_scale, y.body.head_scale), ("shoulder_width", x.body.shoulder_width, y.body.shoulder_width), ("chest_depth", x.body.chest_depth, y.body.chest_depth)
+            ("waist_width", x.body.waist_width, y.body.waist_width), ("arm_length", x.body.arm_length, y.body.arm_length), ("arm_thick", x.body.arm_thick, y.body.arm_thick), ("leg_length", x.body.leg_length, y.body.leg_length)
+            ("leg_thick", x.body.leg_thick, y.body.leg_thick), ("hand_scale", x.body.hand_scale, y.body.hand_scale), ("foot_scale", x.body.foot_scale, y.body.foot_scale), ("hunch", x.body.hunch, y.body.hunch)
+            ("torso_length", x.body.torso, y.body.torso), ("gear_scale", x.body.gear, y.body.gear),
+        ] { body = with_field(body, key, .Number(p.to_f64() + (q.to_f64() - p.to_f64()) * k)) }
+        out = with_field(out, "body", body)
+        let look = field_of(out, "look") ?? .Fields([])
+        for (key, p, q) in [("primary", x.look.primary, y.look.primary), ("secondary", x.look.secondary, y.look.secondary), ("trim", x.look.trim, y.look.trim), ("cloth", x.look.cloth, y.look.cloth), ("leather", x.look.leather, y.look.leather), ("skin", x.look.skin, y.look.skin), ("hair", x.look.hair, y.look.hair), ("glow", x.look.glow, y.look.glow), ("metal", x.look.metal, y.look.metal)] {
+            look = with_field(look, key, color_text(mix(p, q, k.to_f32())))
+        }
+        out = with_field(out, "look", look)
+    } else {
+        for key in ["height", "size", "bulk", "head", "legs", "hover", "soft", "primary", "secondary", "trim", "cloth", "leather", "glow", "metal", "wood"] {
+            if field_of(a, key) is .Some(p) && field_of(b, key) is .Some(q) { out = with_field(out, key, between_trees(p, q, k)) }
+        }
+    }
+    let sa = field_of(a, "style") ?? .Fields([])
+    let sb = field_of(b, "style") ?? .Fields([])
+    let style = if k < 0.5 { sa.clone() } else { sb.clone() }
+    for n in STYLE_NUMBERS {
+        let p = number_in(sa, n.key)
+        let q = number_in(sb, n.key)
+        if p.is_none() && q.is_none() || is_in(n.key, "blend|pixels|levels|bands|detail|crack_glow|cavity|cavity_glow") && (p.is_none() || q.is_none()) { continue }
+        style = with_field(style, n.key, .Number((p ?? n.usual.to_f64()) * (1.0 - k) + (q ?? n.usual.to_f64()) * k))
+    }
+    for key in STYLE_COLORS.split("|") { if field_of(sa, key) is .Some(p) && field_of(sb, key) is .Some(q) { style = with_field(style, key, between_trees(p, q, k)) } }
+    if style is .Fields(s) && s.len() > 0u64 { out = with_field(out, "style", style) }
+    let pa: Vec<Tree> = if field_of(a, "parts") is .Some(p) && p is .List(l) { l.clone() } else { [] }
+    let pb: Vec<Tree> = if field_of(b, "parts") is .Some(p) && p is .List(l) { l.clone() } else { [] }
+    let parts = parts_between(pa, pb, k)?
+    if parts.len() > 0u64 { out = with_field(out, "parts", .List(parts)) }
+    let r = text_of_tree(out)
+    if fault_of(r) is .Some(e) { fail bad("half way these two do not make a whole one: $e") }
+    r
+}
+
+priv fn parts_between(a: Vec<Tree>, b: Vec<Tree>, k: f64) -> Vec<Tree> fails { SpecError } {
+    let taken = Vec.filled<bool>(b.len(), false)
+    let out: Vec<Tree> = []
+    for p in a {
+        let found: Option<u64> = .None
+        for i in 0u64..b.len() {
+            if found.is_some() || taken[i] || !alike(p, b[i]) { continue }
+            found = .Some(i)
+        }
+        if found is .Some(i) {
+            taken[i] = true
+            let q = if k < 0.5 { p.clone() } else { b[i].clone() }
+            for key in ["points", "radii", "widths", "at", "size", "turn", "step", "color", "color_end", "glow_end", "crack", "crack_glow", "crag", "flat", "grow", "sag", "around"] {
+                if field_of(p, key) is .Some(x) && field_of(b[i], key) is .Some(y) { q = with_field(q, key, between_trees(x, y, k)) }
+            }
+            out.push(q)
+        } else { if grown(p, 1.0 - k)? is .Some(q) { out.push(q) } }
+    }
+    for i in 0u64..b.len() { if !taken[i] { if grown(b[i], k)? is .Some(q) { out.push(q) } } }
+    out
+}
+
+/// Whether two parts are the same thing in two recipes: the same name, or without names the same place, shape and number of points.
+priv fn alike(p: Tree, q: Tree) -> bool {
+    for key in ["role", "on", "shape", "name"] { if word_in(p, key) != word_in(q, key) { return false } }
+    let n = if field_of(p, "points") is .Some(x) && x is .List(l) { l.len() } else { 0u64 }
+    let m = if field_of(q, "points") is .Some(x) && x is .List(l) { l.len() } else { 0u64 }
+    n == m
+}
+
+/// A part at `k` of its size; nothing when it would be too small to see.
+priv fn grown(p: Tree, k: f64) -> Option<Tree> fails { SpecError } {
+    let role = word_in(p, "role")
+    if !role.is_empty() && role != "detail" && role != "eye" { fail bad("only one of the two has a part with role '$role'${if word_in(p, "name").is_empty() { "" } else { " ('${word_in(p, "name")}')" }}: a body cannot grow limbs on the way. Give both the same limbs, with the same names and number of points") }
+    if k < 0.04 { return .None }
+    let q = p.clone()
+    for key in ["size", "radii", "widths"] { if field_of(p, key) is .Some(v) { q = with_field(q, key, scaled(v, k)) } }
+    if field_of(p, "points") is .Some(v) {
+        let shape = word_in(p, "shape")
+        q = with_field(q, "points", if shape == "plate" || shape == "lathe" { scaled(v, k) } else { stretched(v, k) })
+    }
+    .Some(q)
+}
+
+/// What a page asks for: one of a crowd, or something between two.
+pub fn mixed(recipe: str, wish: str) -> str needs { std.tasks.Tasks } fails { SpecError } {
+    let w = tree_of(wish)?
+    if field_of(w, "to") is .Some(to) { return morph(recipe, text_of_tree(to), number_in(w, "at") ?? 0.5)? }
+    one_of_many(recipe, kept_in(number_in(w, "seed") ?? 42.0, 0.0, 4.0e9).to_u64(), kept_in(number_in(w, "crowd") ?? 0.0, 0.0, 1.0e6).to_u64(), kept_in(number_in(w, "amount") ?? 1.0, 0.0, 4.0))?
+}
+
+// ---- lighter
+
+/// The same recipe with about `keep` of its triangles.
+pub fn lighter(recipe: str, keep: f64) -> str fails { SpecError } {
+    let t = tree_of(recipe)?
+    let s = field_of(t, "style") ?? .Fields([])
+    text_of_tree(with_field(t, "style", with_field(s, "detail", .Number(kept_in((number_in(s, "detail") ?? 1.0) * keep, 0.05, 1.0)))))
+}
+
+test "mix: a crowd is the same for the same seed, and nobody is like another" {
+    provide { std.tasks.PoolTasks } {
+        for r in ["{\"preset\": \"orc\"}", "{\"kind\": \"monster\", \"species\": \"wolf\"}", "{\"kind\":\"creature\",\"height\":1,\"parts\":[{\"role\":\"body\",\"points\":[[0,1,-0.3],[0,1,0.3]],\"radii\":[0.2]},{\"role\":\"leg\",\"points\":[[0.1,0.9,0],[0.1,0,0]],\"radii\":[0.05]},{\"points\":[[0,1.1,0],[0,1.5,0]],\"radii\":[0.05,0.01],\"color\":\"#805030\"}]}"] {
+            let a = one_of_many(r, 42u64, 0u64, 1.0)?
+            assert a == one_of_many(r, 42u64, 0u64, 1.0)?
+            assert a != one_of_many(r, 42u64, 1u64, 1.0)? && a != one_of_many(r, 43u64, 0u64, 1.0)?
+            assert fault_of(one_of_many(r, 7u64, 3u64, 3.0)?) is .None
+        }
+    }
+}
+
+test "mix: a recipe comes back as it was, and half way is half way" {
+    provide { std.tasks.PoolTasks } {
+        let r = "{\"name\":\"a \\\"b\\\"\",\"preset\":\"orc\",\"body\":{\"height\":1.5,\"tail\":true},\"parts\":[{\"shape\":\"ball\",\"size\":[0.1,0.25,-3]}]}"
+        assert text_of_tree(tree_of(r)?) == r
+        let m = morph("{\"preset\":\"goblin\",\"parts\":[{\"on\":\"head\",\"points\":[[0,0.9,0],[0,1.4,0]],\"radii\":[0.1,0.01]}]}", "{\"preset\":\"ogre\"}", 0.25)?
+        let h = number_in(field_of(tree_of(m)?, "body") ?? .Fields([]), "height") ?? 0.0
+        assert std.f64.abs(h - (1.12 * 0.75 + 2.45 * 0.25)) < 0.01 && m.contains("[0,1.275,0]")
+        assert morph("{\"preset\":\"goblin\"}", "{\"preset\":\"ogre\"}", 1.0)? == "{\"preset\":\"ogre\"}"
+        assert try { morph("{\"preset\":\"goblin\"}", "{\"kind\":\"monster\",\"species\":\"wolf\"}", 0.5)? } is .Err(_)
+        let big = make_character("{\"preset\":\"orc\"}")?
+        let small = make_character(lighter("{\"preset\":\"orc\"}", 0.2)?)?
+        assert small.mesh.tris.len() * 2u64 < big.mesh.tris.len()
+    }
+}

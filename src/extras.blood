@@ -1,0 +1,411 @@
+/// What a person can have more than a person: wings, a tail, the head of a beast, snakes for hair, or an animal under the
+/// belt. It is made with the tools for monsters and then grown onto the KayKit skeleton.
+namespace bloodrig
+
+// bones of the extra part that stand for bones of the person
+priv const AT_HIPS: u64 = 1u64
+priv const AT_CHEST: u64 = 2u64
+priv const AT_HEAD: u64 = 3u64
+
+pub fn add_extras(spec: CharacterSpec, mut skel: Skeleton, mut mesh: CharMesh) -> Plan {
+    let l = spec.look
+    let s = skel.scale
+    let look = MonsterLook { eyes: l.eyes.clone(), crown: false, horns: l.horns.clone(), wings: l.wings.clone(), spikes: false, palette: [q for q in mesh.palette], style: Style { blend: 0.0 } }
+    let c = clay(.Walk, 1.0, skel.bind_world[B_HIPS].c3, look)
+    c.plan.topple = 0.0
+    c.plan.reach = 1.1
+    let _ = bone(mut c, "chest", 1, skel.bind_world[B_CHEST].c3)
+    let _ = bone(mut c, "head", 2, skel.bind_world[B_HEAD].c3)
+    if l.lower != "legs" { lower_body(mut c, spec, s) }
+    body_done(mut c)
+    if spec.body.tail { person_tail(mut c, spec, s) }
+    in_colours(mut c, 0u64, mut mesh, look_in(spec, "legs"))
+    let from = c.m.verts.len()
+    if l.wings != "none" {
+        let w = v3_mul(warp(spec.body, .Torso, v3(0.13, 1.06, -0.27)), s)
+        put_wings(mut c, AT_CHEST, l.wings, w, s * 0.92 * std.f32.sqrt(spec.body.shoulder_width), 0.20)
+    }
+    in_colours(mut c, from, mut mesh, look_in(spec, "back"))
+    from = c.m.verts.len()
+    if l.head != "human" && l.head != "cyclops" { beast_face(mut c, spec, skel) }
+    if l.hair_style == "snakes" && l.helmet == "bare" { snake_hair(mut c, spec, s) }
+    in_colours(mut c, from, mut mesh, look_in(spec, "head"))
+    let p = graft(mut skel, mut mesh, c)
+    for i in 0u64..p.fists.len() { p.fists[i].holds = if p.fists[i].side > 0.0 { spec.own_l || l.weapon_l != "none" } else { spec.own_r || l.weapon_r != "none" } }
+    if p.face is .Some(f) {
+        let q = f
+        q.own = spec.feeling
+        p.face = .Some(q)
+    }
+    p
+}
+
+/// The same as `repaint`, for what still has to be grown onto the figure: the swatches are the figure's.
+priv fn in_colours(mut c: Clay, from: u64, mut mesh: CharMesh, l: LookSpec) {
+    let pal = palette(l)
+    for i in from..c.m.verts.len() {
+        let idx = (c.m.verts[i].u * PAL_COUNT.to_f32()).to_u32()
+        if idx >= PAL_OWN { continue }
+        let to = dyed(mut mesh, idx, pal[idx.to_u64()])
+        if to != idx { c.m.verts[i].u = pal_u(to) }
+    }
+}
+
+/// A point of the base head, in metres.
+priv fn head_m(b: BodySpec, s: f32, p: V3) -> V3 { v3_mul(warp(b, .Head, p), s) }
+
+priv fn beast_face(mut c: Clay, spec: CharacterSpec, skel: Skeleton) {
+    let l = spec.look
+    let b = spec.body
+    let s = skel.scale
+    let k = s * b.head_scale * (if l.head == "owl" || l.head == "toad" { 1.04 } else { 1.20 })
+    let o = head_m(b, s, v3(0.0, 1.430, -0.060))
+    let jaw = bone(mut c, "jaw", AT_HEAD.to_i64(), v3(o.x, o.y - 0.02 * k, o.z + 0.16 * k))
+    c.plan.jaws.push(jaw)
+    let from = c.m.verts.len()
+    put_head(mut c, l.head, AT_HEAD, jaw, o, k)
+    // the head knows a coat and a belly; a person has skin and hair
+    for i in from..c.m.verts.len() {
+        let u = c.m.verts[i].u
+        if u == pal_u(PAL_PRIMARY) { c.m.verts[i].u = pal_u(PAL_SKIN) } else if u == pal_u(PAL_SECONDARY) { c.m.verts[i].u = pal_u(PAL_HAIR) }
+    }
+    // a neck that carries it
+    let p = part()
+    let low = v3_mul(warp(b, .Torso, v3(0.0, 1.06, -0.03)), s)
+    add_limb(mut p, [v3(0.0, low.y, low.z), v3_lerp(low, o, 0.55), v3(o.x, o.y + 0.10 * k, o.z + 0.02 * k)], [0.255 * s * std.f32.sqrt(b.shoulder_width), 0.235 * s, 0.27 * k], 18, 4)
+    along(mut c, p, PAL_SKIN, [AT_CHEST, AT_HEAD], 0.10 * s, 60.0)
+    if l.mesh_style == "fur" || is_in(l.head, "wolf|bear|eagle|owl") {
+        p = part()
+        for row in 0i32..3i32 {
+            for i in 0i32..13i32 {
+                let a = (i.to_f32() + 0.5 * (row % 2).to_f32()) / 13.0 * TAU
+                let r = (0.250 + 0.030 * row.to_f32()) * s * std.f32.sqrt(b.shoulder_width)
+                let q = v3(std.f32.sin(a) * r, lerp(o.y + 0.02 * k, low.y + 0.05 * s, row.to_f32() / 2.0), std.f32.cos(a) * r - 0.02 * s)
+                add_tuft(mut p, q, v3(std.f32.sin(a) * 0.70, -1.0, std.f32.cos(a) * 0.70), 0.21 * s, 0.078 * s, 0.6)
+            }
+        }
+        on(mut c, p, PAL_HAIR, AT_CHEST, 50.0)
+    }
+    let kind = if l.horns == "curved" { "swept" } else { l.horns.clone() }
+    if kind != "none" { put_horns(mut c, AT_HEAD, kind, v3(o.x + k * 0.17, o.y + k * 0.47, o.z + k * 0.05), k * 0.85) }
+    if l.helmet == "crown" { put_crown(mut c, AT_HEAD, v3(o.x, o.y + k * 0.50, o.z + k * 0.02), k * 0.30) }
+}
+
+priv fn person_tail(mut c: Clay, spec: CharacterSpec, s: f32) {
+    let l = spec.look
+    let b = spec.body
+    let scaly = is_in(l.head, "lizard|dragon|crocodile|snake|turtle|toad") || is_in(spec.preset, "gargoyle")
+    let bushy = is_in(l.head, "wolf|cat")
+    let pts = [t_at(b, s, 0.52, -0.26), t_at(b, s, 0.42, -0.46), t_at(b, s, 0.34, -0.66), t_at(b, s, 0.36, -0.86), t_at(b, s, 0.50, -1.02)]
+    let r = s * std.f32.sqrt(b.waist_width) * (if scaly { 1.0 } else if bushy { 0.72 } else { 0.42 })
+    let j = bone_row(mut c, "tail", AT_HIPS, pts)
+    let ids = row_ids(j, 5u64)
+    c.plan.chains.push(Chain { first: j, count: 5u64, side: 0.13, lift: 0.04, lag: 0.7, phase: 0.0, strike: 0.02 })
+    let p = part()
+    let rad: [f32; 5] = if bushy { [0.09 * r, 0.14 * r, 0.17 * r, 0.14 * r, 0.02 * r] } else { [0.150 * r, 0.120 * r, 0.092 * r, 0.064 * r, 0.030 * r] }
+    add_limb(mut p, pts, rad, 14, 4)
+    along(mut c, p, PAL_SKIN, ids.view_of(), 0.07 * s, 60.0)
+    p = part()
+    if bushy {
+        add_tuft(mut p, pts[3], v3_sub(pts[4], pts[3]), 0.30 * s, 0.115 * s, 0.95)
+        on(mut c, p, PAL_HAIR, ids[4], 60.0)
+    } else if scaly {
+        let line = [Seg { at: pts[i], w: rad[i], h: rad[i] } for i in 0u64..5u64]
+        for i in 0i32..6i32 {
+            let w = seg_point(line.view_of(), 0.3 + 0.62 * i.to_f32(), 0.0, -0.008 * s, 2.2)
+            add_claw(mut p, w, v3(w.x, w.y + (0.13 - 0.012 * i.to_f32()) * s, w.z - 0.05 * s), (0.050 - 0.005 * i.to_f32()) * s, v3_zero())
+        }
+        along(mut c, p, PAL_TRIM, ids.view_of(), 0.06 * s, 40.0)
+    } else {
+        // devil, bull, goblin: a tuft or an arrow point
+        if is_in(spec.preset, "demon|imp") {
+            add_plate(mut p, [v2(-0.030 * s, 0.05 * s), v2(-0.125 * s, -0.02 * s), v2(0.0, -0.24 * s), v2(0.125 * s, -0.02 * s), v2(0.030 * s, 0.05 * s)], 0.026 * s, 0.008 * s, 0.62)
+            move_part(mut p, 0u64, m4_trs(pts[4], q_euler(PI * 0.5 + 0.9, 0.0, 0.0), v3(1.0, 1.0, 1.0)))
+            on(mut c, p, PAL_HAIR, ids[4], 40.0)
+        } else if l.head != "rat" {
+            for i in 0i32..4i32 { add_tuft(mut p, pts[4], v3(std.f32.sin(i.to_f32() * 1.57) * 0.35, 0.8, -0.7 + std.f32.cos(i.to_f32() * 1.57) * 0.35), 0.22 * s, 0.060 * s, 0.9) }
+            on(mut c, p, PAL_HAIR, ids[4], 55.0)
+        }
+    }
+}
+
+/// On the middle line of the base body, in metres.
+priv fn t_at(b: BodySpec, s: f32, y: f32, z: f32) -> V3 { v3_mul(warp(b, .Torso, v3(0.0, y, z)), s) }
+
+priv fn snake_hair(mut c: Clay, spec: CharacterSpec, s: f32) {
+    let b = spec.body
+    for i in 0i32..17i32 {
+        // rings: brow, crown, back of the head, neck
+        let ring_no: i32 = if i < 6 { 0 } else if i < 11 { 1 } else { 2 }
+        let a = if ring_no == 0 { (i.to_f32() - 2.5) * 0.44 } else if ring_no == 1 { ((i - 6).to_f32() - 2.0) * 1.05 + 0.2 } else { PI + ((i - 11).to_f32() - 2.5) * 0.50 }
+        let up = [0.62f32, 1.05, 0.12][ring_no.to_u64()]
+        let o = v3(std.f32.sin(a) * std.f32.cos(up), std.f32.sin(up), std.f32.cos(a) * std.f32.cos(up))
+        let root = v3(o.x * 0.44, 1.74 + o.y * 0.42, o.z * 0.42)
+        let w = 0.34 + 0.07 * std.f32.sin(i.to_f32() * 2.3)
+        let bend = std.f32.sin(i.to_f32() * 1.9) * 0.13
+        // those behind hang down, those in front rear up
+        let fall: f32 = if ring_no == 2 { -0.55 } else { 0.0 }
+        let p1 = v3_add(root, v3(o.x * w * 0.50 + bend, o.y * w * 0.62 + 0.10, o.z * w * 0.50))
+        let p2 = v3_add(root, v3(o.x * w * 1.10 - bend * 0.5, o.y * w * 0.80 + 0.04 + fall * 0.35, o.z * w * 1.00 + 0.04))
+        let p3 = v3_add(root, v3(o.x * w * 1.35, o.y * w * 0.62 + fall * 0.75, o.z * w * 1.12 + 0.14))
+        let pts = [head_m(b, s, root), head_m(b, s, p1), head_m(b, s, p2), head_m(b, s, p3)]
+        let k = s * b.head_scale
+        let j = bone_row(mut c, "snake${i + 1}", AT_HEAD, [pts[0], pts[1], pts[2]])
+        let ids = row_ids(j, 3u64)
+        c.plan.chains.push(Chain { first: j, count: 3u64, side: 0.21, lift: 0.12, lag: 0.8, phase: 0.23 * i.to_f32(), strike: 0.05 })
+        let p = part()
+        add_limb(mut p, pts, [0.112 * k, 0.094 * k, 0.082 * k, 0.064 * k], 11, 4)
+        along(mut c, p, PAL_HAIR, ids.view_of(), 0.05 * k, 60.0)
+        // a small flat head with eyes and a tongue
+        let e = pts[3]
+        p = part()
+        add_body(mut p, [seg(e.x, e.y, e.z - 0.06 * k, 0.066 * k, 0.056 * k), seg(e.x, e.y + 0.004 * k, e.z + 0.04 * k, 0.106 * k, 0.072 * k), seg(e.x, e.y, e.z + 0.13 * k, 0.076 * k, 0.052 * k), seg(e.x, e.y - 0.004 * k, e.z + 0.19 * k, 0.026 * k, 0.020 * k)], 12, 3, 2.3)
+        on(mut c, p, PAL_HAIR, ids[2], 60.0)
+        p = part()
+        for q in SIDES { add_ball(mut p, v3(e.x + q * 0.076 * k, e.y + 0.046 * k, e.z + 0.080 * k), 0.024 * k, 0.028 * k, 0.018 * k, 7, 5) }
+        on(mut c, p, PAL_GLOW, ids[2], 60.0)
+        p = part()
+        add_tube(mut p, [v3(e.x, e.y - 0.010 * k, e.z + 0.17 * k), v3(e.x, e.y - 0.026 * k, e.z + 0.27 * k)], [0.007 * k, 0.003 * k], 5, 1.0)
+        on(mut c, p, PAL_LIP, ids[2], 60.0)
+    }
+}
+
+/// The animal that carries the upper half. Its colour is `secondary`.
+priv fn lower_body(mut c: Clay, spec: CharacterSpec, s: f32) {
+    let kind = spec.look.lower
+    let h = c.at[1]
+    let w = s * std.f32.sqrt(spec.body.waist_width * spec.body.chest_depth)
+    if kind == "horse" {
+        c.plan.strike = .Slam
+        let k = 1.30 * s
+        let up = h.y - 0.24 * k
+        let line: [Seg; 7] = [
+            seg(0.0, up + 0.12 * k, -1.24 * k, 0.09 * k, 0.09 * k), seg(0.0, up + 0.05 * k, -1.14 * k, 0.24 * k, 0.26 * k), seg(0.0, up, -0.86 * k, 0.295 * k, 0.32 * k), seg(0.0, up - 0.02 * k, -0.42 * k, 0.265 * k, 0.28 * k)
+            seg(0.0, up, 0.00, 0.285 * k, 0.33 * k), seg(0.0, up + 0.05 * k, 0.19 * k, 0.215 * k, 0.27 * k), seg(0.0, up + 0.09 * k, 0.30 * k, 0.08 * k, 0.10 * k)
+        ]
+        let p = part()
+        add_body(mut p, line, 26, 4, 2.3)
+        on(mut c, p, PAL_SECONDARY, AT_HIPS, 60.0)
+        for row in 0i32..2i32 {
+            let fore = row == 0
+            for q in SIDES {
+                let tag = "${if fore { "fore" } else { "hind" }}leg.${if q > 0.0 { "l" } else { "r" }}"
+                let z = (if fore { 0.06 } else { -0.93 }) * k
+                let hip = v3(q * 0.185 * k, up - 0.05 * k, z)
+                let foot = v3(q * 0.205 * k, 0.13 * k, z + (if fore { 0.02 } else { -0.02 }) * k)
+                let knee = v3(q * 0.20 * k, lerp(hip.y, foot.y, 0.54), z + (if fore { 0.035 } else { -0.105 }) * k)
+                let j1 = bone(mut c, "$tag.1", 1, hip)
+                let j2 = bone(mut c, "$tag.2", j1.to_i64(), knee)
+                let j3 = bone(mut c, "$tag.3", j2.to_i64(), foot)
+                c.plan.legs.push(Leg { hip: j1, knee: j2, foot: j3, phase: if fore == (q > 0.0) { 0.0 } else { 0.5 }, front: fore, bend: v3(0.0, 0.0, if fore { 0.5 } else { -1.0 }) })
+                let r = 0.088 * k
+                let big: f32 = if fore { 1.42 } else { 1.80 }
+                p = part()
+                add_limb(mut p, [v3(hip.x * 0.92, hip.y + r * 0.9, hip.z), v3(hip.x, hip.y - r * 0.2, hip.z), v3_lerp(hip, knee, 0.58), knee, v3_lerp(knee, foot, 0.55), foot, v3(foot.x, foot.y - 0.035 * k, foot.z)], [r * big * 0.62, r * big, r * big * 0.84, r, r * 0.80, r * 0.86, r * 0.60], 14, 3)
+                along(mut c, p, PAL_SECONDARY, [j1, j2, j3], 0.07 * k, 60.0)
+                p = part()
+                add_loft(mut p, [ring_at(0.0, r * 1.36, r * 1.62, r * 1.18, foot.x, foot.z), ring_at(0.018 * k, r * 1.42, r * 1.70, r * 1.24, foot.x, foot.z), ring_at(0.120 * k, r * 1.02, r * 1.10, r * 0.98, foot.x, foot.z), ring_at(0.135 * k, r * 0.80, r * 0.86, r * 0.80, foot.x, foot.z)], 14, 1, 2.4)
+                on(mut c, p, PAL_DARK, j3, 45.0)
+                p = part()
+                add_loft(mut p, [ring_at(0.105 * k, r * 1.02, r * 1.08, r * 1.12, foot.x, foot.z), ring_at(0.125 * k, r * 1.22, r * 1.28, r * 1.34, foot.x, foot.z), ring_at(0.185 * k, r * 0.92, r * 0.94, r * 0.96, foot.x, foot.z)], 12, 2, 2.2)
+                on(mut c, p, PAL_HAIR, j3, 60.0)
+            }
+        }
+        let j = bone_row(mut c, "tail", AT_HIPS, [v3(0.0, up + 0.16 * k, -1.20 * k), v3(0.0, up + 0.10 * k, -1.38 * k), v3(0.0, up - 0.18 * k, -1.46 * k)])
+        c.plan.chains.push(Chain { first: j, count: 3u64, side: 0.17, lift: 0.05, lag: 0.7, phase: 0.0, strike: 0.0 })
+        p = part()
+        for i in 0i32..8i32 {
+            let a = i.to_f32() * 2.4
+            add_body(mut p, [seg(0.0, up + 0.16 * k, -1.18 * k, 0.045 * k, 0.045 * k), seg(std.f32.sin(a) * 0.06 * k, up + 0.15 * k, (-1.36 - 0.02 * std.f32.cos(a)) * k, 0.075 * k, 0.075 * k), seg(std.f32.sin(a) * 0.12 * k, up - 0.16 * k, (-1.48 - 0.09 * std.f32.cos(a)) * k, 0.080 * k, 0.080 * k), seg(std.f32.sin(a) * 0.10 * k, up - (0.44 + 0.02 * i.to_f32()) * k, (-1.50 - 0.10 * std.f32.cos(a)) * k, 0.010 * k, 0.010 * k)], 8, 3, 2.0)
+        }
+        along(mut c, p, PAL_HAIR, row_ids(j, 3u64).view_of(), 0.08 * k, 50.0)
+        return
+    }
+    if kind == "spider" {
+        c.plan.strike = .Slam
+        let k = 1.05 * s
+        let y = h.y - 0.10 * k
+        let p = part()
+        add_body(mut p, [seg(0.0, y + 0.02 * k, 0.40 * k, 0.12 * k, 0.10 * k), seg(0.0, y, 0.24 * k, 0.29 * k, 0.22 * k), seg(0.0, y - 0.01 * k, -0.04 * k, 0.36 * k, 0.25 * k), seg(0.0, y, -0.32 * k, 0.25 * k, 0.18 * k), seg(0.0, y + 0.02 * k, -0.44 * k, 0.10 * k, 0.09 * k)], 24, 4, 2.2)
+        on(mut c, p, PAL_SECONDARY, AT_HIPS, 60.0)
+        let back = bone(mut c, "abdomen", 1, v3(0.0, y + 0.02 * k, -0.36 * k))
+        c.plan.chains.push(Chain { first: back, count: 1u64, side: 0.05, lift: 0.06, lag: 0.0, phase: 0.2, strike: -0.20 })
+        let line: [Seg; 6] = [seg(0.0, y + 0.02 * k, -0.34 * k, 0.09 * k, 0.09 * k), seg(0.0, y + 0.12 * k, -0.52 * k, 0.31 * k, 0.28 * k), seg(0.0, y + 0.20 * k, -0.84 * k, 0.45 * k, 0.41 * k), seg(0.0, y + 0.15 * k, -1.18 * k, 0.37 * k, 0.33 * k), seg(0.0, y + 0.04 * k, -1.40 * k, 0.15 * k, 0.13 * k), seg(0.0, y, -1.47 * k, 0.03 * k, 0.03 * k)]
+        p = part()
+        add_body(mut p, line, 26, 5, 2.1)
+        on(mut c, p, PAL_SECONDARY, back, 60.0)
+        p = part()
+        for q in [1.0f32, -1.0] { add_shell(mut p, 8, 6, false, 0.018 * k, { u, v => seg_point(line, 2.02 + q * (0.02 + 0.62 * v), (u * 2.0 - 1.0) * 0.42 * (0.18 + v * (1.6 - v * 0.9)), 0.012 * k, 2.1) }) }
+        on(mut c, p, PAL_GLOW, back, 60.0)
+        for i in 0i32..4i32 {
+            for q in SIDES {
+                let z = (0.24 - 0.17 * i.to_f32()) * k
+                let far = [v3(0.74, 0.0, 0.84), v3(1.12, 0.0, 0.36), v3(1.14, 0.0, -0.28), v3(0.86, 0.0, -0.90)][i.to_u64()]
+                let foot = v3(q * far.x * k, 0.0, far.z * k)
+                bug_leg(mut c, AT_HIPS, "leg${i + 1}.${if q > 0.0 { "l" } else { "r" }}", v3(q * 0.27 * k, y, z), v3(q * lerp(0.27, far.x, 0.50) * k, y + 0.40 * k, lerp(z, foot.z, 0.50)), foot, 0.070 * k, std.f32.fract(i.to_f32() * 0.5 + (if q > 0.0 { 0.0 } else { 0.5 })), i == 0, PAL_SECONDARY)
+            }
+        }
+        return
+    }
+    // snake or fish: the body goes on downwards and lies on the floor
+    let snake = kind == "snake"
+    let r = (if snake { 0.300 } else { 0.285 }) * w
+    let pts: Vec<V3> = []
+    let rad: Vec<f32> = []
+    if snake {
+        pts = [v3(0.0, h.y, h.z), v3(0.0, h.y * 0.62, h.z - 0.10 * s), v3(0.10 * s, r * 0.98, h.z - 0.02 * s), v3(0.46 * s, r * 0.92, h.z + 0.02 * s), v3(0.66 * s, r * 0.82, h.z - 0.42 * s), v3(0.28 * s, r * 0.74, h.z - 0.80 * s), v3(-0.32 * s, r * 0.64, h.z - 0.86 * s), v3(-0.72 * s, r * 0.50, h.z - 0.54 * s), v3(-0.98 * s, r * 0.34, h.z - 0.12 * s), v3(-1.06 * s, r * 0.16, h.z + 0.26 * s)]
+        rad = [r * 1.10, r * 1.08, r * 1.02, r * 0.96, r * 0.87, r * 0.77, r * 0.66, r * 0.51, r * 0.33, r * 0.05]
+    } else {
+        pts = [v3(0.0, h.y, h.z), v3(0.0, h.y * 0.66, h.z + 0.02 * s), v3(0.0, h.y * 0.34, h.z - 0.10 * s), v3(0.0, r * 0.62, h.z - 0.34 * s), v3(0.0, r * 0.62, h.z - 0.66 * s), v3(0.0, r * 0.95, h.z - 0.92 * s)]
+        rad = [r * 1.08, r * 1.06, r * 0.88, r * 0.62, r * 0.36, r * 0.20]
+    }
+    let n = pts.len()
+    let rest = [pts[i] for i in 1u64..n]
+    let j = bone_row(mut c, "tail", AT_HIPS, rest.view_of())
+    let ids: Vec<u64> = [1u64]
+    for i in 0u64..(n - 1u64) { ids.push(j + i) }
+    c.plan.gait = .Slither
+    c.plan.strike = .Slam
+    // the part that lies down moves sideways only, or it would leave the floor
+    c.plan.chains.push(Chain { first: j + 1u64, count: n - 2u64, side: if snake { 0.070 } else { 0.10 }, lift: if snake { 0.0 } else { 0.05 }, lag: 0.8, phase: 0.0, strike: 0.0 })
+    let line = [Seg { at: pts[i], w: rad[i], h: rad[i] } for i in 0u64..n]
+    let p = part()
+    add_body(mut p, line.view_of(), 20, 5, 2.15)
+    along(mut c, p, PAL_SECONDARY, ids.view_of(), 0.10 * s, 60.0)
+    p = part()
+    if snake {
+        // plates on the front where it stands upright
+        let front = if seg_point(line.view_of(), 0.6, 0.0, 0.0, 2.1).z > seg_point(line.view_of(), 0.6, PI, 0.0, 2.1).z { 0.0 } else { PI }
+        for i in 0i32..6i32 {
+            let t = 0.15 + 0.27 * i.to_f32()
+            add_shell(mut p, 10, 1, false, 0.020 * s, { u, v => seg_point(line.view_of(), t + v * 0.22, front + (u * 2.0 - 1.0) * 0.95, 0.008 * s, 2.15) })
+        }
+        along(mut c, p, PAL_TRIM, ids.view_of(), 0.10 * s, 50.0)
+        return
+    }
+    // scales at the waist and a fluke
+    for row in 0i32..5i32 {
+        for i in 0i32..12i32 {
+            let a = (i.to_f32() + 0.5 * (row % 2).to_f32()) / 12.0 * TAU
+            let q = seg_point(line.view_of(), 0.10 + 0.24 * row.to_f32(), a, -0.012 * s, 2.15)
+            let o = v3_norm(v3_sub(q, seg_between(line.view_of(), 0.10 + 0.24 * row.to_f32()).at))
+            add_tuft(mut p, q, v3(o.x * 0.32, -1.0, o.z * 0.32), 0.115 * s, 0.062 * s, 0.35)
+        }
+    }
+    along(mut c, p, PAL_TRIM, ids.view_of(), 0.10 * s, 50.0)
+    p = part()
+    let e = pts[n - 1u64]
+    for q in SIDES { add_body(mut p, [Seg { at: v3(0.0, e.y - 0.02 * s, e.z + 0.05 * s), w: 0.07 * s, h: 0.030 * s }, Seg { at: v3(q * 0.20 * s, e.y + 0.07 * s, e.z - 0.16 * s), w: 0.115 * s, h: 0.024 * s }, Seg { at: v3(q * 0.42 * s, e.y + 0.10 * s, e.z - 0.27 * s), w: 0.085 * s, h: 0.018 * s }, Seg { at: v3(q * 0.58 * s, e.y + 0.06 * s, e.z - 0.40 * s), w: 0.008 * s, h: 0.006 * s }], 12, 4, 2.0) }
+    on(mut c, p, PAL_TRIM, ids[n - 1u64], 55.0)
+}
+
+/// Grows the extra parts onto the person: their first bones are bones of the person, the others are added at the end.
+priv fn graft(mut skel: Skeleton, mut mesh: CharMesh, c: Clay) -> Plan {
+    let owner: Vec<u64> = [0u64, B_HIPS, B_CHEST, B_HEAD]
+    for i in 4u64..c.at.len() {
+        let par = owner[c.parents[i].to_u64()]
+        let pw = skel.bind_world[par]
+        // new bones stand straight, whatever way the bone under them is turned: hips, chest and head all are straight
+        skel.bones.push(Bone { name: c.names[i].clone(), parent: par.to_i64(), rest_t: m4_pt(m4_inv_rigid(pw), c.at[i]), rest_r: q_id() })
+        let w = m4_trs(c.at[i], q_id(), v3(1.0, 1.0, 1.0))
+        skel.bind_world.push(w)
+        skel.inv_bind.push(m4_inv_rigid(w))
+        owner.push(skel.bones.len() - 1u64)
+    }
+    // what stands on the floor stays in front of what does not
+    if c.m.verts.len() > 0u64 {
+        let n1 = c.m.body_verts
+        let n0 = mesh.verts.len()
+        let all: Vec<Vertex> = Vec.with_capacity<Vertex>(n0 + c.m.verts.len())
+        for i in 0u64..n1 { all.push(moved(c.m.verts[i], owner)) }
+        for v in mesh.verts { all.push(v) }
+        for i in n1..c.m.verts.len() { all.push(moved(c.m.verts[i], owner)) }
+        for i in 0u64..mesh.tris.len() { mesh.tris[i] = mesh.tris[i] + n1.to_u32() }
+        for t in c.m.tris { mesh.tris.push(if t.to_u64() < n1 { t } else { t + n0.to_u32() }) }
+        mesh.verts = all
+        // on an animal only the animal touches the floor
+        mesh.body_verts = if n1 > 0u64 { n1 } else { mesh.body_verts }
+    }
+    let p = c.plan.clone()
+    for i in 0u64..p.eyes.len() { p.eyes[i] = owner[p.eyes[i]] }
+    if mesh.eyes_to > mesh.eyes_from {
+        let hw = skel.bind_world[B_HEAD]
+        skel.bones.push(Bone { name: "eyes", parent: B_HEAD.to_i64(), rest_t: m4_pt(m4_inv_rigid(hw), mesh.eyes_at), rest_r: q_id() })
+        let w = m4_trs(mesh.eyes_at, q_id(), v3(1.0, 1.0, 1.0))
+        skel.bind_world.push(w)
+        skel.inv_bind.push(m4_inv_rigid(w))
+        let j = skel.bones.len() - 1u64
+        let from = c.m.body_verts
+        for i in (mesh.eyes_from + from)..(mesh.eyes_to + from) { mesh.verts[i].j0 = j.to_u16() }
+        p.eyes.push(j)
+    }
+    small_bones(mut skel, mut mesh, mut p, c.m.body_verts)
+    for i in 0u64..p.legs.len() {
+        p.legs[i].hip = owner[p.legs[i].hip]
+        p.legs[i].knee = owner[p.legs[i].knee]
+        p.legs[i].foot = owner[p.legs[i].foot]
+    }
+    for i in 0u64..p.chains.len() { p.chains[i].first = owner[p.chains[i].first] }
+    for i in 0u64..p.wings.len() {
+        p.wings[i].root = owner[p.wings[i].root]
+        p.wings[i].tip = owner[p.wings[i].tip]
+    }
+    for i in 0u64..p.jaws.len() { p.jaws[i] = owner[p.jaws[i]] }
+    p
+}
+
+/// Bones for fingers, brows and mouth; `shift` vertices came in front of the figure.
+priv fn small_bones(mut skel: Skeleton, mut mesh: CharMesh, mut p: Plan, shift: u64) {
+    if mesh.groups.len() == 0u64 { return }
+    // turn of every bone in the world, to undo it: small bones stand straight in the T-pose
+    let turn: Vec<Quat> = []
+    for b in skel.bones { turn.push(if b.parent < 0 { b.rest_r } else { q_norm(q_mul(turn[b.parent.to_u64()], b.rest_r)) }) }
+    let face = Features {}
+    let brows: u64 = 0
+    for g in mesh.groups {
+        let parent = g.parent
+        if g.name.starts_with("fingertips") { parent = skel.bones.len() - 1u64 }
+        if g.name.starts_with("brow") {
+            if brows == 0u64 {
+                let mid = v3_add(skel.bind_world[B_HEAD].c3, v3(0.0, (g.at.y - skel.bind_world[B_HEAD].c3.y) * 0.6, 0.0))
+                brows = small_bone(mut skel, mut turn, "brows", B_HEAD, mid)
+                face.brows = brows
+            }
+            parent = brows
+        }
+        let j = small_bone(mut skel, mut turn, g.name, parent, g.at)
+        for i in (g.from + shift)..(g.to + shift) {
+            mesh.verts[i].j0 = j.to_u16()
+            mesh.verts[i].j1 = 0u16
+            mesh.verts[i].w0 = 1.0
+            mesh.verts[i].w1 = 0.0
+        }
+        if g.name.starts_with("fingers") { p.fists.push(Fist { roots: j, tips: j, thumb: j, side: if g.name.ends_with(".l") { 1.0 } else { -1.0 }, rest: skel.bones[j].rest_r, holds: false }) }
+        if g.name.starts_with("fingertips") { p.fists[p.fists.len() - 1u64].tips = j }
+        if g.name.starts_with("thumb") { p.fists[p.fists.len() - 1u64].thumb = j }
+        if g.name == "brow.l" { face.brow_l = j }
+        if g.name == "brow.r" { face.brow_r = j }
+        if g.name == "smile" { face.smile = j }
+        if g.name == "frown" { face.frown = j }
+        if g.name == "gape" { face.gape = j }
+    }
+    if face.smile > 0u64 { p.face = .Some(face) }
+}
+
+priv fn small_bone(mut skel: Skeleton, mut turn: Vec<Quat>, name: str, parent: u64, at: V3) -> u64 {
+    skel.bones.push(Bone { name: name.clone(), parent: parent.to_i64(), rest_t: m4_pt(m4_inv_rigid(skel.bind_world[parent]), at), rest_r: q_inv(turn[parent]) })
+    turn.push(q_id())
+    let w = m4_trs(at, q_id(), v3(1.0, 1.0, 1.0))
+    skel.bind_world.push(w)
+    skel.inv_bind.push(m4_inv_rigid(w))
+    skel.bones.len() - 1u64
+}
+
+priv fn moved(v: Vertex, owner: [u64]) -> Vertex {
+    let q = v
+    q.j0 = owner[v.j0.to_u64()].to_u16()
+    if v.w1 > 0.0 { q.j1 = owner[v.j1.to_u64()].to_u16() }
+    if v.w2 > 0.0 { q.j2 = owner[v.j2.to_u64()].to_u16() }
+    if v.w3 > 0.0 { q.j3 = owner[v.j3.to_u64()].to_u16() }
+    q
+}

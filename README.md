@@ -1,0 +1,128 @@
+# bloodrig
+
+**Say what you want, get a rigged, animated 3D game model.**
+
+![A golem of rock with lava in its cracks walks, slams the floor and roars](docs/golem.gif)
+
+[Watch how it works](https://github.com/Eliasdevai/bloodrig/releases/latest/download/bloodrig.mp4) (27 seconds, no sound)
+
+```sh
+bloodrig make "an old wizard with a cauldron on one hand and a long wooden spoon as a staff"
+bloodrig make "the hero in this picture" --ref concept.png
+```
+
+An AI writes a small recipe in JSON, bloodrig checks it and builds the model: mesh, bones, eight movements, materials. You get a `.glb` for Blender, Godot, Unity or
+Three.js, sprite sheets, or a web page to turn it round in. You can also write the recipe yourself:
+
+```json
+{ "preset": "orc", "body": { "height": 2.4 }, "look": { "weapon_r": "warhammer", "helmet": "horned" } }
+```
+
+![Eight models made with bloodrig](docs/figures.jpg)
+
+One program without dependencies, written in [Blood](https://github.com/anomalyco/blood). No Blender, no Python, no GPU farm.
+
+## Why a recipe
+
+An AI that makes meshes gives you a heavy file of loose triangles that nobody can edit. A recipe is a small text you can read, change by hand, keep in git and send to
+another player. The model follows from it in a fraction of a second, and it is the same model every time.
+
+- **Clean skeletons, ready movements.** idle, walk, run, attack, cast, hit, die, cheer, and your own on top.
+- **Real materials.** Cloth, hammered metal, leather, skin, fur, bone, wood, scales, stone, slime. Lava or rust in the cracks.
+- **Common sense.** A spear stands on the floor, two fists meet on one shaft, a laptop comes to rest on the open palm. What floats, falls over or goes through a head is
+  measured and goes back to the AI before you see it.
+- **Weight.** Chains, capes and hair are simulated while the movement is baked, then stored as plain keys: every engine plays them, for nothing.
+- **Strict.** An unknown word in a recipe is an error that names the choices. bloodrig never guesses.
+
+## What it makes
+
+| | |
+|---|---|
+| **character** | people and everything that fights like one; 30 presets, any proportions |
+| **monster** | 62 known species, from wolf and dragon to slime and beholder |
+| **creature** | any other body: name the parts, bones and movements follow by themselves |
+| **thing** | weapons, armour, chests, gates, trees, grass; lids open, a hero can wear it |
+| **outfit** | hybrids: any head, body, arms, legs, helmet, wings and weapon from any other recipe on one skeleton |
+| **skill** | spells, blows and traps as layers in time |
+
+There is no list of looks. `style` is a set of free numbers for light, metal, wear, ink, bands, facets and pixels, so toy, dark fantasy, cartoon, low poly and
+pixel art come from the same recipe.
+
+## Install
+
+On Linux (x86-64), download the program:
+
+```sh
+curl -LO https://github.com/Eliasdevai/bloodrig/releases/latest/download/bloodrig-linux-x86_64.tar.gz
+tar xzf bloodrig-linux-x86_64.tar.gz && ./bloodrig --version
+```
+
+Or build it. You need Docker, for the Blood toolchain:
+
+```sh
+docker build -t bloodrig-toolchain:0.0.25 tools/docker
+tools/blood.sh blood build --release -o target/bloodrig
+```
+
+Put the program in your PATH, or write where it is wherever it says `bloodrig` below.
+
+## Use
+
+```sh
+bloodrig guide                                             # all there is to know, for you and for an AI
+bloodrig check my.json                                     # what is wrong with it, in words
+bloodrig build my.json --glb my.glb --view my.html --hero my.png
+bloodrig build my.json --frames sprites --outline 3        # sprites and frames.json
+bloodrig build my.json --glb my.glb --lod 3                # with lighter versions for a distance
+bloodrig crowd my.json --count 50 --seed 42 --out many     # 50 of a kind, nobody the same
+bloodrig morph one.json other.json --steps 8 --out steps   # from one to another of the same kind
+bloodrig skill fire.json --glb fire.glb --frames fire      # a spell
+```
+
+`make` uses [Claude Code](https://claude.com/claude-code) when it is installed. Another AI: `--ai "ollama run qwen3"` or `BLOODRIG_AI`; it gets the question on stdin and
+answers on stdout. Or paste what `bloodrig guide` prints into any chat and ask for a recipe.
+
+**Working with an AI agent?** [`SKILL.md`](SKILL.md) tells it how to use bloodrig by itself. [`AGENTS.md`](AGENTS.md) is for changing the engine.
+
+## In a game
+
+The engine is also a WebAssembly file (0.9 MB over the wire), so a game can build a character on the player's own device. In Three.js ([`web/three.js`](web/three.js)):
+
+```js
+import { bloodrig } from './three.js'
+
+const orc = await bloodrig({ preset: 'orc' })
+scene.add(orc.scene)
+orc.play('walk')                                   // and orc.update(seconds) for every picture
+```
+
+In Godot 4, with the program on the machine ([`tools/godot/bloodrig.gd`](tools/godot/bloodrig.gd)):
+
+```gdscript
+var orc := Bloodrig.build({"preset": "orc"})
+add_child(orc)
+Bloodrig.player(orc).play("walk")
+```
+
+## Speed
+
+Intel desktop with 12 threads, from reading the recipe to the finished file. The time an AI needs to write a recipe, half a minute or more, comes before that.
+
+| | |
+|---|---:|
+| Orc, 16 000 triangles, 8 movements, `.glb` with materials | 0.10 s |
+| Dragon with one melted skin, `.glb` with materials | 0.07 s |
+| 50 different orcs, `.glb` with materials | 2.8 s |
+| 54 sprites of 384 × 384, on the processor | 0.75 s |
+
+## Good to know
+
+- It is made for stylised models. It does not make realistic people.
+- `--ref` gives a likeness, not a copy: a good first draft that you can edit.
+- A `.glb` cannot fade or tear like the pictures do, so fire looks better in sprites than in a plain viewer.
+- Blood is pre-alpha, so this is pinned to v0.0.25.
+
+## Thanks
+
+Skeleton and movements of the characters come from KayKit Character Pack: Adventurers by [Kay Lousberg](https://kaylousberg.com) (CC0).
+All meshes are made by bloodrig itself. MIT, see [`LICENSE`](LICENSE).

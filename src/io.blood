@@ -1,0 +1,50 @@
+/// Single isolated stdlib boundary for bloodrig.
+namespace bloodrig
+
+pub fn io_args() -> Vec<str> needs { std.sys.Env } {
+    std.os.args()
+}
+
+pub fn io_read_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+pub fn io_write_bytes(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, data)?
+}
+
+pub fn io_there(path: str) -> bool needs { std.sys.Fs } {
+    let s: Option<std.sys.Stat> = try { std.sys.Fs.lstat(path)? }
+    s.is_some()
+}
+
+pub fn io_mkdir_all(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path)?
+}
+
+pub fn io_print(msg: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(msg)?
+}
+
+pub fn io_eprintln(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(msg)
+}
+
+pub fn io_now_us() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000u64
+}
+
+/// What a shell command writes, or why it did not work. Its own complaints go to the terminal.
+pub fn io_shell(line: str) -> Result<str, str> needs { std.sys.Process } {
+    let c = std.sys.command("/bin/sh")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, line)
+    match try { std.sys.Process.run_status(c)? } {
+        .Ok(o) => if o.status == std.sys.Exit.Code(0) { .Ok(o.stdout) } else { .Err("${o.status}: ${o.stderr}${o.stdout}") }
+        .Err(e) => .Err("$e")
+    }
+}
+
+pub fn io_remove(path: str) needs { std.sys.Fs } { let _ = try { std.sys.Fs.remove(path)? } }
+
+pub fn io_env(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }

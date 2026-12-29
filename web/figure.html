@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>@@NAME@@</title>
+<style>
+:root{color-scheme:dark;--ink:#f2efe9;--dim:#c3beb5;--bar:#17161ae6;--edge:#ffffff24;--on:#e8b04b;--on-ink:#1b1405;--far:36,38,45}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#1c1e24;color:var(--ink);font:16px/1.35 system-ui,sans-serif;overflow:hidden}
+#far{position:fixed;inset:0;background:radial-gradient(circle at 50% 42%,color-mix(in srgb,rgb(var(--far)) 86%,#fff),rgb(var(--far)) 45%,color-mix(in srgb,rgb(var(--far)) 55%,#000))}
+#stone{position:fixed;left:0;top:0;border-radius:50%;background:radial-gradient(closest-side,#000b,#0006 34%,#0000 66%),color-mix(in srgb,rgb(var(--far)) 72%,#aaa3a0);border:2px solid color-mix(in srgb,rgb(var(--far)) 45%,#c9b48c)}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+header{position:fixed;top:max(12px,env(safe-area-inset-top));left:16px;right:16px;pointer-events:none;text-shadow:0 1px 3px #000c}
+h1{margin:0;font-size:1.15rem;font-weight:650;overflow-wrap:anywhere}
+header p{margin:2px 0 0;color:var(--dim);font-size:.875rem}
+footer{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:var(--bar);border-top:1px solid var(--edge)}
+.row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;max-width:960px;margin:0 auto}
+.row+.row{margin-top:8px}
+#clips{max-height:34vh;overflow-y:auto}
+button{min-height:44px;min-width:44px;padding:0 14px;border-radius:8px;border:1px solid var(--edge);background:#2b2a31;color:var(--ink);font:inherit;cursor:pointer}
+button:hover{background:#37353e}
+button[aria-pressed=true]{background:var(--on);color:var(--on-ink);border-color:var(--on);font-weight:600}
+button:focus-visible,input:focus-visible{outline:2px solid var(--on);outline-offset:2px}
+label{display:flex;align-items:center;gap:8px;min-height:44px;color:var(--dim)}
+input[type=range]{width:min(150px,30vw);height:44px;accent-color:var(--on)}
+#oops{position:fixed;inset:0;display:grid;place-items:center;padding:24px;text-align:center}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="far"></div><div id="stone"></div>
+<canvas id="view" tabindex="0" aria-label="3D model, drag or use the arrows to turn"></canvas>
+<header><h1 id="name"></h1><p id="facts"></p></header>
+<p id="oops">One moment…</p>
+<footer id="bar">
+<div class="row" id="clips" role="group" aria-label="Movements"></div>
+<div class="row">
+<button id="play" aria-pressed="true">Pause</button>
+<label>Speed <input id="speed" type="range" min="0.1" max="2" step="0.1" value="1"></label>
+<button id="turn" aria-pressed="false">Spin</button>
+<button id="home">Reset view</button>
+</div>
+</footer>
+<script id="index" type="application/json">@@INDEX@@</script>
+<script id="points" type="text/plain">@@POINTS@@</script>
+<script id="tris" type="text/plain">@@TRIS@@</script>
+<script id="bones" type="text/plain">@@BONES@@</script>
+<script type="module">
+@@ARTIST@@
+@@VIEW@@
+const $ = (id) => document.getElementById(id)
+const { index, counts, backdrop } = JSON.parse($('index').textContent)
+const bytes = (id) => Uint8Array.from(atob($(id).textContent), (c) => c.charCodeAt(0)).buffer
+if (backdrop) document.documentElement.style.setProperty('--far', backdrop.join())
+$('name').textContent = index.name.replace(/_/g, ' ')
+let view
+const press = (b, on) => b.setAttribute('aria-pressed', on)
+const play = (on) => { view.playing = on; press($('play'), on); $('play').textContent = on ? 'Pause' : 'Play'; view.refresh() }
+$('play').onclick = () => play(!view.playing)
+$('turn').onclick = () => press($('turn'), view.turning = !view.turning)
+$('home').onclick = () => view.home()
+$('speed').oninput = () => { view.speed = +$('speed').value }
+
+try {
+  const artist = createArtist($('view'), await warmUp($('view')))
+  if (!artist) throw new Error('This browser cannot show 3D (it needs WebGL 2).')
+  const tris = new Uint32Array(bytes('tris'))
+  const figure = artist.load({ points: new Float32Array(bytes('points')), tris, bones: new Float32Array(bytes('bones')), index })
+  $('facts').textContent = `${Math.round(tris.length / 3).toLocaleString('en')} triangles, ${index.bones} bones, ${Object.keys(counts).length} movements`
+  $('oops').hidden = true
+  view = createView({ canvas: $('view'), stone: $('stone'), artist, room: () => [64, $('bar').offsetHeight] })
+  view.show(figure, counts)
+  for (const c in counts) {
+    const b = document.createElement('button')
+    b.textContent = c.replace(/_/g, ' ')
+    b.onclick = () => { view.play(c); play(true); for (const o of $('clips').children) press(o, o === b) }
+    press(b, c === view.clip)
+    $('clips').append(b)
+  }
+  play(view.playing)
+} catch (e) { $('oops').hidden = false; $('oops').textContent = `The model could not be shown: ${e.message}` }
+</script>
+</body>
+</html>

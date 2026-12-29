@@ -1,0 +1,236 @@
+{
+ "spec": 1,
+ "kind": "skill",
+ "name": "fire_blast",
+ "pose": "cast",
+ "release": 0.5,
+ "events": [
+  {
+   "time": 1.15,
+   "what": "explosion",
+   "radius": 1.8,
+   "at": [
+    0,
+    0,
+    6
+   ]
+  },
+  {
+   "time": 1.2,
+   "what": "burning ground",
+   "radius": 1.5,
+   "at": [
+    0,
+    0,
+    6
+   ]
+  }
+ ],
+ "layers": [
+  {
+   "name": "charge",
+   "shape": "ball",
+   "origin": "hand",
+   "start": 0.1,
+   "end": 0.52,
+   "size": 0.04,
+   "size_end": 0.2,
+   "color": "#FF6A1A",
+   "core": "#FFF4C8",
+   "rough": 0.4,
+   "fade_out": 0.05
+  },
+  {
+   "name": "ball",
+   "shape": "ball",
+   "origin": "hand",
+   "to": [
+    0.3,
+    -0.8,
+    5.4
+   ],
+   "start": 0.5,
+   "end": 1.15,
+   "ease": "in",
+   "size": 0.27,
+   "color": "#FF5A10",
+   "core": "#FFF6D0",
+   "rough": 0.55,
+   "fade_in": 0.05,
+   "fade_out": 0.03
+  },
+  {
+   "name": "tail",
+   "shape": "flame",
+   "origin": "hand",
+   "to": [
+    0.3,
+    -0.8,
+    5.3
+   ],
+   "start": 0.5,
+   "end": 1.5,
+   "life": 0.35,
+   "ease": "in",
+   "count": 60,
+   "size": 0.48,
+   "size_end": 0.12,
+   "aim": "random",
+   "area": [
+    0.1,
+    0.1,
+    0.1
+   ],
+   "color": "#FF4A08",
+   "core": "#FFD060",
+   "color_end": "#7A1200",
+   "jitter": 0.7
+  },
+  {
+   "name": "flash",
+   "shape": "ball",
+   "from": [
+    0,
+    0.5,
+    6
+   ],
+   "start": 1.15,
+   "end": 1.42,
+   "size": 0.5,
+   "size_end": 2,
+   "color": "#FF8A2A",
+   "core": "#FFFFFF",
+   "fade_in": 0.02,
+   "fade_out": 0.9
+  },
+  {
+   "name": "fire_cloud",
+   "shape": "cloud",
+   "from": [
+    0,
+    0.4,
+    6
+   ],
+   "start": 1.15,
+   "end": 1.95,
+   "count": 34,
+   "burst": true,
+   "out": 3,
+   "up": 1.6,
+   "size": 0.3,
+   "size_end": 0.85,
+   "color": "#FF4A08",
+   "core": "#FFE08A",
+   "color_end": "#5A0E00",
+   "rough": 0.8,
+   "fade_out": 0.6
+  },
+  {
+   "name": "shock",
+   "shape": "ring",
+   "from": [
+    0,
+    0.06,
+    6
+   ],
+   "start": 1.15,
+   "end": 1.6,
+   "size": 0.3,
+   "size_end": 2.8,
+   "thick": 0.12,
+   "color": "#FFB04A",
+   "fade_in": 0,
+   "fade_out": 0.8
+  },
+  {
+   "name": "stones",
+   "shape": "rock",
+   "matter": "solid",
+   "from": [
+    0,
+    0.1,
+    6
+   ],
+   "start": 1.15,
+   "end": 2,
+   "count": 22,
+   "burst": true,
+   "out": 3.4,
+   "up": 4.4,
+   "gravity": 11,
+   "size": 0.16,
+   "spin": 600,
+   "aim": "random",
+   "color": "#4A3A34",
+   "fade_in": 0
+  },
+  {
+   "name": "scorch",
+   "shape": "disc",
+   "matter": "smoke",
+   "from": [
+    0,
+    0.02,
+    6
+   ],
+   "start": 1.15,
+   "end": 2.4,
+   "size": 1,
+   "size_end": 1.7,
+   "alpha": 0.85,
+   "color": "#0A0706",
+   "rough": 0.5,
+   "fade_in": 0.1
+  },
+  {
+   "name": "burning",
+   "shape": "flame",
+   "from": [
+    0,
+    0,
+    6
+   ],
+   "start": 1.2,
+   "end": 2.25,
+   "life": 0.42,
+   "count": 90,
+   "area": [
+    1.35,
+    0,
+    1.35
+   ],
+   "up": 0.5,
+   "size": 0.8,
+   "size_end": 1,
+   "aim": "up",
+   "color": "#FF4A08",
+   "core": "#FFD870",
+   "color_end": "#A01800",
+   "jitter": 0.8
+  },
+  {
+   "name": "smoke",
+   "shape": "cloud",
+   "matter": "smoke",
+   "from": [
+    0,
+    0.5,
+    6
+   ],
+   "start": 1.35,
+   "end": 2.8,
+   "life": 0.95,
+   "count": 24,
+   "area": [
+    0.9,
+    0.2,
+    0.9
+   ],
+   "up": 1.3,
+   "size": 0.35,
+   "size_end": 0.9,
+   "alpha": 0.38,
+   "color": "#3A3230"
+  }
+ ]
+}

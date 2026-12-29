@@ -1,0 +1,632 @@
+/// Character recipe (`spec: 1`): `body` = proportions, `look` = clothes, face, gear and colours.
+/// Every option list lives here once; `bloodrig schema` writes schema/*.json from the same lists.
+namespace bloodrig
+
+pub const VERSION: str = "0.9.0"
+pub const SPEC_VERSION: u32 = 1u32
+
+pub const OPT_PRESET: str = "human|dwarf|orc|elf|goblin|chibi|ogre|troll|cyclops|minotaur|werewolf|gnoll|yeti|lizardfolk|dragonborn|kobold|ratfolk|birdfolk|zombie|mummy|vampire|demon|imp|gargoyle|harpy|medusa|centaur|naga|mermaid|drider"
+pub const OPT_STYLE: str = "armored|plate|tunic|suit|robe|skeleton|bare|fur|wrapped"
+pub const OPT_HEAD: str = "human|cyclops|wolf|cat|bear|boar|bull|horse|goat|rat|bat|dragon|lizard|crocodile|snake|toad|turtle|eagle|owl|rooster"
+pub const OPT_FEET: str = "boots|paw|hoof|claw"
+pub const OPT_WINGS: str = "none|feather|bat"
+pub const OPT_LOWER: str = "legs|horse|snake|fish|spider"
+pub const OPT_HELMET: str = "bare|greathelm|warhelm|horned|hood|crown|wizard_hat"
+pub const OPT_HAIR: str = "none|short|long|bun|ponytail|mohawk|snakes"
+pub const OPT_PAULDRONS: str = "none|light|heavy|spiked"
+pub const OPT_BEARD: str = "none|short|full|braided"
+pub const OPT_EARS: str = "none|round|pointed|goblin"
+pub const OPT_HORNS: str = "none|curved|bull"
+pub const OPT_EYES: str = "dark|glow|none"
+pub const OPT_COLLAR: str = "none|high"
+pub const OPT_WEAPON_R: str = "none|sword|greatsword|dagger|warhammer|battleaxe|spear|staff|wand|bow"
+pub const OPT_WEAPON_L: str = "none|kite_shield|round_shield|buckler|sword|dagger|spellbook|lantern"
+pub const COLORS: str = "primary|secondary|trim|cloth|leather|skin|glow|metal|hair"
+pub const BODY_NUMBERS: str = "height|head_scale|shoulder_width|chest_depth|waist_width|arm_length|arm_thick|leg_length|leg_thick|hand_scale|foot_scale|hunch|torso_length|gear_scale"
+
+@derive(std.Json)
+pub struct RecipeInput {
+    pub spec: Option<u32> = .None
+    pub name: str = "character"
+    pub rig: str = "humanoid"
+    pub preset: str = "human"
+    pub style: Option<StyleInput> = .None
+    pub parts: Option<Vec<ShapeInput>> = .None
+    pub moves: Option<Vec<MoveInput>> = .None
+    pub face: Option<FaceInput> = .None
+    pub body: Option<BodyOverride> = .None
+    pub look: Option<LookOverride> = .None
+}
+
+/// The face somebody makes when nothing happens; the movements add to it.
+@derive(std.Json)
+pub struct FaceInput {
+    pub lift: f32 = 0.0
+    pub anger: f32 = 0.0
+    pub smile: f32 = 0.0
+    pub open: f32 = 0.0
+    pub eyes: f32 = 1.0
+}
+
+@derive(std.Json)
+pub struct BodyOverride {
+    pub height: Option<f32> = .None
+    pub head_scale: Option<f32> = .None
+    pub shoulder_width: Option<f32> = .None
+    pub chest_depth: Option<f32> = .None
+    pub waist_width: Option<f32> = .None
+    pub arm_length: Option<f32> = .None
+    pub arm_thick: Option<f32> = .None
+    pub leg_length: Option<f32> = .None
+    pub leg_thick: Option<f32> = .None
+    pub hand_scale: Option<f32> = .None
+    pub foot_scale: Option<f32> = .None
+    pub hunch: Option<f32> = .None
+    pub torso_length: Option<f32> = .None
+    pub gear_scale: Option<f32> = .None
+    pub tail: Option<bool> = .None
+}
+
+@derive(std.Json)
+pub struct LookOverride {
+    pub runes: Option<bool> = .None
+    pub collar: Option<str> = .None
+    pub head: Option<str> = .None
+    pub feet: Option<str> = .None
+    pub wings: Option<str> = .None
+    pub lower: Option<str> = .None
+    pub torn: Option<bool> = .None
+    pub mesh_style: Option<str> = .None
+    pub helmet: Option<str> = .None
+    pub hair_style: Option<str> = .None
+    pub pauldrons: Option<str> = .None
+    pub cape: Option<bool> = .None
+    pub beard: Option<str> = .None
+    pub ears: Option<str> = .None
+    pub horns: Option<str> = .None
+    pub tusks: Option<bool> = .None
+    pub hide: Option<str> = .None
+    pub eyes: Option<str> = .None
+    pub weapon_r: Option<str> = .None
+    pub own_weapon: Option<bool> = .None
+    pub hold: Option<str> = .None
+    pub hold_l: Option<str> = .None
+    pub weapon_l: Option<str> = .None
+    pub primary: Option<str> = .None
+    pub secondary: Option<str> = .None
+    pub trim: Option<str> = .None
+    pub cloth: Option<str> = .None
+    pub leather: Option<str> = .None
+    pub skin: Option<str> = .None
+    pub glow: Option<str> = .None
+    pub metal: Option<str> = .None
+    pub hair: Option<str> = .None
+}
+
+@derive(Copy)
+pub struct Rgb {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+/// All numbers but `height` and `hunch` are factors: 1.0 = the KayKit adventurer.
+@derive(Copy)
+pub struct BodySpec {
+    pub height: f32
+    pub head_scale: f32
+    pub shoulder_width: f32
+    pub chest_depth: f32
+    pub waist_width: f32
+    pub arm_length: f32
+    pub arm_thick: f32
+    pub leg_length: f32
+    pub leg_thick: f32
+    pub hand_scale: f32
+    pub foot_scale: f32
+    pub hunch: f32
+    pub tail: bool
+    /// height of hips to neck
+    pub torso: f32
+    /// size of what the hands hold
+    pub gear: f32
+    /// how much higher the hips are, in base units, when an animal is under them
+    pub raise: f32
+}
+
+pub struct LookSpec {
+    /// how the right hand holds what it has (hold.blood)
+    pub hold: str = "usual"
+    pub hold_l: str = "usual"
+    /// the left hand has something of its own, so nothing takes two hands
+    pub busy_l: bool = false
+    /// a weapon of its own: how far it goes above and under the fist, and how wide it is, in base units; 0 = a ready one
+    pub above: f32 = 0.0
+    pub under: f32 = 0.0
+    pub wide: f32 = 0.0
+    /// what the skin is made of
+    pub hide: str = "usual"
+    /// lines of light in armour, weapon and shield
+    pub runes: bool
+    /// high: stands up behind the head, as vampires and witches have it
+    pub collar: str
+    /// whose head it has; everything but human and cyclops comes from heads.blood
+    pub head: str
+    pub feet: str
+    pub wings: str
+    /// what is under the belt
+    pub lower: str
+    /// clothes in rags
+    pub torn: bool
+    pub mesh_style: str
+    pub helmet: str
+    pub hair_style: str
+    pub pauldrons: str
+    pub cape: bool
+    pub beard: str
+    pub ears: str
+    pub horns: str
+    pub tusks: bool
+    pub eyes: str
+    pub weapon_r: str
+    pub weapon_l: str
+    pub primary: Rgb
+    pub secondary: Rgb
+    pub trim: Rgb
+    pub cloth: Rgb
+    pub leather: Rgb
+    pub skin: Rgb
+    pub glow: Rgb
+    pub metal: Rgb
+    pub hair: Rgb
+}
+
+pub struct CharacterSpec {
+    pub name: str
+    pub style: Style
+    /// shapes of its own
+    pub parts: Vec<Shape>
+    /// something of its own is in the hand, so the ready-made weapon is not built; its movements stay
+    pub own_r: bool = false
+    pub feeling: Feeling = Feeling {}
+    pub moves: Vec<Move> = []
+    pub own_l: bool = false
+    /// pieces of other recipes, by slot; without them the look goes for the whole body
+    pub pieces: Vec<SlotPiece> = []
+    pub rig: str
+    pub preset: str
+    pub body: BodySpec
+    pub look: LookSpec
+}
+
+/// What is worn in one slot: the look it comes from, and the shapes of its recipe that belong there.
+pub struct SlotPiece {
+    pub slot: str
+    pub look: LookSpec
+    pub parts: Vec<Shape>
+}
+
+/// The look that goes for a slot.
+pub fn look_in(spec: CharacterSpec, slot: str) -> LookSpec {
+    for p in spec.pieces { if p.slot == slot { return p.look.clone() } }
+    spec.look.clone()
+}
+
+pub struct SpecError {
+    pub message: str
+}
+
+priv fn hex_nibble(b: u8) -> u8 fails { SpecError } {
+    if b >= 48u8 && b <= 57u8 { return b - 48u8 }
+    if b >= 65u8 && b <= 70u8 { return b - 55u8 }
+    if b >= 97u8 && b <= 102u8 { return b - 87u8 }
+    fail SpecError { message: "invalid hex digit in palette color" }
+}
+
+pub fn parse_hex_rgb(s: str) -> Rgb fails { SpecError } {
+    let start: u64 = if s.starts_with("#") { 1u64 } else { 0u64 }
+    if s.len() - start != 6u64 {
+        fail SpecError { message: "color '$s' must be #RRGGBB" }
+    }
+    let r = hex_nibble(s.byte(start))? * 16u8 + hex_nibble(s.byte(start + 1u64))?
+    let g = hex_nibble(s.byte(start + 2u64))? * 16u8 + hex_nibble(s.byte(start + 3u64))?
+    let b = hex_nibble(s.byte(start + 4u64))? * 16u8 + hex_nibble(s.byte(start + 5u64))?
+    Rgb { r, g, b }
+}
+
+pub fn rgb(r: u8, g: u8, b: u8) -> Rgb { Rgb { r, g, b } }
+
+/// `value` when it is one of `options` ("a|b|c"), else an error that names the choices.
+pub fn one_of(field: str, value: str, options: str) -> str fails { SpecError } {
+    for o in options.split("|") {
+        if o == value { return value.clone() }
+    }
+    fail SpecError { message: "$field '$value' is unknown (choose from: ${options.replace("|", ", ")})" }
+}
+
+pub fn is_in(value: str, options: str) -> bool { options.split("|").contains(value) }
+
+/// Refuses keys that no reader would ever look at, so a typo never passes silently.
+pub fn known_keys(c: std.json.Cursor, place: str, allowed: str) fails { SpecError } {
+    let cur = c
+    let names = allowed.split("|")
+    loop {
+        let next: Option<std.json.Field> = try { cur.next_field()? } catch { e => fail SpecError { message: "$place: $e" } }
+        let .Some(f) = next else { return }
+        let key: str = try { f.key_str()? } catch { e => fail SpecError { message: "$place: $e" } }
+        if !names.contains(key) {
+            fail SpecError { message: "unknown key '$key' in $place (choose from: ${allowed.replace("|", ", ")})" }
+        }
+    }
+}
+
+pub const OPT_HIDE: str = "usual|skin|fur|scales|stone|bone|wood|metal|slime|cloth|leather|smooth"
+pub const LOOK_KEYS: str = "hide|head|feet|wings|lower|torn|runes|collar|mesh_style|helmet|hair_style|pauldrons|cape|beard|ears|horns|tusks|eyes|weapon_r|weapon_l|own_weapon|hold|hold_l"
+
+pub const PERSON_KEYS: str = "spec|kind|name|rig|preset|style|parts|moves|face|body|look"
+
+priv fn check_recipe_keys(text: str, keys: str) fails { SpecError } {
+    let c = std.json.Cursor.new(text)
+    known_keys(c, "the recipe", keys)?
+    let body: Option<std.json.Cursor> = try { c.get_field("body")? } catch { e => fail SpecError { message: "body: $e" } }
+    check_style_keys(c)?
+    check_part_keys(c)?
+    check_move_keys(c)?
+    if body is .Some(b) { known_keys(b, "body", "$BODY_NUMBERS|tail")? }
+    let look: Option<std.json.Cursor> = try { c.get_field("look")? } catch { e => fail SpecError { message: "look: $e" } }
+    let face: Option<std.json.Cursor> = try { c.get_field("face")? } catch { e => fail SpecError { message: "face: $e" } }
+    if face is .Some(f) { known_keys(f, "face", "lift|anger|smile|open|eyes")? }
+    if look is .Some(l) { known_keys(l, "look", "$LOOK_KEYS|$COLORS")? }
+}
+
+pub fn preset_body(preset: str) -> BodySpec {
+    let b = BodySpec {
+        height: 1.75, head_scale: 1.0, shoulder_width: 1.0, chest_depth: 1.0, waist_width: 1.0
+        arm_length: 1.0, arm_thick: 1.0, leg_length: 1.0, leg_thick: 1.0, hand_scale: 1.0, foot_scale: 1.0
+        hunch: 0.0, tail: false, torso: 1.0, gear: 1.0, raise: 0.0
+    }
+    if preset == "dwarf" {
+        b.height = 1.35; b.shoulder_width = 1.20; b.chest_depth = 1.18; b.waist_width = 1.20
+        b.arm_thick = 1.24; b.leg_length = 0.72; b.leg_thick = 1.16; b.hand_scale = 1.18; b.foot_scale = 1.12
+    } else if preset == "orc" {
+        b.height = 2.05; b.head_scale = 0.88; b.shoulder_width = 1.34; b.chest_depth = 1.20; b.waist_width = 1.12
+        b.arm_length = 1.12; b.arm_thick = 1.40; b.leg_length = 1.10; b.leg_thick = 1.26; b.hand_scale = 1.28
+        b.foot_scale = 1.20; b.hunch = 0.14
+    } else if preset == "elf" {
+        b.height = 1.88; b.head_scale = 0.88; b.shoulder_width = 0.93; b.chest_depth = 0.90; b.waist_width = 0.88
+        b.arm_length = 1.04; b.arm_thick = 0.90; b.leg_length = 1.40; b.leg_thick = 0.92; b.hand_scale = 0.94; b.foot_scale = 0.94
+    } else if preset == "goblin" {
+        b.height = 1.12; b.head_scale = 1.04; b.shoulder_width = 0.84; b.chest_depth = 0.86; b.waist_width = 0.90
+        b.arm_length = 1.08; b.arm_thick = 0.82; b.leg_length = 0.84; b.leg_thick = 0.86; b.hand_scale = 1.10
+        b.foot_scale = 1.18; b.hunch = 0.18
+    } else if preset == "chibi" {
+        b.height = 1.45; b.head_scale = 1.16; b.leg_length = 0.86; b.arm_length = 0.94; b.hand_scale = 1.06
+    }
+    if preset == "ogre" || preset == "cyclops" || preset == "troll" {
+        b.height = if preset == "troll" { 2.35 } else { 2.45 }; b.head_scale = 0.82; b.shoulder_width = 1.40; b.chest_depth = 1.38; b.waist_width = if preset == "troll" { 1.15 } else { 1.48 }
+        b.arm_length = if preset == "troll" { 1.34 } else { 1.12 }; b.arm_thick = 1.46; b.leg_length = 0.98; b.leg_thick = 1.36; b.hand_scale = 1.40; b.foot_scale = 1.34; b.hunch = if preset == "troll" { 0.26 } else { 0.10 }
+    } else if preset == "minotaur" || preset == "yeti" || preset == "demon" || preset == "dragonborn" {
+        b.height = if preset == "yeti" { 2.4 } else { 2.2 }; b.head_scale = 0.86; b.shoulder_width = 1.40; b.chest_depth = 1.24; b.waist_width = 1.10
+        b.arm_length = 1.12; b.arm_thick = 1.40; b.leg_length = 1.18; b.leg_thick = 1.26; b.hand_scale = 1.28; b.foot_scale = 1.22; b.hunch = 0.10
+        b.tail = preset != "yeti"
+    } else if preset == "werewolf" || preset == "gnoll" || preset == "lizardfolk" || preset == "gargoyle" {
+        b.height = 1.95; b.head_scale = 0.90; b.shoulder_width = 1.24; b.chest_depth = 1.08; b.waist_width = 0.98; b.arm_length = 1.16; b.arm_thick = 1.18
+        b.leg_length = 1.18; b.leg_thick = 1.12; b.hand_scale = 1.18; b.foot_scale = 1.18; b.hunch = 0.16; b.tail = true
+    } else if preset == "kobold" || preset == "ratfolk" || preset == "imp" {
+        b.height = 1.05; b.head_scale = 1.00; b.shoulder_width = 0.84; b.chest_depth = 0.88; b.waist_width = 0.90; b.arm_thick = 0.82; b.leg_length = 0.86
+        b.leg_thick = 0.86; b.hand_scale = 1.08; b.foot_scale = 1.14; b.hunch = 0.12; b.tail = true
+    } else if preset == "birdfolk" || preset == "harpy" {
+        b.height = 1.75; b.head_scale = 0.94; b.shoulder_width = 0.94; b.leg_length = 1.16; b.leg_thick = 0.86; b.arm_thick = 0.88; b.foot_scale = 1.12
+    } else if preset == "zombie" || preset == "mummy" {
+        b.arm_length = 1.06; b.hunch = 0.10
+    } else if preset == "vampire" || preset == "medusa" {
+        b.height = 1.85; b.head_scale = 0.92; b.shoulder_width = 0.98; b.waist_width = 0.90; b.chest_depth = 0.94; b.leg_length = 1.25; b.arm_thick = 0.92; b.leg_thick = 0.94
+    } else if preset == "centaur" || preset == "naga" || preset == "mermaid" || preset == "drider" {
+        // how high the upper half would stand on legs of its own
+        b.height = 1.70; b.head_scale = 0.92; b.waist_width = 0.94; b.arm_length = 1.04
+    }
+    b
+}
+
+pub fn preset_look(preset: str) -> LookSpec {
+    if preset == "dwarf" {
+        return LookSpec {
+            head: "human", feet: "boots", wings: "none", lower: "legs", torn: false, runes: false, collar: "none"
+            mesh_style: "armored", helmet: "horned", hair_style: "long", pauldrons: "heavy", cape: true
+            beard: "braided", ears: "round", horns: "none", tusks: false, eyes: "dark"
+            weapon_r: "warhammer", weapon_l: "round_shield"
+            primary: rgb(112u8, 124u8, 142u8), secondary: rgb(70u8, 76u8, 92u8)
+            trim: rgb(226u8, 170u8, 58u8), cloth: rgb(184u8, 48u8, 42u8)
+            leather: rgb(140u8, 82u8, 48u8), skin: rgb(236u8, 184u8, 150u8)
+            glow: rgb(255u8, 178u8, 62u8), metal: rgb(140u8, 152u8, 168u8), hair: rgb(196u8, 96u8, 44u8)
+        }
+    }
+    if preset == "orc" {
+        return LookSpec {
+            head: "human", feet: "boots", wings: "none", lower: "legs", torn: false, runes: false, collar: "none"
+            mesh_style: "tunic", helmet: "bare", hair_style: "mohawk", pauldrons: "spiked", cape: false
+            beard: "none", ears: "pointed", horns: "none", tusks: true, eyes: "dark"
+            weapon_r: "battleaxe", weapon_l: "none"
+            primary: rgb(122u8, 82u8, 58u8), secondary: rgb(78u8, 62u8, 56u8)
+            trim: rgb(212u8, 158u8, 72u8), cloth: rgb(176u8, 48u8, 40u8)
+            leather: rgb(112u8, 68u8, 44u8), skin: rgb(116u8, 170u8, 88u8)
+            glow: rgb(255u8, 110u8, 46u8), metal: rgb(150u8, 162u8, 174u8), hair: rgb(52u8, 46u8, 48u8)
+        }
+    }
+    if preset == "elf" {
+        return LookSpec {
+            head: "human", feet: "boots", wings: "none", lower: "legs", torn: false, runes: false, collar: "none"
+            mesh_style: "robe", helmet: "crown", hair_style: "long", pauldrons: "light", cape: true
+            beard: "none", ears: "pointed", horns: "none", tusks: false, eyes: "dark"
+            weapon_r: "staff", weapon_l: "none"
+            primary: rgb(48u8, 140u8, 108u8), secondary: rgb(40u8, 86u8, 76u8)
+            trim: rgb(238u8, 200u8, 96u8), cloth: rgb(38u8, 112u8, 96u8)
+            leather: rgb(130u8, 84u8, 54u8), skin: rgb(244u8, 208u8, 180u8)
+            glow: rgb(96u8, 240u8, 208u8), metal: rgb(196u8, 208u8, 220u8), hair: rgb(240u8, 220u8, 160u8)
+        }
+    }
+    if preset == "goblin" {
+        return LookSpec {
+            head: "human", feet: "boots", wings: "none", lower: "legs", torn: false, runes: false, collar: "none"
+            mesh_style: "tunic", helmet: "hood", hair_style: "none", pauldrons: "none", cape: false
+            beard: "none", ears: "goblin", horns: "none", tusks: false, eyes: "glow"
+            weapon_r: "dagger", weapon_l: "dagger"
+            primary: rgb(128u8, 92u8, 62u8), secondary: rgb(80u8, 64u8, 52u8)
+            trim: rgb(200u8, 156u8, 78u8), cloth: rgb(158u8, 54u8, 44u8)
+            leather: rgb(110u8, 70u8, 46u8), skin: rgb(140u8, 188u8, 92u8)
+            glow: rgb(255u8, 222u8, 70u8), metal: rgb(160u8, 170u8, 182u8), hair: rgb(60u8, 50u8, 46u8)
+        }
+    }
+    let m = human_look()
+    if preset == "human" || preset == "chibi" { return m }
+    // everybody below begins with the human and no gear of his
+    m.mesh_style = "bare"; m.hair_style = "none"; m.pauldrons = "none"; m.weapon_r = "none"; m.weapon_l = "none"; m.feet = "claw"; m.ears = "round"
+    if preset == "ogre" { m.feet = "boots"; m.weapon_r = "warhammer"; m.hair_style = "mohawk"; m.tusks = true; m.skin = hx(0xC8A06Au32); m.primary = hx(0x7A5238u32); m.cloth = hx(0x8A3A2Eu32); m.hair = hx(0x3A2E2Au32); m.leather = hx(0x6A4630u32) }
+    if preset == "troll" { m.ears = "goblin"; m.tusks = true; m.hair_style = "mohawk"; m.skin = hx(0x5E8A7Au32); m.primary = hx(0x5A4A3Eu32); m.cloth = hx(0x7A5A3Eu32); m.hair = hx(0xB0482Eu32); m.leather = hx(0x5A4030u32) }
+    if preset == "cyclops" { m.head = "cyclops"; m.feet = "boots"; m.weapon_r = "warhammer"; m.horns = "none"; m.skin = hx(0xD89A72u32); m.cloth = hx(0x5E7A8Au32); m.primary = hx(0x8A6A4Au32); m.glow = hx(0xFFC03Au32) }
+    if preset == "minotaur" { m.head = "bull"; m.mesh_style = "fur"; m.horns = "bull"; m.feet = "hoof"; m.weapon_r = "battleaxe"; m.skin = hx(0x8A5238u32); m.hair = hx(0x4A2C22u32); m.cloth = hx(0xA83A2Eu32); m.pauldrons = "spiked" }
+    if preset == "werewolf" { m.head = "wolf"; m.mesh_style = "fur"; m.feet = "paw"; m.eyes = "glow"; m.skin = hx(0x6A6470u32); m.hair = hx(0x9A929Au32); m.cloth = hx(0x4A5A72u32); m.torn = true; m.glow = hx(0xFFC83Au32) }
+    if preset == "gnoll" { m.head = "wolf"; m.mesh_style = "tunic"; m.feet = "paw"; m.weapon_r = "spear"; m.weapon_l = "buckler"; m.skin = hx(0xB88A52u32); m.hair = hx(0x5E4230u32); m.primary = hx(0x6E4A34u32); m.cloth = hx(0x9A3E30u32) }
+    if preset == "yeti" { m.head = "bear"; m.mesh_style = "fur"; m.feet = "paw"; m.horns = "curved"; m.skin = hx(0xD0DEE8u32); m.hair = hx(0xF4F8FAu32); m.cloth = hx(0x5E86A8u32); m.glow = hx(0x7AD8FFu32) }
+    if preset == "lizardfolk" { m.head = "lizard"; m.weapon_r = "spear"; m.weapon_l = "round_shield"; m.skin = hx(0x5E9A62u32); m.hair = hx(0xE0D89Au32); m.cloth = hx(0xB8763Au32); m.primary = hx(0x7A5A3Eu32); m.trim = hx(0xD8B45Au32) }
+    if preset == "dragonborn" { m.head = "dragon"; m.mesh_style = "armored"; m.horns = "curved"; m.pauldrons = "heavy"; m.weapon_r = "greatsword"; m.eyes = "glow"; m.cape = true; m.skin = hx(0xB83E30u32); m.hair = hx(0xF0B860u32); m.metal = hx(0x7A7E8Eu32); m.glow = hx(0xFFD04Au32) }
+    if preset == "kobold" { m.head = "lizard"; m.mesh_style = "tunic"; m.weapon_r = "dagger"; m.weapon_l = "buckler"; m.horns = "curved"; m.skin = hx(0xC0663Au32); m.hair = hx(0xF0D090u32); m.primary = hx(0x6A5A48u32); m.cloth = hx(0x5A7A8Au32) }
+    if preset == "ratfolk" { m.head = "rat"; m.mesh_style = "tunic"; m.feet = "paw"; m.weapon_r = "dagger"; m.weapon_l = "dagger"; m.skin = hx(0x8A7A70u32); m.hair = hx(0xC8B4A4u32); m.primary = hx(0x4E5A4Au32); m.cloth = hx(0x8A5A32u32) }
+    if preset == "birdfolk" { m.head = "eagle"; m.mesh_style = "tunic"; m.wings = "feather"; m.weapon_r = "spear"; m.skin = hx(0x8A5E3Eu32); m.hair = hx(0xF0E6D4u32); m.primary = hx(0x3E6A8Au32); m.cloth = hx(0xD8A03Au32); m.trim = hx(0xE8A83Au32) }
+    if preset == "zombie" { m.mesh_style = "tunic"; m.feet = "boots"; m.torn = true; m.hair_style = "short"; m.eyes = "glow"; m.skin = hx(0x8AA878u32); m.primary = hx(0x5E6A78u32); m.secondary = hx(0x4A4640u32); m.cloth = hx(0x7A5A4Au32); m.hair = hx(0x4A443Au32); m.glow = hx(0xE8F07Au32) }
+    if preset == "mummy" { m.hide = "cloth"; m.mesh_style = "wrapped"; m.feet = "boots"; m.eyes = "glow"; m.ears = "none"; m.skin = hx(0xE0D2AEu32); m.hair = hx(0xC8B68Au32); m.leather = hx(0xD8C89Eu32); m.cloth = hx(0x3E8A8Au32); m.trim = hx(0xE0B040u32); m.glow = hx(0x7AFFC0u32) }
+    if preset == "vampire" { m.mesh_style = "robe"; m.feet = "boots"; m.hair_style = "short"; m.ears = "pointed"; m.eyes = "glow"; m.cape = true; m.collar = "high"; m.weapon_r = "sword"; m.skin = hx(0xE4DCE4u32); m.primary = hx(0x2E2A38u32); m.cloth = hx(0x8A1A2Eu32); m.trim = hx(0xC8A04Au32); m.hair = hx(0x26222Eu32); m.leather = hx(0x4A2E34u32); m.glow = hx(0xFF3A4Au32) }
+    if preset == "demon" { m.hide = "scales"; m.mesh_style = "bare"; m.feet = "hoof"; m.horns = "bull"; m.ears = "pointed"; m.eyes = "glow"; m.beard = "short"; m.wings = "bat"; m.weapon_r = "greatsword"; m.pauldrons = "spiked"; m.skin = hx(0xC0403Au32); m.hair = hx(0x2E2228u32); m.cloth = hx(0x3E2E3Au32); m.glow = hx(0xFFC03Au32) }
+    if preset == "imp" { m.horns = "curved"; m.ears = "goblin"; m.eyes = "glow"; m.wings = "bat"; m.weapon_r = "wand"; m.skin = hx(0xD85A4Au32); m.cloth = hx(0x4A3A52u32); m.hair = hx(0x3A2A36u32); m.glow = hx(0xFFD84Au32) }
+    if preset == "gargoyle" { m.hide = "stone"; m.head = "bat"; m.horns = "curved"; m.wings = "bat"; m.eyes = "glow"; m.skin = hx(0x7E848Cu32); m.hair = hx(0x9EA4ACu32); m.cloth = hx(0x5E646Cu32); m.leather = hx(0x5A5E66u32); m.trim = hx(0x8E949Cu32); m.glow = hx(0xFF9A3Au32) }
+    if preset == "harpy" { m.mesh_style = "tunic"; m.hair_style = "long"; m.wings = "feather"; m.ears = "pointed"; m.skin = hx(0xE8C0A0u32); m.primary = hx(0x7A4A6Au32); m.cloth = hx(0xB07AA8u32); m.hair = hx(0x8A4A7Au32); m.trim = hx(0xE0B85Au32) }
+    if preset == "medusa" { m.mesh_style = "robe"; m.feet = "boots"; m.hair_style = "snakes"; m.ears = "pointed"; m.eyes = "glow"; m.weapon_r = "bow"; m.skin = hx(0x9AC08Au32); m.primary = hx(0x3E6A5Eu32); m.cloth = hx(0x8A5A9Au32); m.trim = hx(0xE0B85Au32); m.hair = hx(0x5E9A3Eu32); m.glow = hx(0xFFE84Au32) }
+    if preset == "centaur" { m.lower = "horse"; m.mesh_style = "tunic"; m.hair_style = "long"; m.weapon_r = "spear"; m.weapon_l = "round_shield"; m.primary = hx(0x3E7A52u32); m.cloth = hx(0xC8A04Au32); m.hair = hx(0x5A3424u32); m.secondary = hx(0x9A5E3Au32) }
+    if preset == "naga" { m.lower = "snake"; m.mesh_style = "armored"; m.hair_style = "long"; m.ears = "pointed"; m.eyes = "glow"; m.weapon_r = "sword"; m.weapon_l = "dagger"; m.pauldrons = "light"; m.skin = hx(0x6AA88Au32); m.metal = hx(0xC8983Eu32); m.primary = hx(0x3A6A5Au32); m.secondary = hx(0x3E8A6Au32); m.hair = hx(0x2A2A3Au32); m.trim = hx(0xF0D060u32); m.glow = hx(0xFFE04Au32) }
+    if preset == "mermaid" { m.lower = "fish"; m.mesh_style = "tunic"; m.hair_style = "long"; m.weapon_r = "spear"; m.primary = hx(0x5A8AC8u32); m.cloth = hx(0xE8A0B8u32); m.secondary = hx(0x3EB0A8u32); m.hair = hx(0xE0583Eu32); m.trim = hx(0xF0D8A0u32) }
+    if preset == "drider" { m.lower = "spider"; m.mesh_style = "armored"; m.hair_style = "long"; m.ears = "pointed"; m.eyes = "glow"; m.weapon_r = "sword"; m.weapon_l = "sword"; m.pauldrons = "light"; m.skin = hx(0x8A7AA8u32); m.metal = hx(0x5A5470u32); m.primary = hx(0x3A3450u32); m.secondary = hx(0x3E344Eu32); m.hair = hx(0xF0ECF4u32); m.cloth = hx(0x8A2E5Au32); m.glow = hx(0xFF4A9Au32) }
+    m
+}
+
+priv fn hx(v: u32) -> Rgb { rgb((v / 65536u32).to_u8(), (v / 256u32 % 256u32).to_u8(), (v % 256u32).to_u8()) }
+
+priv fn human_look() -> LookSpec {
+    LookSpec {
+        head: "human", feet: "boots", wings: "none", lower: "legs", torn: false, runes: false, collar: "none"
+        mesh_style: "armored", helmet: "bare", hair_style: "short", pauldrons: "light", cape: false
+        beard: "none", ears: "round", horns: "none", tusks: false, eyes: "dark"
+        weapon_r: "sword", weapon_l: "round_shield"
+        primary: rgb(98u8, 108u8, 124u8), secondary: rgb(70u8, 74u8, 88u8)
+        trim: rgb(232u8, 180u8, 70u8), cloth: rgb(200u8, 40u8, 48u8)
+        leather: rgb(156u8, 90u8, 56u8), skin: rgb(244u8, 194u8, 164u8)
+        glow: rgb(110u8, 232u8, 255u8), metal: rgb(136u8, 150u8, 166u8), hair: rgb(222u8, 176u8, 104u8)
+    }
+}
+
+struct Range {
+    key: str
+    lo: f32
+    hi: f32
+}
+
+pub const BODY_RANGES: [Range; 14] = [
+    Range { key: "height", lo: 0.3, hi: 8.0 }, Range { key: "head_scale", lo: 0.3, hi: 2.0 }, Range { key: "shoulder_width", lo: 0.5, hi: 2.4 }
+    Range { key: "chest_depth", lo: 0.5, hi: 2.4 }, Range { key: "waist_width", lo: 0.5, hi: 2.4 }, Range { key: "arm_length", lo: 0.6, hi: 2.2 }
+    Range { key: "arm_thick", lo: 0.4, hi: 2.4 }, Range { key: "leg_length", lo: 0.5, hi: 3.2 }, Range { key: "leg_thick", lo: 0.4, hi: 2.4 }
+    Range { key: "hand_scale", lo: 0.5, hi: 2.2 }, Range { key: "foot_scale", lo: 0.5, hi: 2.2 }, Range { key: "hunch", lo: -0.2, hi: 0.5 }
+    Range { key: "torso_length", lo: 0.7, hi: 1.8 }, Range { key: "gear_scale", lo: 0.4, hi: 2.4 }
+]
+
+priv fn within(v: f32, field: str) -> f32 fails { SpecError } {
+    for r in BODY_RANGES {
+        if r.key == field && !(std.f32.is_finite(v) && v >= r.lo && v <= r.hi) {
+            fail SpecError { message: "body.$field must be from ${r.lo} to ${r.hi}, not $v" }
+        }
+    }
+    v
+}
+
+priv fn pick(v: Option<str>, fallback: str, field: str, options: str) -> str fails { SpecError } {
+    match v {
+        .Some(s) => one_of("look.$field", s, options)?
+        .None => fallback.clone()
+    }
+}
+
+priv fn color(v: Option<str>, fallback: Rgb) -> Rgb fails { SpecError } {
+    match v {
+        .Some(s) => parse_hex_rgb(s)?
+        .None => fallback
+    }
+}
+
+/// The measures of `b` with those that a recipe gives.
+pub fn body_with(b: BodySpec, more: Option<BodyOverride>) -> BodySpec fails { SpecError } {
+    let .Some(o) = more else { return b }
+    BodySpec {
+        height: within(o.height ?? b.height, "height")?
+        head_scale: within(o.head_scale ?? b.head_scale, "head_scale")?
+        shoulder_width: within(o.shoulder_width ?? b.shoulder_width, "shoulder_width")?
+        chest_depth: within(o.chest_depth ?? b.chest_depth, "chest_depth")?
+        waist_width: within(o.waist_width ?? b.waist_width, "waist_width")?
+        arm_length: within(o.arm_length ?? b.arm_length, "arm_length")?
+        arm_thick: within(o.arm_thick ?? b.arm_thick, "arm_thick")?
+        leg_length: within(o.leg_length ?? b.leg_length, "leg_length")?
+        leg_thick: within(o.leg_thick ?? b.leg_thick, "leg_thick")?
+        hand_scale: within(o.hand_scale ?? b.hand_scale, "hand_scale")?
+        foot_scale: within(o.foot_scale ?? b.foot_scale, "foot_scale")?
+        hunch: within(o.hunch ?? b.hunch, "hunch")?
+        tail: o.tail ?? b.tail
+        torso: within(o.torso_length ?? b.torso, "torso_length")?, gear: within(o.gear_scale ?? b.gear, "gear_scale")?, raise: b.raise
+    }
+}
+
+pub fn resolve_recipe(raw: RecipeInput) -> CharacterSpec fails { SpecError } { fitting(any_of(raw)?)? }
+
+/// Refuses what does not go together on one body. A piece of an outfit need not: only its own slot is used.
+priv fn fitting(s: CharacterSpec) -> CharacterSpec fails { SpecError } {
+    let look = s.look
+    if two_handed(look.weapon_r) && look.weapon_l != "none" {
+        fail SpecError { message: "look.weapon_r '${look.weapon_r}' needs both hands: set weapon_l to none" }
+    }
+    if look.head != "human" && look.head != "cyclops" && !is_in(look.helmet, "bare|crown") {
+        fail SpecError { message: "look.helmet '${look.helmet}' does not fit the head of a ${look.head}: use bare or crown" }
+    }
+    if look.lower != "legs" && s.body.tail { fail SpecError { message: "body.tail does not go with look.lower '${look.lower}'" } }
+    s.clone()
+}
+
+priv fn any_of(raw: RecipeInput) -> CharacterSpec fails { SpecError } {
+    if raw.spec is .Some(v) {
+        if v != SPEC_VERSION { fail SpecError { message: "unsupported spec version $v (this bloodrig reads spec $SPEC_VERSION)" } }
+    }
+    if raw.rig != "humanoid" { fail SpecError { message: "rig '${raw.rig}' is unknown (only humanoid so far)" } }
+    if raw.name.is_empty() { fail SpecError { message: "name is empty" } }
+    let preset = one_of("preset", raw.preset, OPT_PRESET)?
+
+    let b = preset_body(preset)
+    if raw.body is .Some(_) { b = body_with(b, raw.body)? }
+
+    let l0 = preset_look(preset)
+    let look = match raw.look {
+        .None => l0
+        .Some(o) => LookSpec {
+            head: pick(o.head, l0.head, "head", OPT_HEAD)?
+            feet: pick(o.feet, l0.feet, "feet", OPT_FEET)?
+            wings: pick(o.wings, l0.wings, "wings", OPT_WINGS)?
+            lower: pick(o.lower, l0.lower, "lower", OPT_LOWER)?
+            torn: o.torn ?? l0.torn
+            runes: o.runes ?? l0.runes
+            collar: pick(o.collar, l0.collar, "collar", OPT_COLLAR)?
+            mesh_style: pick(o.mesh_style, l0.mesh_style, "mesh_style", OPT_STYLE)?
+            helmet: pick(o.helmet, l0.helmet, "helmet", OPT_HELMET)?
+            hair_style: pick(o.hair_style, l0.hair_style, "hair_style", OPT_HAIR)?
+            pauldrons: pick(o.pauldrons, l0.pauldrons, "pauldrons", OPT_PAULDRONS)?
+            cape: o.cape ?? l0.cape
+            beard: pick(o.beard, l0.beard, "beard", OPT_BEARD)?
+            ears: pick(o.ears, l0.ears, "ears", OPT_EARS)?
+            horns: pick(o.horns, l0.horns, "horns", OPT_HORNS)?
+            tusks: o.tusks ?? l0.tusks
+            hide: pick(o.hide, l0.hide, "hide", OPT_HIDE)?
+            eyes: pick(o.eyes, l0.eyes, "eyes", OPT_EYES)?
+            hold: pick(o.hold, l0.hold, "hold", OPT_HOLD)?
+            hold_l: pick(o.hold_l, l0.hold_l, "hold_l", OPT_HOLD_L)?
+            weapon_r: pick(o.weapon_r, l0.weapon_r, "weapon_r", OPT_WEAPON_R)?
+            weapon_l: pick(o.weapon_l, l0.weapon_l, "weapon_l", OPT_WEAPON_L)?
+            primary: color(o.primary, l0.primary)?
+            secondary: color(o.secondary, l0.secondary)?
+            trim: color(o.trim, l0.trim)?
+            cloth: color(o.cloth, l0.cloth)?
+            leather: color(o.leather, l0.leather)?
+            skin: color(o.skin, l0.skin)?
+            glow: color(o.glow, l0.glow)?
+            metal: color(o.metal, l0.metal)?
+            hair: color(o.hair, l0.hair)?
+        }
+    }
+    b.raise = lower_raise(look.lower)
+    let own_r = match raw.look {
+        .Some(o) => o.own_weapon ?? false
+        .None => false
+    }
+    let parts = shapes_of(raw.parts)?
+    // something of its own in a left hand that was empty
+    let own_l = false
+    if look.weapon_l == "none" { for q in parts { if q.on == "grip_l" { own_l = true } } }
+    look.busy_l = own_l
+    if own_r {
+        let m = reach_of_weapon(parts.view_of())
+        look.above = m.x
+        look.under = m.y
+        look.wide = m.z
+    }
+    if own_l && look.hold_l == "usual" { look.hold_l = way_to_hold(parts.view_of()) }
+    if own_l && look.hold_l == "tray" { parts = settle(parts.view_of()) }
+    CharacterSpec { own_l, style: style_of(raw.style)?, parts, feeling: feeling_of(raw.face)?, moves: moves_of(raw.moves)?, name: raw.name.clone(), rig: raw.rig.clone(), preset, body: b, look, own_r }
+}
+
+priv fn feeling_of(input: Option<FaceInput>) -> Feeling fails { SpecError } {
+    let .Some(f) = input else { return Feeling {} }
+    Feeling { lift: dial("face.lift", f.lift, -1.0, 1.0)?, anger: dial("face.anger", f.anger, -1.0, 1.0)?, smile: dial("face.smile", f.smile, -1.0, 1.0)?, open: dial("face.open", f.open, 0.0, 1.0)?, eyes: dial("face.eyes", f.eyes, 0.1, 1.5)? }
+}
+
+/// How far the hips of a rider-less rider go up, in base units.
+priv fn lower_raise(lower: str) -> f32 {
+    if lower == "horse" { return 0.94 }
+    if lower == "spider" { return 0.42 }
+    if lower == "snake" { return 0.36 }
+    if lower == "fish" { return 0.28 }
+    0.0
+}
+
+pub fn two_handed(weapon: str) -> bool {
+    weapon == "greatsword" || weapon == "battleaxe" || weapon == "bow"
+}
+
+pub fn parse_recipe_json(text: str) -> CharacterSpec fails { SpecError } { fitting(read_recipe(text, PERSON_KEYS)?)? }
+
+/// A character of which only one slot is used, and whether that hides the hair.
+pub fn parse_piece(text: str) -> (CharacterSpec, bool) fails { SpecError } {
+    let s = read_recipe(text, "$PERSON_KEYS|covers")?
+    let covers: Option<bool> = try { std.json.Cursor.new(text).opt_bool("covers")? } catch { e => fail SpecError { message: "covers: $e" } }
+    (s, covers ?? false)
+}
+
+priv fn read_recipe(text: str, keys: str) -> CharacterSpec fails { SpecError } {
+    let parsed = try {
+        std.json.decode<RecipeInput>(text)?
+    } catch {
+        e => fail SpecError { message: "JSON decode failed: $e" }
+    }
+    check_recipe_keys(text, keys)?
+    any_of(parsed)?
+}
+
+priv fn refused(text: str) -> bool {
+    let r: Option<CharacterSpec> = try { parse_recipe_json(text)? }
+    r.is_none()
+}
+
+test "spec: refuses what it does not know" {
+    assert refused("{\"spec\": 1, \"rig\": \"quadruped\"}")
+    assert refused("{\"spec\": 2}")
+    assert refused("{\"preset\": \"hobbit\"}")
+    assert refused("{\"foo\": 1}")
+    assert refused("{\"name\": \"\"}")
+    assert refused("{\"look\": {\"weapon_r\": \"swrod\"}}")
+    assert refused("{\"look\": {\"helmt\": \"hood\"}}")
+    assert refused("{\"look\": {\"primary\": \"#FFF\"}}")
+    assert refused("{\"body\": {\"heigth\": 2}}")
+    assert refused("{\"body\": {\"height\": 9}}")
+    assert refused("{\"look\": {\"weapon_r\": \"bow\", \"weapon_l\": \"buckler\"}}")
+}
+
+test "spec: every option and preset resolves" {
+    for p in OPT_PRESET.split("|") {
+        assert parse_recipe_json("{\"spec\": 1, \"preset\": \"$p\"}")?.preset == p
+    }
+    let ch = parse_recipe_json("{\"spec\": 1, \"name\": \"borin\", \"preset\": \"dwarf\", \"look\": {\"trim\": \"#FFD040\"}}")?
+    assert ch.name == "borin"
+    assert ch.body.height < 1.5
+    assert ch.look.trim.r == 255u8 && ch.look.trim.g == 208u8
+}

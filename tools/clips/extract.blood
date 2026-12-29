@@ -1,0 +1,154 @@
+/// Writes src/clips.blood from a KayKit character file (Kay Lousberg, CC0): the movements of the 23 body bones. Only needed when
+/// the choice of clips changes:  tools/blood.sh blood run --release tools/clips/extract.blood -- Knight.glb > src/clips.blood
+namespace extract
+
+const CLIPS: [(str, str); 16] = [
+    ("IDLE", "Idle"), ("IDLE_2H", "2H_Melee_Idle"), ("WALK", "Walking_A"), ("SLICE", "1H_Melee_Attack_Slice_Diagonal"), ("STAB", "1H_Melee_Attack_Stab")
+    ("CHOP_2H", "2H_Melee_Attack_Chop"), ("SPELL", "Spellcast_Shoot"), ("RAISE", "Spellcast_Raise"), ("HIT", "Hit_A"), ("DEATH", "Death_A"), ("CHEER", "Cheer")
+    ("BOW", "2H_Ranged_Shoot"), ("DUAL", "Dualwield_Melee_Attack_Slice"), ("RUN", "Running_A"), ("FISTS", "Unarmed_Melee_Attack_Punch_A"), ("IDLE_FISTS", "Unarmed_Idle"),
+]
+
+struct Glb {
+    j: std.json.Cursor
+    bin: Vec<u8>
+}
+
+fn u32_at(b: [u8], i: u64) -> u32 { b[i].to_u32() | (b[i + 1u64].to_u32() << 8u32) | (b[i + 2u64].to_u32() << 16u32) | (b[i + 3u64].to_u32() << 24u32) }
+
+/// The numbers of an accessor, and how many go together.
+fn numbers(g: Glb, i: u64) -> (Vec<f64>, u64) fails { std.json.Bad } {
+    let a = g.j.field("accessors")?.index(i)?
+    let v = g.j.field("bufferViews")?.index(a.field("bufferView")?.as_u64()?)?
+    let kind = a.field("type")?.as_str()?
+    let wide: u64 = if kind == "SCALAR" { 1u64 } else if kind == "VEC3" { 3u64 } else { 4u64 }
+    let from = v.u64_or("byteOffset", 0u64)? + a.u64_or("byteOffset", 0u64)?
+    let n = a.field("count")?.as_u64()? * wide
+    ([f32.from_bits(u32_at(g.bin.view_of(), from + k * 4u64)).to_f64() for k in 0u64..n], wide)
+}
+
+/// To the nearest whole number, halves to the even one.
+fn whole(v: f64) -> i64 {
+    let f = std.f64.floor(v)
+    let r = v - f
+    let n = f.to_i64()
+    if r > 0.5 || r == 0.5 && n % 2i64 != 0i64 { n + 1i64 } else { n }
+}
+
+/// What a bone does in a clip: `frames` rows from 0 to `end`, or its rest when it stands still.
+fn track(g: Glb, clip: std.json.Cursor, node: u64, path: str, usual: [f64], frames: u64, end: f64) -> Vec<Vec<f64>> fails { std.json.Bad } {
+    let found: Option<std.json.Cursor> = .None
+    let walk = clip.field("channels")?
+    while true {
+        let next = walk.next_elem()?
+        let .Some(c) = next else { break }
+        let t = c.field("target")?
+        if t.field("node")?.as_u64()? == node && t.field("path")?.as_str()? == path { found = .Some(clip.field("samplers")?.index(c.field("sampler")?.as_u64()?)?) }
+    }
+    let .Some(s) = found else {
+        let own = g.j.field("nodes")?.index(node)?.get_field(path)?
+        let rest = if own is .Some(q) { [q.index(k)?.as_f64()? for k in 0u64..usual.len()] } else { [v for v in usual] }
+        return [rest.clone() for _i in 0u64..frames]
+    }
+    let (x, _) = numbers(g, s.field("input")?.as_u64()?)?
+    let (y, wide) = numbers(g, s.field("output")?.as_u64()?)?
+    if path == "rotation" {
+        for k in 1u64..x.len() {
+            let d: f64 = 0.0
+            for c in 0u64..wide { d += y[k * wide + c] * y[(k - 1u64) * wide + c] }
+            if d < 0.0 { for c in 0u64..wide { y[k * wide + c] = -y[k * wide + c] } }
+        }
+    }
+    let out: Vec<Vec<f64>> = []
+    for f in 0u64..frames {
+        let t = if f + 1u64 == frames { end } else { f.to_f64() * (end / (frames - 1u64).to_f64()) }
+        let i: u64 = 0
+        while i + 2u64 < x.len() && x[i + 1u64] <= t { i += 1 }
+        let row: Vec<f64> = []
+        for c in 0u64..wide {
+            let a = y[i * wide + c]
+            let b = if x.len() > 1u64 { y[(i + 1u64) * wide + c] } else { a }
+            row.push(if x.len() < 2u64 || t <= x[0] { y[c] } else if t >= x[x.len() - 1u64] { y[(x.len() - 1u64) * wide + c] } else { (b - a) / (x[i + 1u64] - x[i]) * (t - x[i]) + a })
+        }
+        if path == "rotation" {
+            let l: f64 = 0.0
+            for v in row { l += v * v }
+            for c in 0u64..wide { row[c] = row[c] / std.f64.sqrt(l) }
+        }
+        out.push(row)
+    }
+    out
+}
+
+fn written(g: Glb) -> str fails { std.json.Bad } {
+    let core = [g.j.field("skins")?.index(0u64)?.field("joints")?.index(k)?.as_u64()? for k in 0u64..23u64]
+    let data: Vec<i64> = []
+    let names = ""
+    let at = ""
+    let long = ""
+    for i in 0u64..CLIPS.len() {
+        let (tag, name) = CLIPS[i]
+        let clip = g.j
+        let walk = g.j.field("animations")?
+        while true {
+            let next = walk.next_elem()?
+            let .Some(a) = next else { break }
+            if a.field("name")?.as_str()? == name { clip = a }
+        }
+        let end: f64 = 0.0
+        let samplers = clip.field("samplers")?
+        while true {
+            let next = samplers.next_elem()?
+            let .Some(s) = next else { break }
+            let (t, _) = numbers(g, s.field("input")?.as_u64()?)?
+            for v in t { end = std.f64.max(end, v) }
+        }
+        let frames = whole(end * 30.0).to_u64() + 1u64
+        let hips = track(g, clip, core[1], "translation", [0.0, 0.0, 0.0], frames, end)?
+        let rots = [track(g, clip, j, "rotation", [0.0, 0.0, 0.0, 1.0], frames, end)? for j in core]
+        names.push("/// $name, ${two_places(end)} s\npub const CLIP_$tag: u64 = ${i}u64\n")
+        at.push("${if i > 0u64 { ", " } else { "" }}${data.len()}u64")
+        long.push("${if i > 0u64 { ", " } else { "" }}${frames}u64")
+        for f in 0u64..frames {
+            for v in hips[f] { data.push(whole(v * 8192.0)) }
+            for r in rots { for v in r[f] { data.push(whole(v * 32767.0)) } }
+        }
+    }
+    let out = "/// Written by tools/clips/extract.blood, do not edit. Movements from KayKit Character Pack: Adventurers by Kay Lousberg (CC0).\n/// Per frame (30 fps): hips x y z (1/8192), then 23 local rotations x y z w (1/32767).\nnamespace bloodrig\n\npub const CLIP_STRIDE: u64 = 95u64\n"
+    out.push(names)
+    out.push("pub const CLIP_AT: [u64; ${CLIPS.len()}] = [$at]\npub const CLIP_FRAMES: [u64; ${CLIPS.len()}] = [$long]\npub const CLIP_DATA: [i16; ${data.len()}] = [\n")
+    for i in 0u64..data.len() { out.push("${if i % 24u64 == 0u64 { "    " } else { " " }}${data[i]},${if i % 24u64 == 23u64 || i + 1u64 == data.len() { "\n" } else { "" }}") }
+    out.push("]\n")
+    out
+}
+
+fn two_places(v: f64) -> str {
+    let n = whole(v * 100.0)
+    "${n / 100i64}.${if n % 100i64 < 10i64 { "0" } else { "" }}${n % 100i64}"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 1u64 {
+            std.sys.Stdio.eprintln("which .glb?")
+            return 2u8
+        }
+        let file: Option<std.bytes.Bytes> = try { std.sys.Fs.read_regular_bounded(args[0], 200000000u64)? }
+        let .Some(b) = file else {
+            std.sys.Stdio.eprintln("cannot read ${args[0]}")
+            return 1u8
+        }
+        let all = b.view_of()
+        let n = u32_at(all, 12u64).to_u64()
+        match try { written(Glb { j: std.json.Cursor.new(all[20u64..20u64 + n]), bin: [v for v in all[28u64 + n..all.len()]] })? } {
+            .Ok(t) => {
+                let _ = try { std.sys.Stdio.write_out(t)? }
+                0u8
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("$e")
+                1u8
+            }
+        }
+    }
+}

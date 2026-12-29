@@ -1,0 +1,649 @@
+/// Everything that is not a person: a `Plan` says which bones are legs, tails, wings, necks, and one set of rules moves them all.
+/// Feet are placed by solving the leg (two bones and a target), so they stay where they stand while the body moves.
+namespace bloodrig
+
+/// How a body gets along.
+@derive(Copy, Eq)
+pub enum Gait { Walk, Hop, Float, Fly, Slither, Stand }
+
+@derive(Copy)
+pub struct Leg {
+    pub hip: u64
+    pub knee: u64
+    pub foot: u64
+    /// 0..1, when in a step it is its turn
+    pub phase: f32
+    /// a front leg lifts when the body rears up
+    pub front: bool
+    /// where the knee points
+    pub bend: V3
+}
+
+/// How it attacks.
+@derive(Copy, Eq)
+pub enum Strike { Bite, Claw, Charge, Sting, Slam, Kick }
+
+/// Bones one behind the other that swing: tail, tentacle, snake, ear.
+@derive(Copy)
+pub struct Chain {
+    pub first: u64
+    pub count: u64
+    /// how far it swings, sideways and up, and how much later each next bone is
+    pub side: f32
+    pub lift: f32
+    pub lag: f32
+    pub phase: f32
+    /// how far each bone bends in when it strikes
+    pub strike: f32
+    /// and when it goes limp for good
+    pub fall: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Wing {
+    pub root: u64
+    pub tip: u64
+    pub side: f32
+    /// how far it folds down at rest; 0 = stays spread
+    pub fold: f32
+}
+
+@derive(Copy)
+pub struct Neck {
+    pub base: u64
+    pub head: u64
+    pub jaw: u64
+    pub phase: f32
+}
+
+/// An arm that hangs and strikes: claw, branch, fist.
+@derive(Copy)
+pub struct Limb {
+    pub root: u64
+    pub elbow: u64
+    pub side: f32
+    pub phase: f32
+    /// how far it is raised at rest
+    pub raise: f32
+    pub swing: f32
+}
+
+pub struct Plan {
+    pub gait: Gait
+    pub strike: Strike
+    pub legs: Vec<Leg>
+    pub chains: Vec<Chain>
+    pub wings: Vec<Wing>
+    pub necks: Vec<Neck>
+    pub limbs: Vec<Limb>
+    /// jaws on a head that somebody else moves
+    pub jaws: Vec<u64>
+    /// eyes: they squint and close
+    pub eyes: Vec<u64>
+    /// bones that turn round and round
+    pub spins: Vec<u64>
+    /// height above the floor of something that floats
+    pub hover: f32
+    /// soft bodies squash
+    pub soft: f32
+    /// length of the body, the measure for its movements
+    pub reach: f32
+    /// how it dies: 0 sinks where it stands, 1 falls on its side, 2 lands on its back with curled legs
+    pub topple: f32
+    /// lids, doors, gates: open in the clip of that name and when it strikes
+    pub hinges: Vec<Hinge> = []
+    /// no living being: only what sways, spins or opens moves
+    pub thing: bool = false
+    pub fists: Vec<Fist> = []
+    pub face: Option<Features> = .None
+}
+
+/// Fingers of one hand: roots, tips and thumb, the turn that makes them stand straight, and whether they hold something.
+@derive(Copy)
+pub struct Fist {
+    pub roots: u64
+    pub tips: u64
+    pub thumb: u64
+    pub side: f32
+    pub rest: Quat
+    pub holds: bool
+}
+
+/// The bones of a face; 0 = it has none of that.
+@derive(Copy)
+pub struct Features {
+    pub brows: u64 = 0u64
+    pub brow_l: u64 = 0u64
+    pub brow_r: u64 = 0u64
+    pub smile: u64 = 0u64
+    pub frown: u64 = 0u64
+    pub gape: u64 = 0u64
+    pub own: Feeling = Feeling {}
+}
+
+/// What a face shows. `lift` raises the brows, `anger` pulls them together (below 0 = worried), `smile` -1..1, `open` 0..1 the mouth,
+/// `eyes` how wide they are.
+@derive(Copy)
+pub struct Feeling {
+    pub lift: f32 = 0.0
+    pub anger: f32 = 0.0
+    pub smile: f32 = 0.0
+    pub open: f32 = 0.0
+    pub eyes: f32 = 1.0
+}
+
+/// How somebody looks during a clip, on top of the face the recipe gave.
+pub fn feeling_in(clip: str, u: f32, own: Feeling) -> Feeling {
+    let f = own
+    if clip == "idle" {
+        // a blink
+        f.eyes *= 1.0 - 0.92 * hill(u, 0.44, 0.58)
+    } else if clip == "run" {
+        f.anger += 0.35
+        f.open += 0.22
+    } else if clip == "attack" {
+        let k = hill(u, 0.0, 0.95)
+        f.anger += k
+        f.lift -= 0.3 * k
+        f.smile -= 0.4 * k
+        f.open += 0.85 * hill(u, 0.22, 0.78)
+        f.eyes *= 1.0 - 0.25 * k
+    } else if clip == "cast" {
+        let k = hold_up(u)
+        f.anger += 0.45 * k
+        f.open += 0.60 * k
+        f.eyes *= 1.0 + 0.15 * k
+    } else if clip == "hit" {
+        let k = hill(u, -0.10, 0.95)
+        f.anger -= 0.9 * k
+        f.lift += 0.35 * k
+        f.smile -= 1.2 * k
+        f.open += 0.55 * k
+        f.eyes *= 1.0 - 0.80 * k
+    } else if clip == "die" {
+        let k = smoothstep(u / 0.35)
+        f.anger -= 0.7 * k
+        f.smile -= 1.2 * k
+        f.open += 0.35 * hill(u, 0.0, 0.60)
+        f.eyes *= 1.0 - 0.92 * smoothstep((u - 0.30) / 0.40)
+    } else if clip == "cheer" {
+        let k = hold_up(u)
+        f.lift += 0.7 * k
+        f.anger -= 0.15 * k
+        f.smile += 1.0 * k
+        f.open += 0.80 * k
+    }
+    Feeling { lift: clamp_f(f.lift, -1.0, 1.0), anger: clamp_f(f.anger, -1.0, 1.0), smile: clamp_f(f.smile, -1.0, 1.0), open: clamp01(f.open), eyes: clamp_f(f.eyes, 0.08, 1.5) }
+}
+
+/// Bends the fingers of one hand: 0 flat, 1 a fist.
+pub fn set_fist(f: Fist, c: f32, mut rots: Vec<Quat>) {
+    rots[f.roots] = q_mul(f.rest, q_euler(0.0, 0.0, -f.side * 1.32 * c))
+    rots[f.tips] = q_euler(0.0, 0.0, -f.side * 1.62 * c)
+    // the thumb lies over the fingers in a fist and stands off an open hand
+    rots[f.thumb] = q_mul(f.rest, q_euler(0.0, -f.side * 0.62 * (1.0 - c), f.side * 0.10 * (1.0 - c)))
+}
+
+priv fn set_brows(q: Features, f: Feeling, mut rots: Vec<Quat>) {
+    if q.brows == 0u64 { return }
+    rots[q.brows] = q_euler(-0.13 * f.lift + 0.05 * clamp01(f.anger), 0.0, 0.0)
+    // a smile takes the frown out of them
+    let tilt = 0.42 * f.anger - 0.34 * clamp01(f.smile)
+    rots[q.brow_l] = q_euler(0.0, 0.0, tilt)
+    rots[q.brow_r] = q_euler(0.0, 0.0, -tilt)
+}
+
+/// Eyes and mouth: one of the three mouths shows, the others shrink to nothing.
+priv fn set_mouth(p: Plan, q: Features, f: Feeling, mut out: Vec<V3>) {
+    for e in p.eyes { out[e] = v3(1.0 + (1.0 - f.eyes) * 0.06, f.eyes, 1.0) }
+    let shut = 1.0 - smoothstep((f.open - 0.10) / 0.16)
+    let up = shut * smoothstep((f.smile + 0.32) / 0.30)
+    let down = shut * (1.0 - smoothstep((f.smile + 0.32) / 0.30))
+    out[q.smile] = v3(std.f32.max(0.01, up * (1.0 + 0.45 * f.smile)), std.f32.max(0.01, up * (1.0 + 1.1 * std.f32.max(0.0, f.smile))), std.f32.max(0.01, up))
+    out[q.frown] = v3(std.f32.max(0.01, down), std.f32.max(0.01, down), std.f32.max(0.01, down))
+    let o = smoothstep((f.open - 0.08) / 0.30)
+    out[q.gape] = v3(std.f32.max(0.01, o * (1.15 + 0.55 * f.smile)), std.f32.max(0.01, o * (0.55 + 0.90 * f.open)), std.f32.max(0.01, o))
+}
+
+pub fn set_face(p: Plan, q: Features, f: Feeling, mut rots: Vec<Quat>, mut scales: Vec<V3>) {
+    set_brows(q, f, mut rots)
+    set_mouth(p, q, f, mut scales)
+}
+
+/// 0 = a flat open hand, 1 = a fist.
+priv fn curl_in(clip: str, u: f32, holds: bool) -> f32 {
+    if holds || clip == "run" { return 1.0 }
+    if clip == "attack" { return 0.40 + 0.60 * smoothstep(u / 0.15) * (1.0 - smoothstep((u - 0.85) / 0.15)) }
+    if clip == "cast" { return 0.40 - 0.42 * hold_up(u) }
+    if clip == "cheer" { return 0.40 + 0.60 * hold_up(u) }
+    if clip == "hit" { return 0.40 - 0.25 * hill(u, -0.10, 0.95) }
+    if clip == "die" { return 0.40 - 0.18 * smoothstep(u / 0.5) }
+    if clip == "walk" { return 0.55 }
+    0.40 + 0.05 * std.f32.sin(u * TAU)
+}
+
+@derive(Copy)
+pub struct Hinge {
+    pub bone: u64
+    /// radians round x, y, z
+    pub turn: V3
+}
+
+pub fn plan(gait: Gait, reach: f32) -> Plan {
+    Plan { gait, strike: .Bite, legs: [], chains: [], wings: [], necks: [], limbs: [], jaws: [], eyes: [], spins: [], hover: 0.0, soft: 0.0, reach, topple: 1.0 }
+}
+
+/// Seconds a clip takes.
+pub fn creature_seconds(clip: str) -> f32 {
+    if clip == "idle" { return 1.6 }
+    if clip == "open" { return 1.0 }
+    if clip == "walk" { return 0.8 }
+    if clip == "run" { return 0.5 }
+    if clip == "attack" { return 0.9 }
+    if clip == "cast" { return 1.4 }
+    if clip == "hit" { return 0.5 }
+    if clip == "die" { return 1.1 }
+    1.2
+}
+
+/// Back a little, forward at once, home again.
+priv fn lunge(t: f32) -> f32 {
+    if t < 0.36 { return -0.30 * smoothstep(t / 0.36) }
+    if t < 0.50 { return -0.30 + 1.30 * smoothstep((t - 0.36) / 0.14) }
+    1.0 - smoothstep((t - 0.55) / 0.45)
+}
+
+/// 0, up to 1 between a and b, 0 again.
+priv fn hill(t: f32, a: f32, b: f32) -> f32 { std.f32.sin(PI * clamp01((t - a) / (b - a))) }
+
+/// Up, hold, down.
+priv fn hold_up(t: f32) -> f32 { smoothstep(t / 0.30) * (1.0 - smoothstep((t - 0.74) / 0.26)) }
+
+/// The turn that brings direction `a` to `b` by the shortest way.
+pub fn q_arc(a: V3, b: V3) -> Quat {
+    let u = v3_norm(a)
+    let v = v3_norm(b)
+    let d = v3_dot(u, v)
+    if d < -0.9999 { return q_axis_angle(if std.f32.abs(u.x) < 0.9 { v3_cross(u, v3(1.0, 0.0, 0.0)) } else { v3_cross(u, v3(0.0, 1.0, 0.0)) }, PI) }
+    let c = v3_cross(u, v)
+    q_norm(Quat { x: c.x, y: c.y, z: c.z, w: 1.0 + d })
+}
+
+pub fn q_inv(q: Quat) -> Quat { Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+
+/// What the whole body does.
+@derive(Copy)
+pub struct Mood {
+    go: V3
+    pitch: f32
+    yaw: f32
+    roll: f32
+    squash: f32
+    jaw: f32
+    head: f32
+    rear: f32
+    dead: f32
+    strike: f32
+    /// how far the wings are up, and their tips against that
+    flap: f32
+    tip: f32
+    open: f32
+    busy: f32
+    /// a front paw: up (1), then through and down (-1)
+    claw: f32
+}
+
+/// Wings beat to stay in the air or breathe along; in every other clip they make one gesture and hold it.
+priv fn wing_mood(p: Plan, clip: str, u: f32, mut m: Mood) {
+    let ph = u * TAU
+    let fly = p.gait == .Fly
+    if clip == "idle" || clip == "walk" || clip == "run" {
+        m.flap = if fly { std.f32.sin(ph * (if clip == "run" { 3.0 } else { 2.0 })) * 0.62 } else { std.f32.sin(ph) * 0.05 }
+        m.tip = if fly { std.f32.sin(ph * 2.0 - 0.9) * 0.45 } else { m.flap * 0.8 }
+        return
+    }
+    // up with the swing, down with the blow; high and still for a spell or a cheer
+    let up = if clip == "attack" {
+        hill(u, 0.0, 0.46) - 0.6 * hill(u, 0.36, 0.90)
+    } else if clip == "cast" || clip == "cheer" {
+        hold_up(u)
+    } else if clip == "hit" {
+        0.6 * hill(u, 0.0, 0.95)
+    } else { 0.0 }
+    m.flap = up * (if fly { 0.62 } else { 0.30 })
+    // a flyer starts with its tips where the idle beat has them
+    m.tip = if fly { (-0.35 + 0.50 * up) * (1.0 - m.dead) } else { up * 0.20 }
+}
+
+pub fn mood(p: Plan, clip: str, u: f32) -> Mood {
+    let ph = u * TAU
+    let s = std.f32.sin(ph)
+    let r = p.reach
+    let m = Mood { go: v3_zero(), pitch: 0.0, yaw: 0.0, roll: 0.0, squash: 0.0, jaw: 0.0, head: 0.0, rear: 0.0, dead: 0.0, strike: 0.0, flap: 0.0, tip: 0.0, open: 0.0, busy: 0.0, claw: 0.0 }
+    let air = p.gait == .Fly || p.gait == .Float
+    if p.thing {
+        if clip == "open" { m.open = smoothstep(u) }
+        if clip == "hit" { m.roll = std.f32.sin(u * 26.0) * 0.05 * (1.0 - u) * (1.0 - std.f32.exp(-u * 20.0)) }
+        return m
+    }
+    if clip == "idle" {
+        m.go.y = s * (if air { 0.045 } else { 0.010 }) * r
+        m.squash = s * 0.05
+        m.head = s * 0.05
+        m.pitch = s * 0.012
+    } else if clip == "walk" || clip == "run" {
+        let fast: f32 = if clip == "run" { 1.0 } else { 0.0 }
+        m.busy = 1.0
+        if p.gait == .Hop {
+            // squash, off the ground, land
+            let up = clamp01(std.f32.sin(ph - 0.9))
+            m.go.y = up * (0.30 + 0.12 * fast) * r
+            m.squash = if up > 0.0 { up * 0.9 } else { -0.9 * std.f32.sin(clamp01((0.9 - ph) / 0.9) * PI) - 0.7 * std.f32.sin(clamp01((ph - 4.04) / 2.2) * PI) }
+        } else {
+            // a gallop rocks once a stride, a walk bobs twice
+            m.go.y = if fast > 0.0 && !air { (0.045 + std.f32.sin(ph) * 0.055) * r } else { std.f32.sin(ph * 2.0) * (if air { 0.03 } else { 0.022 }) * r }
+            m.roll = s * 0.045 * (1.0 - fast * 0.6)
+            m.yaw = s * 0.05 * (1.0 - fast * 0.6)
+            m.pitch = if air { 0.16 + 0.12 * fast } else if fast > 0.0 { 0.04 + std.f32.sin(ph + 1.9) * 0.10 } else { std.f32.sin(ph * 2.0 + 0.8) * 0.025 }
+            m.head = if fast > 0.0 { std.f32.sin(ph + 0.6) * 0.12 } else { std.f32.sin(ph * 2.0) * 0.06 }
+        }
+    } else if clip == "attack" {
+        let f = lunge(u)
+        m.strike = f
+        m.go = v3(0.0, hill(u, 0.28, 0.62) * (if p.gait == .Hop { 0.34 } else { 0.05 }) * r, f * 0.42 * r)
+        m.pitch = 0.20 * f
+        m.jaw = 0.85 * smoothstep(u / 0.32) * (1.0 - smoothstep((u - 0.44) / 0.08))
+        m.head = -0.30 * hill(u, 0.0, 0.42) + 0.22 * hill(u, 0.42, 0.75)
+        m.squash = -0.5 * hill(u, 0.0, 0.36) + 0.6 * hill(u, 0.34, 0.56) - 0.4 * hill(u, 0.54, 0.80)
+        m.open = hill(u, 0.05, 0.60)
+        if p.strike == .Claw {
+            // up on the hind legs, one paw high, then down through the foe
+            m.claw = smoothstep(u / 0.32) * (1.0 - 2.0 * smoothstep((u - 0.38) / 0.13)) * (1.0 - smoothstep((u - 0.62) / 0.26))
+            m.pitch = -0.34 * hill(u, 0.0, 0.46) + 0.20 * hill(u, 0.40, 0.80)
+            m.yaw = -0.30 * hill(u, 0.0, 0.44) + 0.38 * hill(u, 0.40, 0.84)
+            m.go.z = f * 0.34 * r
+        } else if p.strike == .Charge {
+            // scrape, head down, and through
+            m.pitch = 0.10 * hill(u, 0.0, 0.40) - 0.10 * hill(u, 0.50, 0.90)
+            m.head = 0.75 * hill(u, 0.04, 0.62) - 0.55 * hill(u, 0.50, 0.90)
+            m.go.z = f * 0.72 * r
+            m.jaw = 0.1
+        } else if p.strike == .Sting {
+            m.go.z = f * 0.20 * r
+            m.go.y = -0.05 * r * hill(u, 0.0, 0.60)
+            m.pitch = 0.10 * f
+        } else if p.strike == .Kick {
+            m.pitch = -0.52 * hill(u, 0.02, 0.62) + 0.12 * hill(u, 0.55, 0.90)
+            m.rear = hill(u, 0.02, 0.66)
+            m.go.z = f * 0.30 * r
+            m.head = -0.10 * f
+        } else if p.strike == .Slam {
+            m.pitch = -0.26 * hill(u, 0.0, 0.42) + 0.34 * hill(u, 0.38, 0.80)
+            m.go.z = f * 0.26 * r
+        }
+    } else if clip == "cast" {
+        let k = hold_up(u)
+        m.rear = k
+        m.pitch = -0.30 * k
+        m.go.y = k * (if air { 0.16 } else { 0.04 }) * r
+        m.head = -0.28 * k
+        m.jaw = 0.70 * smoothstep((u - 0.28) / 0.10) * (1.0 - smoothstep((u - 0.72) / 0.12))
+        m.squash = 0.55 * k + 0.10 * std.f32.sin(u * 44.0) * k
+        m.open = k
+    } else if clip == "hit" {
+        let k = hill(u, -0.12, 0.95)
+        m.go.z = -0.17 * r * k
+        m.pitch = -0.20 * k
+        m.roll = 0.12 * k
+        m.head = -0.34 * k
+        m.jaw = 0.35 * k
+        m.squash = -0.6 * k
+    } else if clip == "die" {
+        let k = smoothstep(u / 0.62)
+        m.dead = k
+        m.roll = k * 1.48 * p.topple + 0.10 * hill(u, 0.62, 0.84) * p.topple * -1.0
+        m.jaw = 0.45 * k
+        m.head = 0.24 * k
+        m.squash = -1.6 * k * (1.0 - p.topple)
+        m.go.z = -0.10 * r * k
+    } else {
+        // cheer: two hops, head up
+        let h = std.f32.abs(std.f32.sin(ph))
+        m.go.y = h * (if p.gait == .Walk || p.gait == .Hop { 0.13 } else { 0.10 }) * r
+        m.head = -0.42 * hold_up(u)
+        m.jaw = 0.55 * hold_up(u)
+        m.pitch = -0.12 * hold_up(u)
+        m.squash = (h - 0.45) * 0.7
+        m.open = hold_up(u) * 0.8
+        m.busy = 0.4
+    }
+    wing_mood(p, clip, u, mut m)
+    m
+}
+
+priv fn place_leg(skel: Skeleton, l: Leg, m: Mood, topple: f32, four: bool, clip: str, u: f32, r: f32, mut rots: Vec<Quat>, mut wq: Vec<Quat>, mut wp: Vec<V3>) {
+    let up = skel.bones[l.hip].parent.to_u64()
+    let hip = v3_add(wp[up], q_rot(wq[up], skel.bones[l.hip].rest_t))
+    let home = skel.bind_world[l.foot].c3
+    let tilt: f32 = 0.0
+    let goal = home
+    if clip == "walk" || clip == "run" {
+        // on the ground the foot goes back with even speed, then it swings forward
+        let run = clip == "run"
+        let on_floor: f32 = if run { 0.44 } else { 0.60 }
+        // four legs gallop: both fore, then both hind
+        let turn = if run && four { (if l.front { 0.0 } else { 0.48 }) + (if l.phase < 0.25 { 0.0 } else { 0.12 }) } else { l.phase }
+        let t = std.f32.fract(u + turn)
+        // no longer steps than the leg can reach
+        let long = v3_len(skel.bones[l.knee].rest_t) + v3_len(skel.bones[l.foot].rest_t)
+        let far = std.f32.min((if run { 0.25 } else { 0.17 }) * r, long * 0.62)
+        if t < on_floor {
+            goal.z += far * (1.0 - 2.0 * t / on_floor)
+        } else {
+            let k = (t - on_floor) / (1.0 - on_floor)
+            goal.z += far * (-1.0 + 2.0 * smoothstep(k))
+            goal.y += std.f32.sin(k * PI) * std.f32.min((if run { 0.19 } else { 0.13 }) * r, long * 0.36)
+            tilt = std.f32.sin(k * PI) * 0.55
+        }
+    } else if clip == "cheer" {
+        goal.y += m.go.y * 0.92
+    } else if clip == "attack" {
+        let step = clamp01(m.strike)
+        if l.front {
+            goal.z += step * 0.34 * r
+            goal.y += hill(u, 0.30, 0.54) * 0.13 * r
+            if m.claw != 0.0 && l.phase < 0.25 {
+                let high = std.f32.max(0.0, m.claw)
+                let low = std.f32.max(0.0, -m.claw)
+                let side: f32 = if home.x > 0.0 { 1.0 } else { -1.0 }
+                // no higher than a short leg can lift its paw
+                let k = std.f32.min(r, (v3_len(skel.bones[l.knee].rest_t) + v3_len(skel.bones[l.foot].rest_t)) * 1.45)
+                goal = v3_add(home, v3(side * (0.10 * high - 0.24 * low) * k, (0.46 * high + 0.16 * low) * k + hill(u, 0.34, 0.50) * 0.14 * k, (0.24 * high + 0.52 * low) * k))
+                tilt = -0.9 * high + 0.5 * low
+            }
+        } else {
+            goal.z += step * 0.06 * r
+        }
+    }
+    if l.front && m.rear > 0.0 {
+        // a kick stretches the legs out in turn
+        goal = v3_add(goal, v3(0.0, m.rear * (0.20 + 0.05 * std.f32.sin(u * 30.0 + l.phase * TAU)) * r, m.rear * (0.10 + (if clip == "attack" { 0.16 * std.f32.sin(u * 22.0 + l.phase * TAU) } else { 0.0 })) * r))
+        tilt = m.rear * 0.5
+    }
+    let d1 = skel.bones[l.knee].rest_t
+    let d2 = skel.bones[l.foot].rest_t
+    let l1 = v3_len(d1)
+    let l2 = v3_len(d2)
+    // dead legs hang from the body instead
+    let bq = wq[up]
+    let limp = v3_add(hip, q_rot(bq, v3_add(v3_mul(d1, 0.92), v3_mul(d2, 0.86))))
+    if topple < 0.5 {
+        // it goes down on its belly and the legs slide out
+        let side: f32 = if home.x > 0.0 { 1.0 } else { -1.0 }
+        limp = v3_add(home, v3(side * 0.20 * r, 0.0, (if l.front { 0.16 } else { -0.10 }) * r))
+    }
+    if topple > 1.5 {
+        let side: f32 = if home.x > 0.0 { 1.0 } else { -1.0 }
+        limp = v3_add(hip, q_rot(bq, v3(side * (l1 + l2) * 0.20, -(l1 + l2) * 0.42, (home.z - hip.z) * 0.25)))
+    }
+    // the sooner it hangs loose the less it turns against the body
+    let loose = if topple > 1.5 { clamp01(m.dead * 3.0) } else { m.dead }
+    goal = v3_lerp(goal, limp, loose)
+    let to = v3_sub(goal, hip)
+    let far = std.f32.min(v3_len(to), (l1 + l2) * 0.999)
+    far = std.f32.max(far, std.f32.abs(l1 - l2) * 1.001 + 0.0001)
+    let dir = v3_norm(to)
+    let a = (l1 * l1 - l2 * l2 + far * far) / (2.0 * far)
+    let h = std.f32.sqrt(std.f32.max(0.0, l1 * l1 - a * a))
+    let pole = q_rot(bq, l.bend)
+    let side = v3_norm(v3_sub(pole, v3_mul(dir, v3_dot(pole, dir))))
+    let knee = v3_add(hip, v3_add(v3_mul(dir, a), v3_mul(side, h)))
+    let q1 = q_mul(q_arc(q_rot(bq, d1), v3_sub(knee, hip)), bq)
+    let q2 = q_mul(q_arc(q_rot(q1, d2), v3_sub(v3_add(hip, v3_mul(dir, far)), knee)), q1)
+    let flat = q_euler(tilt, 0.0, 0.0)
+    let q3 = q_nlerp(flat, bq, loose)
+    rots[l.hip] = q_mul(q_inv(bq), q1)
+    rots[l.knee] = q_mul(q_inv(q1), q2)
+    rots[l.foot] = q_mul(q_inv(q2), q3)
+    wq[l.hip] = q1
+    wp[l.hip] = hip
+    wq[l.knee] = q2
+    wp[l.knee] = knee
+    wq[l.foot] = q3
+    wp[l.foot] = v3_add(knee, q_rot(q2, d2))
+}
+
+/// Necks, tails, wings, arms: everything that is not a leg and not the body itself.
+pub fn move_parts(p: Plan, m: Mood, clip: str, u: f32, mut rots: Vec<Quat>) {
+    let ph = u * TAU
+    let alive = 1.0 - m.dead
+    for i in 0u64..p.necks.len() {
+        let q = p.necks[i]
+        let late = std.f32.sin(ph + q.phase * TAU)
+        let sway = (if clip == "idle" { 0.07 } else if (clip == "walk" || clip == "run") { 0.05 } else { 0.0 }) * late
+        let own = if p.necks.len() > 1u64 { hill(u, 0.10 * i.to_f32(), 0.55 + 0.12 * i.to_f32()) } else { 0.0 }
+        let snap = if clip == "attack" { clamp01(m.strike) * 0.30 + own * 0.12 } else { 0.0 }
+        if q.base != q.head { rots[q.base] = q_euler(m.head * 0.6 + snap - m.pitch * 0.4 * alive, sway, m.roll * -0.25 * alive) }
+        rots[q.head] = q_euler(m.head * 0.6 - snap * 0.5 - m.pitch * 0.4 * alive, sway * 0.8 - m.yaw * 0.5, sway * 0.35)
+        if q.jaw != q.head { rots[q.jaw] = q_euler(m.jaw + 0.02 + 0.02 * late, 0.0, 0.0) }
+    }
+    for c in p.chains {
+        for k in 0u64..c.count {
+            let lag = ph - k.to_f32() * c.lag + c.phase * TAU
+            let grow = 0.6 + 0.8 * (k.to_f32() + 1.0) / c.count.to_f32()
+            let quick: f32 = if (clip == "walk" || clip == "run") { 1.35 } else { 1.0 }
+            let wave = std.f32.sin(lag) * quick * alive
+            let bite = c.strike * (if clip == "attack" { m.strike } else if clip == "cast" { -m.rear * 0.6 } else { 0.0 })
+            rots[c.first + k] = q_euler(c.lift * grow * std.f32.cos(lag) * quick * alive + bite + c.fall * m.dead, c.side * grow * wave, 0.0)
+        }
+    }
+    for w in p.wings {
+        let shut = w.fold * (1.0 - m.open * 0.95) * (1.0 - 0.35 * m.dead)
+        // folding: back along the body, the tip on top of the arm
+        rots[w.root] = q_mul(q_euler(0.0, w.side * shut * 1.28, 0.0), q_euler(0.0, 0.0, w.side * (m.flap - shut * 0.38 - m.dead * (1.0 - w.fold) * 0.62)))
+        rots[w.tip] = q_euler(0.0, w.side * shut * 0.22, w.side * (m.tip - shut * 0.62))
+    }
+    for l in p.limbs {
+        let swing = std.f32.sin(ph + l.phase * TAU)
+        let up = if clip == "attack" {
+            // raised, then down hard
+            -1.75 * smoothstep(u / 0.34) * (1.0 - smoothstep((u - 0.38) / 0.12)) + 0.55 * hill(u, 0.42, 0.90)
+        } else if clip == "cast" || clip == "cheer" {
+            -1.85 * hold_up(u) + 0.12 * std.f32.sin(u * 30.0 + l.phase * TAU) * hold_up(u)
+        } else if (clip == "walk" || clip == "run") {
+            swing * 0.42
+        } else {
+            swing * 0.05
+        }
+        let out = if clip == "hit" { hill(u, -0.1, 0.95) * 0.5 } else { m.dead * 0.35 }
+        rots[l.root] = q_euler((up * l.swing - l.raise) * alive, 0.0, l.side * (out + 0.03 * swing))
+        rots[l.elbow] = q_euler((-0.22 - 0.35 * std.f32.max(0.0, -up) * 0.4) * l.swing * alive, 0.0, 0.0)
+    }
+    for i in 0u64..p.spins.len() {
+        let full = if (clip == "walk" || clip == "run") || clip == "attack" { 2.0 } else { 1.0 }
+        rots[p.spins[i]] = q_euler(0.0, ph * full * (if i % 2u64 == 0u64 { 1.0 } else { -1.0 }), 0.0)
+    }
+    for f in p.fists {
+        set_fist(f, curl_in(clip, u, f.holds), mut rots)
+    }
+    if p.face is .Some(q) {
+        set_brows(q, feeling_in(clip, u, q.own), mut rots)
+    }
+    for h in p.hinges { rots[h.bone] = q_euler(h.turn.x * m.open, h.turn.y * m.open, h.turn.z * m.open) }
+    for j in p.jaws { rots[j] = q_euler(m.jaw * 0.8 + 0.02, 0.0, 0.0) }
+}
+
+/// Sizes of all bones: only soft bodies and eyes have any but 1.
+pub fn eye_scales(p: Plan, clip: str, u: f32, n: u64) -> Vec<V3> {
+    if p.soft <= 0.0 && p.eyes.len() == 0u64 && p.face is .None { return [] }
+    let out = Vec.filled<V3>(n, v3(1.0, 1.0, 1.0))
+    let shut = if clip == "die" { smoothstep((u - 0.30) / 0.40) * 0.92 } else if clip == "hit" { hill(u, -0.10, 0.90) * 0.62 } else if clip == "attack" { hill(u, 0.30, 0.70) * 0.28 } else { 0.0 }
+    for e in p.eyes { out[e] = v3(1.0 + shut * 0.06, 1.0 - shut, 1.0) }
+    if p.face is .Some(q) {
+        set_mouth(p, q, feeling_in(clip, u, q.own), mut out)
+    }
+    out
+}
+
+/// Bends the legs so the feet stand where they should, under a body that `rots` and `hips` have placed.
+pub fn place_legs(p: Plan, skel: Skeleton, m: Mood, clip: str, u: f32, hips: V3, mut rots: Vec<Quat>) {
+    if p.legs.len() == 0u64 { return }
+    let n = skel.bones.len()
+    let wq: Vec<Quat> = Vec.with_capacity<Quat>(n)
+    let wp: Vec<V3> = Vec.with_capacity<V3>(n)
+    for i in 0u64..n {
+        let par = skel.bones[i].parent
+        if par < 0 {
+            wq.push(rots[i])
+            wp.push(skel.bones[i].rest_t)
+        } else {
+            let j = par.to_u64()
+            wq.push(q_mul(wq[j], rots[i]))
+            wp.push(v3_add(wp[j], q_rot(wq[j], if i == 1u64 { hips } else { skel.bones[i].rest_t })))
+        }
+    }
+    for l in p.legs { place_leg(skel, l, m, p.topple, p.legs.len() == 4u64, clip, u, p.reach * skel.scale, mut rots, mut wq, mut wp) }
+}
+
+pub fn eval_creature(p: Plan, skel: Skeleton, mesh: CharMesh, clip: str, u_raw: f32) -> PoseFrame {
+    let u = clamp01(u_raw)
+    let n = skel.bones.len()
+    let m = mood(p, clip, u)
+    let s = skel.scale
+    let r = p.reach * s
+    let rots = Vec.filled<Quat>(n, q_id())
+    let scales = eye_scales(p, clip, u, n)
+    let alive = 1.0 - m.dead
+
+    rots[1] = q_euler(m.pitch * alive, m.yaw, m.roll)
+    if p.soft > 0.0 {
+        let k = m.squash * p.soft
+        let tall = std.f32.max(0.28, 1.0 + k)
+        let wide = 1.0 / std.f32.sqrt(tall)
+        scales[1] = v3(wide, tall, wide)
+    }
+    move_parts(p, m, clip, u, mut rots)
+
+    let rest = skel.bones[1].rest_t
+    let sink = if p.hover > 0.0 { m.dead * p.hover * s } else { 0.0 }
+    let hips = v3(rest.x + m.go.x * s, rest.y + m.go.y * s * alive - sink, rest.z + m.go.z * s)
+    // a body on legs crouches into its jump and its bite
+    if p.legs.len() > 0u64 {
+        let duck = if clip == "attack" { hill(u, 0.0, 0.36) * 0.07 } else if clip == "hit" { hill(u, -0.1, 0.9) * 0.05 } else { 0.0 }
+        hips.y -= duck * r
+        // rearing up turns round the hind legs, not round the middle
+        hips.y += m.rear * 0.10 * r
+        hips.z -= m.rear * 0.05 * r
+        // no legs under it any more
+        if p.topple < 0.5 { hips.y -= m.dead * rest.y * 0.62 }
+    }
+
+    place_legs(p, skel, m, clip, u, hips, mut rots)
+
+    let out = PoseFrame { rots, hips, scales }
+    let low = lowest_point(mesh, skin_of(skel, out).view_of())
+    let flying = p.hover > 0.0 && clip != "die"
+    let hops = clip == "cheer" || p.gait == .Hop && is_in(clip, "walk|run|attack")
+    if low < 0.0 || !flying && !hops { out.hips.y -= low }
+    out
+}

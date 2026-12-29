@@ -1,0 +1,386 @@
+/// What to picture: a hero shot, the contact sheet for checking, and sprite frames for a game.
+namespace bloodrig
+
+/// Pictures of a clip of this character, its own movements included.
+pub fn frames_in(c: Character, clip: str) -> i32 {
+    match move_named(c, clip) {
+        .Some(m) => std.num.min(20, std.num.max(4, (m.seconds * 8.0 + 0.5).to_i32()))
+        .None => frame_count(clip)
+    }
+}
+
+priv fn frame_moment(c: Character, clip: str, k: i32, n: i32) -> f32 {
+    if loops_in(c, clip) { return k.to_f32() / n.to_f32() }
+    if n == 2 { return (k.to_f32() + 0.5) / 2.0 }
+    k.to_f32() / (n - 1).to_f32()
+}
+
+/// Pictures per clip in a sprite set; a loop does not repeat its first picture.
+pub fn frame_count(clip: str) -> i32 {
+    if clip == "hit" { return 2 }
+    if clip == "run" { return 6 }
+    if clip == "attack" { return 10 }
+    if clip == "die" || clip == "cheer" { return 6 }
+    8
+}
+
+/// Seconds the clip of a character takes.
+priv fn clip_seconds(c: Character, clip: str) -> f32 { (clip_frames(c, clip) - 1u64).to_f32() / ANIM_FPS }
+
+/// Hand and chest at the moment the skill leaves, for somebody of 1.75 m.
+priv fn caster_of(c: Character, skill: Skill) -> Caster {
+    let clip = if c.being is .Monster(p) && p.thing { "idle" } else { skill.pose.clone() }
+    let pose = pose_of(c, clip, clamp01(skill.release / clip_seconds(c, clip)))
+    let world = world_of(c.skel, pose)
+    let k = 1.75 / c.skel.total_h
+    Caster { hand: v3_mul(world[c.skel.hand].c3, k), chest: v3_mul(world[c.skel.chest].c3, k) }
+}
+
+/// The skill as it is when its own clip is at `u`; other clips have none.
+priv fn shot_spell(skill: Option<Skill>, c: Character, who: Caster, clip: str, u: f32) -> Option<Spell> {
+    let .Some(s) = skill else { return .None }
+    if clip != s.pose { return .None }
+    .Some(Spell { skill: s.clone(), who, size: c.skel.total_h / 1.75, time: u * clip_seconds(c, clip) })
+}
+
+priv fn reach_of(s: Option<Spell>) -> Vec<V3> {
+    match s {
+        .Some(q) => spell_points(q)
+        .None => []
+    }
+}
+
+priv fn who_casts(c: Character, skill: Option<Skill>) -> Caster {
+    match skill {
+        .Some(s) => caster_of(c, s)
+        .None => SOMEBODY
+    }
+}
+
+pub enum Being {
+    Person { spec: CharacterSpec, extra: Plan }
+    Monster(Plan)
+}
+
+pub struct Character {
+    pub name: str
+    pub style: Style
+    pub being: Being
+    pub skel: Skeleton
+    pub mesh: CharMesh
+    /// movements of its own
+    pub moves: Vec<Move> = []
+    /// what hangs loose, and how it swings in every movement
+    pub strands: Vec<Strand> = []
+    pub tracks: Vec<Track> = []
+}
+
+pub fn make_person(spec: CharacterSpec) -> Character {
+    let skel = build_skeleton(spec)
+    let mesh = build_character_mesh(spec, skel)
+    let extra = add_extras(spec, mut skel, mut mesh)
+    Character { name: spec.name.clone(), style: spec.style, being: .Person { spec: spec.clone(), extra }, skel, mesh }
+}
+
+priv fn posed_at(c: Character, clip: str, u: f32) -> Posed {
+    pose_mesh(c.skel, c.mesh, pose_of(c, clip, u))
+}
+
+/// A thing with its doors and lids open, as in the last picture of that clip.
+pub fn render_open(c: Character, size: i32, opts: RenderOpts) -> Vec<u8> needs { std.tasks.Tasks } {
+    let p = posed_at(c, "open", 1.0)
+    let f = frame()
+    frame_add(mut f, p.pos.view_of(), opts.yaw_deg, opts.pitch_deg)
+    render_pose(c.mesh, p, frame_tight(f, opts.yaw_deg, opts.pitch_deg, size, size.to_f32() * 0.11), opts, .None)
+}
+
+pub fn render_hero(c: Character, size: i32, skill: Option<Skill>, opts: RenderOpts) -> Vec<u8> needs { std.tasks.Tasks } {
+    let clip = match skill {
+        .Some(s) => s.pose.clone()
+        .None => "idle"
+    }
+    let who = who_casts(c, skill)
+    // with a skill: a moment after it left, when there is most to see
+    let u: f32 = 0.20
+    let spell: Option<Spell> = .None
+    if skill is .Some(s) {
+        let secs = clip_seconds(c, clip)
+        let time = s.release + 0.42 * (s.duration - s.release)
+        u = clamp01(std.f32.min(time, s.release + 0.20) / secs)
+        spell = .Some(Spell { skill: s.clone(), who, size: c.skel.total_h / 1.75, time })
+    }
+    let one = [posed_at(c, clip, u)]
+    let f = frame()
+    frame_add(mut f, one[0].pos.view_of(), opts.yaw_deg, opts.pitch_deg)
+    frame_add(mut f, reach_of(spell).view_of(), opts.yaw_deg, opts.pitch_deg)
+    let v = frame_tight(f, opts.yaw_deg, opts.pitch_deg, size, size.to_f32() * (if opts.studio { 0.11 } else { 0.04 }) + opts.outline_px.to_f32())
+    render_pose(c.mesh, one[0], v, opts, spell)
+}
+
+struct Cell {
+    clip: str
+    u: f32
+    yaw: f32
+}
+
+/// Four turns, then four moments of every clip; all at one size, so nothing hides by being zoomed.
+pub fn render_sheet(c: Character, cell: i32, skill: Option<Skill>) -> Vec<u8> needs { std.tasks.Tasks } {
+    let cells: Vec<Cell> = []
+    for y in [0.0f32, 40.0, 90.0, 180.0] { cells.push(Cell { clip: "idle", u: 0.0, yaw: y }) }
+    for n in clips_of(c) {
+        for u in [0.10f32, 0.36, 0.60, 0.95] { cells.push(Cell { clip: n.clone(), u, yaw: 32.0 }) }
+    }
+    let opts = RenderOpts { pitch_deg: 14.0, yaw_deg: 32.0, outline_px: 0, studio: true, style: c.style }
+    let who = who_casts(c, skill)
+    let f = frame()
+    for q in cells {
+        let p = posed_at(c, q.clip, q.u)
+        frame_add(mut f, p.pos.view_of(), q.yaw, opts.pitch_deg)
+        frame_add(mut f, reach_of(shot_spell(skill, c, who, q.clip, q.u)).view_of(), q.yaw, opts.pitch_deg)
+    }
+    let shots = std.tasks.par_map(cells.view_of(), { q =>
+        let posed = posed_at(c, q.clip, q.u)
+        render_pose(c.mesh, posed, frame_view(f, q.yaw, opts.pitch_deg, cell, 8.0), opts, shot_spell(skill, c, who, q.clip, q.u))
+    })
+    tile(shots, cell, 4)
+}
+
+pub fn sheet_rows(c: Character) -> i32 { clips_of(c).len().to_i32() + 1 }
+
+/// Many figures in one picture, all to one scale, so tall ones are tall.
+pub fn render_crowd(all: [Character], cell: i32, cols: i32) -> Vec<u8> needs { std.tasks.Tasks } {
+    let f = frame()
+    for c in all { frame_add(mut f, posed_at(c, "idle", 0.2).pos.view_of(), 28.0, 12.0) }
+    let shots = std.tasks.par_map(all, { c => render_pose(c.mesh, posed_at(c, "idle", 0.2), frame_view(f, 28.0, 12.0, cell, 6.0), RenderOpts { pitch_deg: 12.0, yaw_deg: 28.0, outline_px: 0, studio: true, style: c.style }, .None) })
+    tile(shots, cell, cols)
+}
+
+/// Puts square pictures side by side with a thin line between them.
+pub fn tile(shots: Vec<Vec<u8>>, cell: i32, cols: i32) -> Vec<u8> {
+    let rows = (shots.len().to_i32() + cols - 1) / cols
+    let wide = cols * cell
+    let out = Vec.filled<u8>((wide * rows * cell).to_u64() * 4u64, 255u8)
+    for i in 0u64..shots.len() {
+        let ox = (i.to_i32() % cols) * cell
+        let oy = (i.to_i32() / cols) * cell
+        for y in 0i32..cell {
+            for x in 0i32..cell {
+                let d = ((oy + y) * wide + ox + x).to_u64() * 4u64
+                let s = (y * cell + x).to_u64() * 4u64
+                let line = x == 0 || y == 0
+                out[d] = if line { 66u8 } else { shots[i][s] }
+                out[d + 1u64] = if line { 76u8 } else { shots[i][s + 1u64] }
+                out[d + 2u64] = if line { 98u8 } else { shots[i][s + 2u64] }
+            }
+        }
+    }
+    out
+}
+
+struct SpriteFrame {
+    file: str
+    rgba: Vec<u8>
+    png: Vec<u8>
+}
+
+struct SpriteSet {
+    frames: Vec<SpriteFrame>
+    /// frames.json: how the pictures belong together
+    index: str
+}
+
+/// Clips and how many pictures of each, as asked: "idle:8,attack:12", or everything as usual.
+pub fn counts_of(c: Character, asked: str) -> Vec<Count> {
+    let out: Vec<Count> = []
+    if asked.is_empty() {
+        for n in clips_of(c) { out.push(Count { clip: n.clone(), n: frames_in(c, n) }) }
+        return out
+    }
+    let own = clips_of(c)
+    for piece in asked.split(",") {
+        let q = piece.split(":")
+        if q.len() != 2u64 || !own.contains(q[0]) { return [] }
+        let n: Option<i64> = try { std.num.parse_i64(q[1])? }
+        let .Some(k) = n else { return [] }
+        if k < 2i64 || k > 60i64 { return [] }
+        out.push(Count { clip: q[0].clone(), n: k.to_i32() })
+    }
+    out
+}
+
+pub struct Count {
+    clip: str
+    n: i32
+}
+
+pub fn render_sprites(c: Character, size: i32, skill: Option<Skill>, counts: Vec<Count>, opts: RenderOpts) -> SpriteSet needs { std.tasks.Tasks } {
+    let cells: Vec<Cell> = []
+    for q in counts {
+        for k in 0i32..q.n { cells.push(Cell { clip: q.clip.clone(), u: frame_moment(c, q.clip, k, q.n), yaw: k.to_f32() }) }
+    }
+    let all: Vec<Posed> = std.tasks.par_map(cells.view_of(), { q => posed_at(c, q.clip, q.u) })
+    let who = who_casts(c, skill)
+    let f = frame()
+    for i in 0u64..cells.len() {
+        frame_add(mut f, all[i].pos.view_of(), opts.yaw_deg, opts.pitch_deg)
+        frame_add(mut f, reach_of(shot_spell(skill, c, who, cells[i].clip, cells[i].u)).view_of(), opts.yaw_deg, opts.pitch_deg)
+    }
+    let v = frame_view(f, opts.yaw_deg, opts.pitch_deg, size, opts.outline_px.to_f32() + 3.0)
+    let nums: Vec<u64> = []
+    for i in 0u64..cells.len() { nums.push(i) }
+    let frames = std.tasks.par_map(nums.view_of(), { i =>
+        let q = cells[i]
+        let rgba = render_pose(c.mesh, all[i], v, opts, shot_spell(skill, c, who, q.clip, q.u))
+        let png = encode_png_rgba(size.to_u32(), size.to_u32(), rgba.view_of())
+        SpriteFrame { file: "${q.clip}_${q.yaw.to_i32()}.png", rgba, png }
+    })
+    let feet = project(v, v3_zero())
+    let j = "{\n  \"size\": $size,\n  \"pixels_per_metre\": ${v.zoom},\n  \"feet\": [${feet.x}, ${feet.y}],\n  \"clips\": {"
+    for i in 0u64..counts.len() {
+        let n = counts[i].clip
+        let secs = (clip_frames(c, n) - 1u64).to_f32() / ANIM_FPS
+        j.push("${if i > 0u64 { "," } else { "" }}\n    \"$n\": {\"frames\": ${counts[i].n}, \"seconds\": $secs, \"loop\": ${loops_in(c, n)}}")
+    }
+    j.push("\n  }\n}\n")
+    SpriteSet { frames, index: j }
+}
+
+/// Pictures a game asks for while it runs: moments `at` out of `of` of its clips, all at the same scale.
+@derive(std.Json)
+pub struct ShotsInput {
+    pub shots: Option<Vec<ShotInput>> = .None
+    pub pixels_per_metre: f32 = 120.0
+    pub pitch: f32 = 26.0
+    pub yaw: f32 = 32.0
+    pub outline: i32 = 0
+}
+
+@derive(std.Json)
+pub struct ShotInput {
+    pub clip: str = "idle"
+    pub at: i32 = 0
+    pub of: i32 = 1
+}
+
+/// One picture cut to its figure; `left` and `top` count from the feet.
+pub struct Cut {
+    pub left: i32
+    pub top: i32
+    pub wide: i32
+    pub high: i32
+    pub rgba: Vec<u8>
+}
+
+pub fn cut_shots(recipe: str, wish: str) -> (Vec<Cut>, str) needs { std.tasks.Tasks } fails { SpecError } {
+    let w = try { std.json.decode<ShotsInput>(wish)? } catch { e => fail bad("the wish for pictures: $e") }
+    known_keys(std.json.Cursor.new(wish), "the wish for pictures", "shots|pixels_per_metre|pitch|yaw|outline")?
+    let zoom = dial("pixels_per_metre", w.pixels_per_metre, 8.0, 2000.0)?
+    let pitch = dial("pitch", w.pitch, -89.0, 89.0)?
+    let yaw = dial("yaw", w.yaw, -360.0, 360.0)?
+    if w.outline < 0 || w.outline > 32 { fail bad("outline must be from 0 to 32, not ${w.outline}") }
+    let c = make_character(recipe)?
+    let out: Vec<Cut> = []
+    for q in w.shots ?? [] {
+        let u = moment_of(c, q)?
+        out.push(cut_one(c, posed_at(c, q.clip, u), zoom, pitch, yaw, w.outline)?)
+    }
+    (out, clips_json(c))
+}
+
+/// Where in its clip a wish is, 0..1.
+pub fn moment_of(c: Character, q: ShotInput) -> f32 fails { SpecError } {
+    if !clips_of(c).contains(q.clip) { fail bad("there is no clip '${q.clip}'") }
+    if q.of < 1 || q.of > 240 || q.at < 0 || q.at >= q.of { fail bad("clip '${q.clip}': there is no moment ${q.at} of ${q.of}") }
+    if q.of == 1 { 0.0 } else { frame_moment(c, q.clip, q.at, q.of) }
+}
+
+/// Every clip with its length and whether it goes round.
+pub fn clips_json(c: Character) -> str {
+    let j = "{"
+    let names = clips_of(c)
+    for i in 0u64..names.len() {
+        let secs = (clip_frames(c, names[i]) - 1u64).to_f32() / ANIM_FPS
+        j.push("${if i > 0u64 { "," } else { "" }}\"${names[i]}\":{\"seconds\":$secs,\"loop\":${loops_in(c, names[i])}}")
+    }
+    j.push("}")
+    j
+}
+
+priv fn cut_one(c: Character, p: Posed, zoom: f32, pitch: f32, yaw: f32, outline: i32) -> Cut needs { std.tasks.Tasks } fails { SpecError } {
+    let f = frame()
+    frame_add(mut f, p.pos.view_of(), yaw, pitch)
+    let edge = outline.to_f32() + 4.0
+    // whole pixels between the middle of the picture and the feet, so nothing trembles from one picture to the next
+    let mx = std.f32.floor((f.left + f.right) * 0.5 * zoom)
+    let my = std.f32.floor((f.low + f.high) * 0.5 * zoom)
+    let half = (std.f32.max(f.right - f.left, f.high - f.low) * 0.5 * zoom + edge + 1.0).to_i32() + 1
+    if half > 2048 { fail bad("pixels_per_metre: a picture would be larger than 4096 pixels") }
+    let size = half * 2
+    let v = View { yaw: yaw * PI / 180.0, pitch: pitch * PI / 180.0, target: v3_zero(), zoom, size }
+    let ax = view_axes(v)
+    v.target = v3_add(v3_mul(ax.right, mx / zoom), v3_mul(ax.up, my / zoom))
+    let opts = RenderOpts { pitch_deg: pitch, yaw_deg: yaw, outline_px: outline, studio: false, style: c.style }
+    // pixels of pixel art are as large in every picture
+    if opts.style.pixels >= 16.0 { opts.style.pixels = std.f32.max(16.0, std.f32.round(opts.style.pixels * size.to_f32() / (c.skel.total_h * zoom * 1.6))) }
+    let px = render_pose(c.mesh, p, v, opts, .None)
+    let (x0, y0, x1, y1) = (size, size, -1i32, -1i32)
+    for y in 0i32..size {
+        for x in 0i32..size {
+            if px[((y * size + x) * 4 + 3).to_u64()] == 0u8 { continue }
+            x0 = std.num.min(x0, x)
+            x1 = std.num.max(x1, x)
+            y0 = std.num.min(y0, y)
+            y1 = std.num.max(y1, y)
+        }
+    }
+    if x1 < x0 { return Cut { left: 0, top: 0, wide: 0, high: 0, rgba: [] } }
+    let wide = x1 - x0 + 1
+    let high = y1 - y0 + 1
+    let rgba: Vec<u8> = Vec.with_capacity<u8>((wide * high * 4).to_u64())
+    for y in y0..=y1 {
+        for i in ((y * size + x0) * 4).to_u64()..((y * size + x1 + 1) * 4).to_u64() { rgba.push(px[i]) }
+    }
+    Cut { left: x0 - half + mx.to_i32(), top: y0 - half - my.to_i32(), wide, high, rgba }
+}
+
+test "shots: pictures for a game are cut to the figure and stand on their feet" {
+    provide { std.tasks.PoolTasks } {
+        let r = "{\"preset\": \"orc\"}"
+        let (cuts, index) = cut_shots(r, "{\"pixels_per_metre\": 60, \"outline\": 2, \"shots\": [{\"clip\": \"idle\", \"at\": 0, \"of\": 8}, {\"clip\": \"attack\", \"at\": 5, \"of\": 12}]}")?
+        assert cuts.len() == 2u64 && std.json.Cursor.new(index).field("walk")?.field("loop")?.as_bool()?
+        for q in cuts {
+            assert q.rgba.len() == (q.wide * q.high * 4).to_u64() && q.left < 0 && q.left + q.wide > 0
+            assert q.top < -90 && q.top + q.high > 0 && q.top + q.high < 40
+        }
+        assert try { cut_shots(r, "{\"shots\": [{\"clip\": \"dance\"}]}")? } is .Err(_)
+        assert try { cut_shots(r, "{\"shots\": [{\"at\": 8, \"of\": 8}]}")? } is .Err(_)
+    }
+}
+
+test "shots: nothing touches the edge of a sprite, not even a spell" {
+    provide { std.tasks.PoolTasks } {
+        for p in ["orc", "elf", "goblin"] {
+            let c = make_person(parse_recipe_json("{\"preset\": \"$p\", \"look\": {\"wings\": \"feather\"}}")?)
+            let opts = RenderOpts { pitch_deg: 26.0, yaw_deg: 32.0, outline_px: 2, studio: false }
+            let spell = parse_skill("{\"kind\": \"skill\", \"layers\": [{\"shape\": \"bolt\", \"from\": [0, 4, 2], \"to\": [0, 0, 2], \"size\": 0.05, \"end\": 3}, {\"count\": 40, \"burst\": true, \"out\": 2, \"end\": 2}]}")?
+            let size: u64 = 96
+            let set = render_sprites(c, size.to_i32(), .Some(spell), counts_of(c, ""), opts)
+            assert set.frames.len() == 54u64
+            for f in set.frames {
+                let px = f.rgba
+                for i in 0u64..size {
+                    // the glow round a spell may fade out over the edge, a body or bolt may not stand there
+                    assert px[i * 4u64 + 3u64] < 60u8 && px[(size - 1u64) * size * 4u64 + i * 4u64 + 3u64] < 60u8
+                    assert px[i * size * 4u64 + 3u64] < 60u8 && px[(i * size + size - 1u64) * 4u64 + 3u64] < 60u8
+                }
+            }
+        }
+    }
+}
+
+test "shots: as many pictures as asked, and nothing for a wish that cannot be" {
+    let c = make_person(parse_recipe_json("{}")?)
+    let q = counts_of(c, "attack:12,idle:4")
+    assert q.len() == 2u64 && q[0].clip == "attack" && q[0].n == 12 && q[1].n == 4
+    for wrong in ["attack", "attack:1", "dance:4", "idle:x"] { assert counts_of(c, wrong).is_empty() }
+}

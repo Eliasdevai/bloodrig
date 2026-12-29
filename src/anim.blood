@@ -1,0 +1,307 @@
+/// Eight movements (`idle`, `walk`, `run`, `attack`, `cast`, `hit`, `die`, `cheer`), chosen for the weapon from the KayKit
+/// movements in clips.blood. Every pose is set down on the floor with its own mesh, so no body sinks or floats.
+namespace bloodrig
+
+pub const CLIP_COUNT: u64 = 8u64
+pub const ANIM_FPS: f32 = 30.0
+
+pub struct PoseFrame {
+    /// local rotations, rest included
+    pub rots: Vec<Quat>
+    pub hips: V3
+    /// for soft bodies; empty when nothing changes size
+    pub scales: Vec<V3>
+}
+
+pub struct BakedClip {
+    pub name: str
+    pub times: Vec<f32>
+    pub frames: Vec<PoseFrame>
+}
+
+pub fn clip_name(idx: u64) -> str {
+    let names: [str; 8] = ["idle", "walk", "run", "attack", "cast", "hit", "die", "cheer"]
+    names[idx].clone()
+}
+
+pub fn clip_loops(name: str) -> bool { name == "idle" || name == "walk" || name == "run" }
+
+/// Which movement of clips.blood a clip is, for the weapons at hand.
+pub fn clip_source(name: str, look: LookSpec) -> u64 {
+    let w = look.weapon_r
+    if name == "walk" { return CLIP_WALK }
+    if name == "run" { return CLIP_RUN }
+    if name == "cast" { return CLIP_RAISE }
+    if name == "hit" { return CLIP_HIT }
+    if name == "die" { return CLIP_DEATH }
+    if name == "cheer" { return CLIP_CHEER }
+    if look.busy_l && two_handed(w) { return if name == "idle" { CLIP_IDLE } else { CLIP_SLICE } }
+    if name == "idle" { return if w == "greatsword" || w == "battleaxe" { CLIP_IDLE_2H } else if w == "none" && look.weapon_l == "none" { CLIP_IDLE_FISTS } else { CLIP_IDLE } }
+    if w == "greatsword" || w == "battleaxe" { return CLIP_CHOP_2H }
+    if w == "spear" { return CLIP_STAB }
+    if w == "bow" { return CLIP_BOW }
+    if w == "staff" || w == "wand" { return CLIP_SPELL }
+    if (w == "dagger" || w == "sword") && (look.weapon_l == "dagger" || look.weapon_l == "sword") { return CLIP_DUAL }
+    // claws rake, fists punch
+    if w == "none" && !(has_claws(look)) { return CLIP_FISTS }
+    CLIP_SLICE
+}
+
+pub fn has_claws(look: LookSpec) -> bool { is_in(look.feet, "paw|claw") || is_in(look.head, "wolf|cat|bear|bat|dragon|lizard|crocodile|eagle|owl") }
+
+priv fn clip_quat(at: u64) -> Quat {
+    let k: f32 = 1.0 / 32767.0
+    Quat {
+        x: CLIP_DATA[at].to_f32() * k, y: CLIP_DATA[at + 1u64].to_f32() * k
+        z: CLIP_DATA[at + 2u64].to_f32() * k, w: CLIP_DATA[at + 3u64].to_f32() * k
+    }
+}
+
+/// The pose of `clip` at `u` in 0..1, standing on the floor.
+pub fn eval_clip_pose(clip: str, u_raw: f32, spec: CharacterSpec, extra: Plan, skel: Skeleton, mesh: CharMesh) -> PoseFrame {
+    let u = clamp01(u_raw)
+    let src = clip_source(clip, spec.look)
+    let last = CLIP_FRAMES[src] - 1u64
+    let at = u * last.to_f32()
+    let f0 = std.num.min(at.to_u64(), last)
+    let f1 = std.num.min(f0 + 1u64, last)
+    let t = at - f0.to_f32()
+    let a = CLIP_AT[src] + f0 * CLIP_STRIDE
+    let b = CLIP_AT[src] + f1 * CLIP_STRIDE
+
+    let rots: Vec<Quat> = Vec.with_capacity<Quat>(skel.bones.len())
+    for i in 0u64..CORE_BONE_COUNT { rots.push(q_nlerp(clip_quat(a + 3u64 + i * 4u64), clip_quat(b + 3u64 + i * 4u64), t)) }
+
+    let hunch = spec.body.hunch
+    if hunch != 0.0 {
+        rots[B_SPINE] = q_mul(rots[B_SPINE], q_euler(hunch * 0.5, 0.0, 0.0))
+        rots[B_CHEST] = q_mul(rots[B_CHEST], q_euler(hunch * 0.5, 0.0, 0.0))
+        rots[B_HEAD] = q_mul(q_euler(-hunch * 0.9, 0.0, 0.0), rots[B_HEAD])
+    }
+
+    // cape, tail and wings follow a little later than the body; in a loop they come round exactly
+    let ph = u * TAU
+    let lag = std.f32.sin(ph - 0.7)
+    let lag2 = std.f32.sin(ph - 1.5)
+    let busy: f32 = if clip == "walk" { 1.0 } else if clip == "run" { 1.5 } else if clip == "attack" { std.f32.sin(u * PI) } else { 0.0 }
+    let flat: f32 = if clip == "die" { smoothstep(u * 1.6) } else { 0.0 }
+    for i in CORE_BONE_COUNT..skel.bones.len() {
+        let j = i.to_i64()
+        rots.push(if j == skel.cape_1 {
+            q_euler((0.03 + busy * 0.16 + lag * (0.02 + busy * 0.05)) * (1.0 - flat), 0.0, 0.0)
+        } else if j == skel.cape_2 {
+            q_euler((0.05 + busy * 0.20 + lag2 * (0.035 + busy * 0.07)) * (1.0 - flat), 0.0, 0.0)
+        } else {
+            q_id()
+        })
+    }
+    let m = mood(extra, clip, u)
+    move_parts(extra, m, clip, u, mut rots)
+
+    let k: f32 = 1.0 / 8192.0
+    let hx = lerp(CLIP_DATA[a].to_f32(), CLIP_DATA[b].to_f32(), t) * k
+    let hy = lerp(CLIP_DATA[a + 1u64].to_f32(), CLIP_DATA[b + 1u64].to_f32(), t) * k
+    let hz = lerp(CLIP_DATA[a + 2u64].to_f32(), CLIP_DATA[b + 2u64].to_f32(), t) * k
+    let rest = skel.bones[B_HIPS].rest_t.y
+    let hips = v3(hx * skel.scale, hy / BASE_HIPS_Y * rest, hz * skel.scale)
+    let mixed = spec.look.lower != "legs"
+    if mixed {
+        // an animal is under the belt: it carries the hips, the upper half keeps the movement of a person
+        let s = skel.scale
+        let alive = 1.0 - m.dead
+        rots[B_HIPS] = q_euler(m.pitch * 0.45 * alive, m.yaw * 0.6, m.roll * 0.5 * alive)
+        hips = v3(0.0, rest + m.go.y * s * alive - m.dead * extra.topple * rest * 0.42, m.go.z * s * 0.6 + skel.bones[B_HIPS].rest_t.z)
+        // no flat fall for somebody who has no back to fall on
+        if clip == "die" { rots[B_SPINE] = q_mul(q_euler(0.42 * m.dead, 0.0, 0.0), q_nlerp(rots[B_SPINE], q_id(), 0.7)) }
+        place_legs(extra, skel, m, clip, u, hips, mut rots)
+    }
+
+    let out = PoseFrame { rots, hips, scales: eye_scales(extra, clip, u, skel.bones.len()) }
+    let low = lowest_point(mesh, skin_of(skel, out).view_of())
+    // only a cheer may leave the floor
+    if low < 0.0 || clip != "cheer" { out.hips.y -= low }
+    out
+}
+
+/// Lowest point of the body itself (no gear, cape, tail or wings) under these skin matrices.
+pub fn lowest_point(mesh: CharMesh, skin: [Mat4]) -> f32 {
+    let low: f32 = 1.0e9
+    for i in 0u64..mesh.body_verts {
+        let vt = mesh.verts[i]
+        let m = skin[vt.j0.to_u64()]
+        let y = m.c0.y * vt.pos.x + m.c1.y * vt.pos.y + m.c2.y * vt.pos.z + m.c3.y
+        if vt.w1 > 0.0 {
+            let n = skin[vt.j1.to_u64()]
+            y = y * vt.w0 + (n.c0.y * vt.pos.x + n.c1.y * vt.pos.y + n.c2.y * vt.pos.z + n.c3.y) * vt.w1
+            if vt.w2 > 0.0 {
+                let a = skin[vt.j2.to_u64()]
+                y += (a.c0.y * vt.pos.x + a.c1.y * vt.pos.y + a.c2.y * vt.pos.z + a.c3.y) * vt.w2
+                let b = skin[vt.j3.to_u64()]
+                y += (b.c0.y * vt.pos.x + b.c1.y * vt.pos.y + b.c2.y * vt.pos.z + b.c3.y) * vt.w3
+            }
+        }
+        if y < low { low = y }
+    }
+    low
+}
+
+/// One clip as 30 fps keys, neighbours always on the same side of the quaternion sphere.
+pub fn bake_clip(name: str, c: Character) -> BakedClip {
+    let count = clip_frames(c, name)
+    let times: Vec<f32> = []
+    let frames: Vec<PoseFrame> = []
+    for k in 0u64..count {
+        let pose = pose_of(c, name, k.to_f32() / (count - 1u64).to_f32())
+        if k > 0u64 {
+            for j in 0u64..pose.rots.len() { pose.rots[j] = q_align(frames[k - 1u64].rots[j], pose.rots[j]) }
+        }
+        times.push(k.to_f32() / ANIM_FPS)
+        frames.push(pose)
+    }
+    BakedClip { name: name.clone(), times, frames }
+}
+
+/// The clips this one has: a living being all of them, a thing only what it can do.
+pub fn clips_of(c: Character) -> Vec<str> {
+    if c.being is .Monster(p) && p.thing { return if p.hinges.len() > 0u64 { ["idle", "open", "hit"] } else { ["idle", "hit"] } }
+    let out = [clip_name(i) for i in 0u64..CLIP_COUNT]
+    for m in c.moves { if !out.contains(m.name) { out.push(m.name.clone()) } }
+    out
+}
+
+/// Whether a clip of this one comes round again.
+pub fn loops_in(c: Character, name: str) -> bool {
+    match move_named(c, name) {
+        .Some(m) => m.loops
+        .None => clip_loops(name)
+    }
+}
+
+pub fn bake_all_clips(c: Character) -> Vec<BakedClip> needs { std.tasks.Tasks } {
+    std.tasks.par_map(clips_of(c).view_of(), { n => bake_clip(n, c) })
+}
+
+/// Keys of a clip at 30 per second.
+pub fn clip_frames(c: Character, name: str) -> u64 {
+    if move_named(c, name) is .Some(m) { return (m.seconds * ANIM_FPS + 0.5).to_u64() + 1u64 }
+    match c.being {
+        .Person { spec, .. } => CLIP_FRAMES[clip_source(name, spec.look)]
+        .Monster(_) => (creature_seconds(name) * ANIM_FPS + 0.5).to_u64() + 1u64
+    }
+}
+
+pub fn pose_of(c: Character, clip: str, u: f32) -> PoseFrame {
+    let pose = pose_without(c, clip, u)
+    if c.tracks.len() > 0u64 { hang(c, clip, u, mut pose) }
+    pose
+}
+
+/// The same with all that is loose still.
+pub fn pose_without(c: Character, clip: str, u: f32) -> PoseFrame {
+    if move_named(c, clip) is .Some(m) { return eval_move(c, m, u) }
+    held_pose(c, clip, u)
+}
+
+/// A ready-made clip with the hands where they belong.
+pub fn held_pose(c: Character, clip: str, u: f32) -> PoseFrame {
+    let pose = ready_pose(c, clip, u)
+    if c.being is .Person { spec, extra } {
+        hold_well(spec, extra, c.skel, clip, u, true, true, mut pose)
+        // hands that now hang lower may touch the floor
+        let w = world_of(c.skel, pose)
+        if std.f32.min(w[B_HAND_L].c3.y, w[B_HAND_R].c3.y) < 0.32 * c.skel.total_h {
+            let low = lowest_point(c.mesh, skin_of(c.skel, pose).view_of())
+            if low < 0.0 { pose.hips.y -= low }
+        }
+    }
+    pose
+}
+
+/// The pose of a ready-made clip.
+pub fn ready_pose(c: Character, clip: str, u: f32) -> PoseFrame {
+    match c.being {
+        .Person { spec, extra } => eval_clip_pose(clip, u, spec, extra, c.skel, c.mesh)
+        .Monster(p) => eval_creature(p, c.skel, c.mesh, clip, u)
+    }
+}
+
+/// What is wrong with the movements of a character; empty when all is well.
+pub fn move_faults(c: Character) -> Vec<str> needs { std.tasks.Tasks } {
+    let out: Vec<str> = []
+    let floats = if c.being is .Monster(p) { p.hover > 0.0 } else { false }
+    let slack = 0.002 * std.f32.max(1.0, c.skel.total_h)
+    for q in bake_all_clips(c) {
+        let n = q.frames.len()
+        for k in 0u64..n {
+            let low = lowest_point(c.mesh, skin_of(c.skel, q.frames[k]).view_of())
+            if low < -slack { out.push("${c.name} ${q.name} $k: $low under the floor") }
+            if low > slack && !floats && !clip_leaps(c, q.name) { out.push("${c.name} ${q.name} $k: $low above the floor") }
+        }
+        for k in 1u64..n {
+            for j in 0u64..c.skel.bones.len() {
+                let same = q_dot(q.frames[k - 1u64].rots[j], q.frames[k].rots[j])
+                if same < 0.76 { out.push("${c.name} ${q.name} $k: ${c.skel.bones[j].name} jumps ($same)") }
+            }
+        }
+        if !loops_in(c, q.name) { continue }
+        for j in 0u64..c.skel.bones.len() {
+            let same = std.f32.abs(q_dot(q.frames[0].rots[j], q.frames[n - 1u64].rots[j]))
+            if same < 0.999 { out.push("${c.name} ${q.name}: ${c.skel.bones[j].name} does not come round ($same)") }
+        }
+        if v3_len(v3_sub(q.frames[0].hips, q.frames[n - 1u64].hips)) > 0.01 * c.skel.total_h { out.push("${c.name} ${q.name}: the body does not come round") }
+    }
+    out
+}
+
+pub fn faultless(c: Character) -> bool needs { std.tasks.Tasks } {
+    let f = move_faults(c)
+    for i in 0u64..std.num.min(f.len(), 4u64) { let _ = dbg(f[i].clone()) }
+    f.is_empty()
+}
+
+priv fn clip_leaps(c: Character, clip: str) -> bool {
+    if move_named(c, clip) is .Some(_) { return true }
+    if clip == "cheer" { return true }
+    if c.being is .Monster(p) { return p.gait == .Hop && is_in(clip, "walk|run|attack") }
+    false
+}
+
+test "anim: people stand on the floor, loops close, keys never jump" {
+    provide { std.tasks.PoolTasks } {
+        for p in OPT_PRESET.split("|") {
+            for w in ["sword", "greatsword", "spear", "bow", "staff", "dagger"] {
+                assert faultless(make_person(parse_recipe_json("{\"preset\": \"$p\", \"look\": {\"cape\": true, \"weapon_l\": \"none\", \"weapon_r\": \"$w\"}}")?))
+            }
+        }
+    }
+}
+
+/// How often the wings turn round between up and down in a clip.
+priv fn wing_turns(p: Plan, clip: str) -> i32 {
+    let turns: i32 = 0
+    let way: f32 = 0.0
+    let last = mood(p, clip, 0.0)
+    for k in 1i32..61 {
+        let m = mood(p, clip, k.to_f32() / 60.0)
+        let step = m.flap - last.flap
+        if std.f32.abs(step) > 0.0005 {
+            if way * step < 0.0 { turns += 1 }
+            way = step
+        }
+        last = m
+    }
+    turns
+}
+
+test "anim: wings beat to fly and make one gesture in every other clip" {
+    provide { std.tasks.PoolTasks } {
+        for s in ["dragon", "wasp", "griffin"] {
+            let c = make_monster("{\"kind\": \"monster\", \"species\": \"$s\"}")?
+            if c.being is .Monster(p) {
+                assert !p.wings.is_empty()
+                for clip in ["attack", "cast", "hit", "die", "cheer"] { assert wing_turns(p, clip) <= 2 }
+                assert p.gait != .Fly || wing_turns(p, "run") >= 6
+            }
+        }
+    }
+}

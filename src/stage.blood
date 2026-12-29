@@ -1,0 +1,74 @@
+/// What a graphics chip needs to draw a figure itself (`web/artist.js`): the mesh, a matrix per bone for every moment that was
+/// asked for, and the light of its style. Nothing is drawn here, so it takes a few milliseconds.
+namespace bloodrig
+
+/// Moments `at` out of `of` of its clips.
+@derive(std.Json)
+pub struct FigureInput {
+    pub shots: Option<Vec<ShotInput>> = .None
+}
+
+pub struct Figure {
+    /// 16 numbers a point: place, normal, swatch, light to dark (0..255) with the way to the tip behind the comma, four bones, four weights
+    pub points: std.bytes.Bytes
+    pub tris: std.bytes.Bytes
+    /// 12 numbers a bone, rows of its matrix; all bones of a moment, then the next moment
+    pub bones: std.bytes.Bytes
+    pub index: str
+}
+
+pub fn figure_of(recipe: str, wish: str) -> Figure needs { std.tasks.Tasks } fails { SpecError } {
+    let w = try { std.json.decode<FigureInput>(wish)? } catch { e => fail bad("the wish for a figure: $e") }
+    known_keys(std.json.Cursor.new(wish), "the wish for a figure", "shots")?
+    figure_from(make_character(recipe)?, w.shots ?? [])?
+}
+
+pub fn figure_from(c: Character, shots: [ShotInput]) -> Figure fails { SpecError } {
+    let points = std.bytes.Bytes.with_capacity(c.mesh.verts.len() * 64u64)
+    for q in c.mesh.verts {
+        for x in [q.pos.x, q.pos.y, q.pos.z, q.norm.x, q.norm.y, q.norm.z, std.f32.floor(q.u * PAL_COUNT.to_f32()), std.f32.floor(clamp01(q.v) * 255.0 + 0.5) + clamp01(q.t) * 0.99] { push_f32_le(mut points, x) }
+        for j in [q.j0, q.j1, q.j2, q.j3] { push_f32_le(mut points, j.to_f32()) }
+        for x in [if q.w1 <= 0.0 { 1.0f32 } else { q.w0 }, q.w1, q.w2, q.w3] { push_f32_le(mut points, x) }
+    }
+    let tris = std.bytes.Bytes.with_capacity(c.mesh.tris.len() * 4u64)
+    for t in c.mesh.tris { tris.push_u32_le(t) }
+    let bones = std.bytes.Bytes.with_capacity(shots.len() * c.skel.bones.len() * 48u64)
+    for q in shots {
+        for m in skin_of(c.skel, pose_of(c, q.clip, moment_of(c, q)?)) {
+            for x in [m.c0.x, m.c1.x, m.c2.x, m.c3.x, m.c0.y, m.c1.y, m.c2.y, m.c3.y, m.c0.z, m.c1.z, m.c2.z, m.c3.z] { push_f32_le(mut bones, x) }
+        }
+    }
+    let st = c.style
+    let j = "{\"name\":${name_json(c.name)},\"height\":${c.skel.total_h},\"bones\":${c.skel.bones.len()},\"clips\":${clips_json(c)},\"light\":{"
+    j.push("\"key\":${v3_json(tinted(st.key_color, KEY_LIGHT, st.key))},\"back\":${v3_json(tinted(st.rim_color, BACK_LIGHT, st.rim))},\"fill\":${v3_json(tinted(st.fill_color, FILL_LIGHT, st.fill))}")
+    j.push(",\"from\":${v3_json(st.key_from)},\"line\":${v3_json(linear_of(st.ink_color))},\"plain\":${is_plain(st)},\"graded\":${is_graded(st)}")
+    for (k, v) in [("rim", st.rim), ("metal", st.metal), ("gloss", st.gloss), ("grain", st.grain), ("wear", st.wear), ("gradient", st.gradient), ("saturation", st.saturation), ("contrast", st.contrast), ("bands", st.bands), ("ink", st.ink), ("glow", st.glow), ("pixels", st.pixels), ("levels", st.levels), ("rough", st.relief), ("patches", st.crack_patches), ("cavity", st.cavity), ("cavity_glow", st.cavity_glow)] { j.push(",\"$k\":$v") }
+    j.push(",\"hollow\":${v3_json(linear_of(st.cavity_color))}")
+    j.push("},\"palette\":[")
+    for i in 0u64..c.mesh.palette.len() {
+        let l = linear_of(c.mesh.palette[i])
+        let s = stuff_of(c.mesh, i.to_u32())
+        let k = shine(s)
+        // then: 0 painted, 1 metal, 2 light, 3 dark; and the swatch it behaves like, its material, colour and light of its cracks, colour and light of its tip
+        let sort: i32 = if s == PAL_METAL || s == PAL_TRIM { 1 } else if s == PAL_GLOW { 2 } else if s == PAL_DARK { 3 } else { 0 }
+        let f = finish_of(c.mesh, i.to_u32())
+        j.push("${if i > 0u64 { "," } else { "" }}[${l.x},${l.y},${l.z},${k.x},${k.y},$sort,$s,${made_of(c.mesh, i.to_u32())},${f.crack.x},${f.crack.y},${f.crack.z},${f.crack_glow},${f.end.x},${f.end.y},${f.end.z},${f.end_glow}]")
+    }
+    j.push("]}")
+    Figure { points, tris, bones, index: j }
+}
+
+priv fn v3_json(v: V3) -> str { "[${v.x},${v.y},${v.z}]" }
+
+priv fn name_json(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+test "stage: a figure for a graphics chip has a matrix for every bone of every moment" {
+    provide { std.tasks.PoolTasks } {
+        let c = make_character("{\"preset\": \"demon\"}")?
+        let f = figure_of("{\"preset\": \"demon\"}", "{\"shots\": [{\"clip\": \"idle\", \"at\": 0, \"of\": 4}, {\"clip\": \"die\", \"at\": 3, \"of\": 4}]}")?
+        assert f.points.len() == c.mesh.verts.len() * 64u64 && f.tris.len() == c.mesh.tris.len() * 4u64 && f.bones.len() == c.skel.bones.len() * 96u64
+        let j = std.json.Cursor.new(f.index)
+        assert j.field("bones")?.as_u64()? == c.skel.bones.len() && j.field("clips")?.field("die")?.field("loop")?.as_bool()? == false
+        assert try { figure_of("{}", "{\"shots\": [{\"clip\": \"fly\"}]}")? } is .Err(_)
+    }
+}

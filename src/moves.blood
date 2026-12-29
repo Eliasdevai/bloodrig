@@ -1,0 +1,220 @@
+/// Movements of the recipe's own (`moves`): a few poses in time, each the turns of some bones on top of a ready-made movement.
+/// Turns are in degrees round the axes of the body, whatever way a bone lies: x nods, y looks aside, z leans.
+namespace bloodrig
+
+pub const MOVE_KEYS: str = "name|seconds|loops|base|keys"
+pub const POSE_KEYS: str = "at|hips|turn|curl|face"
+pub const PERSON_JOINTS: str = "hips|spine|chest|head|upperarm_l|lowerarm_l|hand_l|upperarm_r|lowerarm_r|hand_r|thigh_l|shin_l|foot_l|thigh_r|shin_r|foot_r"
+
+@derive(std.Json)
+pub struct PoseInput {
+    pub at: f32 = 0.0
+    pub hips: Option<Vec<f32>> = .None
+    pub turn: Option<Map<str, Vec<f32>>> = .None
+    pub curl: Option<f32> = .None
+    pub face: Option<FaceInput> = .None
+}
+
+@derive(std.Json)
+pub struct MoveInput {
+    pub name: str = ""
+    pub seconds: f32 = 1.0
+    pub loops: bool = false
+    pub base: str = "stand"
+    pub keys: Option<Vec<PoseInput>> = .None
+}
+
+pub struct Turn {
+    pub joint: str
+    pub q: Quat
+}
+
+pub struct Key {
+    pub at: f32
+    pub hips: V3
+    pub turns: Vec<Turn>
+    pub curl: f32
+    pub face: Option<Feeling>
+}
+
+pub struct Move {
+    pub name: str
+    pub seconds: f32
+    pub loops: bool
+    pub base: str
+    pub keys: Vec<Key>
+    /// it came along with the weapon in the hand
+    pub made_for_piece: bool = false
+}
+
+/// Refuses keys of a movement that nobody reads.
+pub fn check_move_keys(c: std.json.Cursor) fails { SpecError } {
+    let s: Option<std.json.Cursor> = try { c.get_field("moves")? } catch { e => fail bad("moves: $e") }
+    let .Some(list) = s else { return }
+    let i: u64 = 0
+    loop {
+        let next: Option<std.json.Cursor> = try { list.next_elem()? } catch { e => fail bad("moves: $e") }
+        let .Some(q) = next else { return }
+        known_keys(q, "moves[$i]", MOVE_KEYS)?
+        check_list_keys(q, "keys", POSE_KEYS)?
+        i += 1
+    }
+}
+
+pub fn moves_of(input: Option<Vec<MoveInput>>) -> Vec<Move> fails { SpecError } {
+    let out: Vec<Move> = []
+    let .Some(list) = input else { return out }
+    if list.len() > 16u64 { fail bad("moves: at most 16, not ${list.len()}") }
+    for i in 0u64..list.len() {
+        let m = list[i]
+        if m.name.is_empty() { fail bad("moves[$i] has no name") }
+        let place = "moves[$i] '${m.name}'"
+        for o in out { if o.name == m.name { fail bad("$place: there are two with this name") } }
+        let keys = m.keys ?? []
+        if keys.len() == 0u64 || keys.len() > 32u64 { fail bad("$place.keys: 1 to 32 poses, not ${keys.len()}") }
+        let mv = Move { name: m.name.clone(), seconds: dial("$place.seconds", m.seconds, 0.2, 8.0)?, loops: m.loops, base: one_of("$place.base", m.base, "stand|idle|walk|run|attack|cast|hit|die|cheer")?, keys: [] }
+        for k in 0u64..keys.len() {
+            let q = keys[k]
+            let at = dial("$place.keys[$k].at", q.at, 0.0, 1.0)?
+            if k > 0u64 && at <= mv.keys[k - 1u64].at { fail bad("$place.keys[$k].at must be later than the pose before it") }
+            let turns: Vec<Turn> = []
+            if q.turn is .Some(map) {
+                for (joint, v) in map.entries() {
+                    let t = v3_mul(triple(.Some(v.clone()), v3_zero(), "$place.keys[$k].turn.$joint")?, PI / 180.0)
+                    turns.push(Turn { joint: joint.clone(), q: q_mul(q_euler(0.0, t.y, 0.0), q_mul(q_euler(t.x, 0.0, 0.0), q_euler(0.0, 0.0, t.z))) })
+                }
+            }
+            mv.keys.push(Key { at, hips: triple(q.hips, v3_zero(), "$place.keys[$k].hips")?, turns, curl: if q.curl is .Some(c) { dial("$place.keys[$k].curl", c, 0.0, 1.0)? } else { -1.0 }, face: if q.face is .Some(_) { .Some(feeling_of(q.face)?) } else { .None } })
+        }
+        out.push(mv)
+    }
+    out
+}
+
+priv fn joint_bone(c: Character, name: str) -> Option<u64> {
+    if c.being is .Person { .. } {
+        let names = PERSON_JOINTS.split("|")
+        let ids: [u64; 16] = [B_HIPS, B_SPINE, B_CHEST, B_HEAD, B_UPPERARM_L, B_LOWERARM_L, B_HAND_L, B_UPPERARM_R, B_LOWERARM_R, B_HAND_R, B_UPPERLEG_L, B_LOWERLEG_L, B_FOOT_L, B_UPPERLEG_R, B_LOWERLEG_R, B_FOOT_R]
+        for i in 0u64..names.len() { if names[i] == name { return .Some(ids[i]) } }
+    }
+    bone_named(c.skel, name)
+}
+
+/// Gives a finished character its movements, or says which joint it does not have.
+pub fn give_moves(mut c: Character, list: [Move]) fails { SpecError } {
+    for m in list {
+        for k in m.keys {
+            for t in k.turns {
+                if joint_bone(c, t.joint) is .None { fail bad("moves '${m.name}': there is no joint '${t.joint}' (choose from: ${if c.being is .Person { .. } { PERSON_JOINTS.replace("|", ", ") } else { bone_names(c.skel) }})") }
+            }
+        }
+        c.moves.push(m.clone())
+    }
+}
+
+pub fn move_named(c: Character, name: str) -> Option<Move> {
+    for m in c.moves { if m.name == name { return .Some(m.clone()) } }
+    .None
+}
+
+/// Between which keys `u` lies and how far, slow at both ends of the way.
+priv fn between(m: Move, u: f32) -> (u64, u64, f32) {
+    let n = m.keys.len()
+    if n == 1u64 { return (0u64, 0u64, 0.0) }
+    if u < m.keys[0].at || u >= m.keys[n - 1u64].at {
+        if !m.loops { return if u < m.keys[0].at { (0u64, 0u64, 0.0) } else { (n - 1u64, n - 1u64, 0.0) } }
+        // over the seam, back to the first pose
+        let gap = 1.0 - m.keys[n - 1u64].at + m.keys[0].at
+        if gap < 1.0e-4 { return (0u64, 0u64, 0.0) }
+        let x = if u >= m.keys[n - 1u64].at { u - m.keys[n - 1u64].at } else { u + 1.0 - m.keys[n - 1u64].at }
+        return (n - 1u64, 0u64, smoothstep(x / gap))
+    }
+    let i: u64 = 0
+    while i + 2u64 < n && u >= m.keys[i + 1u64].at { i += 1 }
+    (i, i + 1u64, smoothstep((u - m.keys[i].at) / (m.keys[i + 1u64].at - m.keys[i].at)))
+}
+
+priv fn turn_in(k: Key, joint: str) -> Quat {
+    for t in k.turns { if t.joint == joint { return t.q } }
+    q_id()
+}
+
+/// Upright with the arms down. Empty hands would otherwise be up for a fight.
+priv fn stand(c: Character) -> PoseFrame {
+    let .Person { spec, extra } = c.being else { return ready_pose(c, "idle", 0.0) }
+    if spec.look.weapon_r != "none" || spec.look.weapon_l != "none" { return ready_pose(c, "idle", 0.0) }
+    let calm = spec.clone()
+    calm.look.weapon_r = "dagger"
+    eval_clip_pose("idle", 0.0, calm, extra, c.skel, c.mesh)
+}
+
+/// The pose of an own movement at `u`, standing on the floor unless its hips leap.
+pub fn eval_move(c: Character, m: Move, u_raw: f32) -> PoseFrame {
+    let u = clamp01(u_raw)
+    let still = m.base == "stand"
+    let pose = if still { stand(c) } else { held_pose(c, m.base, u) }
+    let (i, j, t) = between(m, u)
+    let a = m.keys[i]
+    let b = m.keys[j]
+    let names: Vec<str> = []
+    for k in a.turns { names.push(k.joint.clone()) }
+    for k in b.turns { if !names.contains(k.joint) { names.push(k.joint.clone()) } }
+
+    // how each bone is turned in the ready-made pose, to turn it round the axes of the body
+    let n = c.skel.bones.len()
+    let world: Vec<Quat> = Vec.with_capacity<Quat>(n)
+    for k in 0u64..n { world.push(if c.skel.bones[k].parent < 0 { pose.rots[k] } else { q_norm(q_mul(world[c.skel.bones[k].parent.to_u64()], pose.rots[k])) }) }
+    for name in names {
+        let bone = joint_bone(c, name) ?? 0u64
+        let qa = turn_in(a, name)
+        let q = q_nlerp(qa, q_align(qa, turn_in(b, name)), t)
+        let up = if c.skel.bones[bone].parent < 0 { q_id() } else { world[c.skel.bones[bone].parent.to_u64()] }
+        pose.rots[bone] = q_norm(q_mul(q_inv(up), q_mul(q, q_mul(up, pose.rots[bone]))))
+    }
+
+    let plan = match c.being {
+        .Person { extra, .. } => extra
+        .Monster(p) => p
+    }
+    let curl = lerp(if a.curl < 0.0 { 0.4 } else { a.curl }, if b.curl < 0.0 { 0.4 } else { b.curl }, t)
+    if a.curl >= 0.0 || b.curl >= 0.0 { for f in plan.fists { if !f.holds { set_fist(f, curl, mut pose.rots) } } }
+    if plan.face is .Some(q) {
+        let fa = a.face ?? q.own
+        let fb = b.face ?? q.own
+        let f = Feeling { lift: lerp(fa.lift, fb.lift, t), anger: lerp(fa.anger, fb.anger, t), smile: lerp(fa.smile, fb.smile, t), open: lerp(fa.open, fb.open, t), eyes: lerp(fa.eyes, fb.eyes, t) }
+        if (a.face is .Some(_) || b.face is .Some(_)) && pose.scales.len() > 0u64 { set_face(plan, q, f, mut pose.rots, mut pose.scales) }
+    }
+
+    if still && c.being is .Person { spec, extra } {
+        // an arm that this movement leaves alone holds its thing as it should
+        let left = true
+        let right = true
+        for key in m.keys { for t in key.turns {
+            if is_in(t.joint, "upperarm_l|lowerarm_l|hand_l") { left = false }
+            if is_in(t.joint, "upperarm_r|lowerarm_r|hand_r") { right = false }
+        } }
+        hold_well(spec, extra, c.skel, "idle", u, left, right, mut pose)
+    }
+
+    let k = c.skel.total_h / 1.75
+    let go = v3_mul(v3_lerp(a.hips, b.hips, t), k)
+    let floats = if c.being is .Monster(p) { p.hover > 0.0 } else { false }
+    if !floats { pose.hips.y -= lowest_point(c.mesh, skin_of(c.skel, pose).view_of()) }
+    pose.hips = v3_add(pose.hips, go)
+    pose
+}
+
+test "moves: turns go round the axes of the body, and loops close" {
+    provide { std.tasks.PoolTasks } {
+        let c = make_character("{\"preset\": \"human\", \"look\": {\"weapon_r\": \"none\", \"weapon_l\": \"none\"}, \"moves\": [{\"name\": \"salute\", \"seconds\": 1, \"keys\": [{\"at\": 0}, {\"at\": 0.5, \"turn\": {\"head\": [0, 60, 0]}, \"hips\": [0, 0.3, 0]}, {\"at\": 1}]}, {\"name\": \"dance\", \"loops\": true, \"seconds\": 1, \"keys\": [{\"at\": 0, \"turn\": {\"chest\": [0, 0, 15]}}, {\"at\": 0.5, \"turn\": {\"chest\": [0, 0, -15]}, \"curl\": 1, \"face\": {\"smile\": 1}}]}]}")?
+        let m = move_named(c, "salute") ?? fail bad("lost")
+        let rest = world_of(c.skel, eval_move(c, m, 0.0))
+        let up = world_of(c.skel, eval_move(c, m, 0.5))
+        // it looks to its left, which is +X, and is off the floor
+        assert m4_vec(up[B_HEAD], v3(0.0, 0.0, 1.0)).x > m4_vec(rest[B_HEAD], v3(0.0, 0.0, 1.0)).x + 0.5
+        assert up[B_HIPS].c3.y > rest[B_HIPS].c3.y + 0.2
+        assert clips_of(c).len() == CLIP_COUNT + 2u64
+        assert faultless(c)
+        for q in ["{\"moves\": [{\"name\": \"x\", \"keys\": [{\"at\": 0, \"turn\": {\"elbow\": [0,0,0]}}]}]}", "{\"moves\": [{\"name\": \"x\", \"keys\": []}]}", "{\"moves\": [{\"name\": \"x\", \"keys\": [{\"at\": 0.5}, {\"at\": 0.2}]}]}", "{\"moves\": [{\"name\": \"x\", \"keyz\": []}]}"] { assert fault_of(q) is .Some(_) }
+    }
+}

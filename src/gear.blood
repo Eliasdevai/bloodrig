@@ -1,0 +1,299 @@
+/// What a hand holds. The slot of a hand: +Y along a blade, X across it, Z through it; a shield faces +Z.
+namespace bloodrig
+
+/// A blade along +Y with a ridge: `w` half width, `t` half thickness, from y0 to the point at y1.
+priv fn add_blade(mut p: Part, y0: f32, y1: f32, w: f32, t: f32, taper: f32) {
+    let shoulder = y1 - w * 1.9
+    let rows: [V3; 4] = [v3(w * 0.90, y0, t), v3(w, y0 + (y1 - y0) * 0.10, t), v3(w * taper, shoulder, t * 0.9), v3(0.004, y1, 0.002)]
+    let t0 = p.t.len()
+    let base = p.p.len().to_u32()
+    for r in rows {
+        // edge, bevel, ridge, and the same on the other side
+        for q in [v2(1.0, 0.0), v2(0.45, 0.80), v2(0.0, 1.0), v2(-0.45, 0.80), v2(-1.0, 0.0), v2(-0.45, -0.80), v2(0.0, -1.0), v2(0.45, -0.80)] { p.p.push(v3(q.x * r.x, r.y, q.y * r.z)) }
+    }
+    for r in 0u32..3u32 {
+        for s in 0u32..8u32 { quad(mut p, base + r * 8u32 + s, base + r * 8u32 + (s + 1u32) % 8u32, base + (r + 1u32) * 8u32 + (s + 1u32) % 8u32, base + (r + 1u32) * 8u32 + s) }
+    }
+    for s in 1u32..7u32 {
+        tri(mut p, base, base + s + 1u32, base + s)
+        tri(mut p, base + 24u32, base + 24u32 + s, base + 25u32 + s)
+    }
+    orient(mut p, t0)
+}
+
+priv fn bar(mut p: Part, y0: f32, y1: f32, r0: f32, r1: f32) {
+    add_loft(mut p, [ring(y0, r0 * 0.8, r0 * 0.8, r0 * 0.8), ring(y0 + 0.012, r0, r0, r0), ring(y1 - 0.012, r1, r1, r1), ring(y1, r1 * 0.8, r1 * 0.8, r1 * 0.8)], 10, 1, 2.0)
+}
+
+pub fn hold(mut m: CharMesh, xf: Mat4, kind: str, j: u64) {
+    if kind == "none" { return }
+    let p = part()
+    if kind == "sword" || kind == "greatsword" {
+        let big = kind == "greatsword"
+        let long: f32 = if big { 1.86 } else { 1.30 }
+        let w: f32 = if big { 0.150 } else { 0.128 }
+        bar(mut p, if big { -0.36 } else { -0.22 }, 0.13, 0.046, 0.046)
+        emit_at(mut m, p, xf, PAL_LEATHER, j, 45.0)
+        p = part()
+        let gx: f32 = if big { 0.34 } else { 0.235 }
+        add_loft(mut p, [ring(if big { -0.45 } else { -0.31 }, 0.03, 0.03, 0.03), ring(if big { -0.42 } else { -0.28 }, 0.075, 0.055, 0.055), ring(if big { -0.36 } else { -0.22 }, 0.070, 0.052, 0.052), ring(if big { -0.34 } else { -0.20 }, 0.04, 0.04, 0.04)], 10, 1, 2.4)
+        // guard: two arms that sweep up a little
+        for s in SIDES { add_tube(mut p, [v3(0.0, 0.155, 0.0), v3(s * gx * 0.55, 0.160, 0.0), v3(s * gx, 0.215, 0.0), v3(s * gx * 1.04, 0.260, 0.0)], [0.062, 0.050, 0.044, 0.022], 8, 1.0) }
+        add_box(mut p, v3(0.0, 0.165, 0.0), 0.085, 0.058, 0.066, 0.018)
+        emit_at(mut m, p, xf, if big { PAL_TRIM } else { PAL_METAL }, j, 42.0)
+        p = part()
+        add_blade(mut p, 0.19, long, w, 0.040, 0.80)
+        emit_at(mut m, p, xf, PAL_METAL, j, 20.0)
+        if m.runes {
+            // light in the fuller, with marks across it
+            p = part()
+            add_box(mut p, v3(0.0, lerp(0.19, long, 0.47), 0.0), 0.011, (long - 0.19) * 0.38, 0.045, 0.004)
+            for i in 0i32..6i32 {
+                let y = lerp(0.30, long * 0.80, i.to_f32() / 5.0)
+                for s in SIDES { add_box(mut p, v3(s * w * 0.24, y + (if i % 2 == 0 { 0.022 } else { -0.022 }), 0.0), w * 0.18, 0.009, 0.040, 0.003) }
+            }
+            emit_at(mut m, p, xf, PAL_GLOW, j, 40.0)
+        }
+        if big {
+            p = part()
+            add_ball(mut p, v3(0.0, 0.165, 0.0), 0.040, 0.040, 0.082, 8, 6)
+            emit_at(mut m, p, xf, PAL_GLOW, j, 60.0)
+        }
+    } else if kind == "dagger" {
+        bar(mut p, -0.17, 0.10, 0.042, 0.042)
+        emit_at(mut m, p, xf, PAL_LEATHER, j, 45.0)
+        p = part()
+        add_box(mut p, v3(0.0, 0.125, 0.0), 0.130, 0.030, 0.045, 0.012)
+        add_ball(mut p, v3(0.0, -0.195, 0.0), 0.052, 0.045, 0.052, 8, 6)
+        emit_at(mut m, p, xf, PAL_TRIM, j, 42.0)
+        p = part()
+        add_blade(mut p, 0.14, 0.74, 0.088, 0.030, 0.86)
+        emit_at(mut m, p, xf, PAL_METAL, j, 20.0)
+    } else if kind == "warhammer" {
+        bar(mut p, -0.34, 0.92, 0.042, 0.048)
+        emit_at(mut m, p, xf, PAL_WOOD, j, 45.0)
+        p = part()
+        // a heavy head: block, two striking faces
+        add_box(mut p, v3(0.0, 0.86, 0.0), 0.175, 0.135, 0.135, 0.030)
+        for s in SIDES {
+            let from = p.p.len()
+            add_loft(mut p, [ring(0.150, 0.150, 0.150, 0.150), ring(0.185, 0.182, 0.182, 0.182), ring(0.275, 0.182, 0.182, 0.182), ring(0.300, 0.155, 0.155, 0.155)], 16, 1, 5.0)
+            move_part(mut p, from, m4_trs(v3(0.0, 0.86, 0.0), q_euler(0.0, 0.0, -s * PI * 0.5), v3(1.0, 1.0, 1.0)))
+        }
+        emit_at(mut m, p, xf, PAL_METAL, j, 36.0)
+        p = part()
+        add_box(mut p, v3(0.0, 0.86, 0.0), 0.060, 0.152, 0.152, 0.020)
+        add_loft(mut p, [ring(1.00, 0.05, 0.05, 0.05), ring(1.02, 0.062, 0.062, 0.062), ring(1.10, 0.01, 0.01, 0.01)], 8, 1, 2.0)
+        bar(mut p, -0.38, -0.29, 0.056, 0.056)
+        bar(mut p, 0.60, 0.68, 0.062, 0.062)
+        emit_at(mut m, p, xf, PAL_TRIM, j, 40.0)
+    } else if kind == "battleaxe" {
+        bar(mut p, -0.60, 1.10, 0.042, 0.046)
+        emit_at(mut m, p, xf, PAL_WOOD, j, 45.0)
+        p = part()
+        let top: f32 = 0.86
+        for s in SIDES {
+            // the crescent: thick at the shaft, thin at the edge
+            let from = p.p.len()
+            add_plate(mut p, [v2(0.03, top - 0.11), v2(0.17, top - 0.13), v2(0.36, top - 0.33), v2(0.47, top - 0.18), v2(0.51, top), v2(0.47, top + 0.18), v2(0.36, top + 0.33), v2(0.17, top + 0.13), v2(0.03, top + 0.11)], 0.055, 0.010, 0.70)
+            for i in from..p.p.len() {
+                let q = p.p[i]
+                p.p[i] = v3(s * q.x, q.y, q.z * (1.0 - 0.72 * clamp01(q.x / 0.5)))
+            }
+        }
+        emit_at(mut m, p, xf, PAL_METAL, j, 26.0)
+        p = part()
+        add_box(mut p, v3(0.0, top, 0.0), 0.075, 0.140, 0.075, 0.022)
+        bar(mut p, -0.64, -0.55, 0.056, 0.056)
+        bar(mut p, 0.60, 0.67, 0.060, 0.060)
+        add_loft(mut p, [ring(1.09, 0.055, 0.055, 0.055), ring(1.12, 0.066, 0.066, 0.066), ring(1.28, 0.006, 0.006, 0.006)], 8, 1, 2.0)
+        emit_at(mut m, p, xf, PAL_TRIM, j, 42.0)
+    } else if kind == "spear" {
+        bar(mut p, -0.85, 1.30, 0.038, 0.038)
+        emit_at(mut m, p, xf, PAL_WOOD, j, 45.0)
+        p = part()
+        bar(mut p, 1.16, 1.32, 0.064, 0.064)
+        bar(mut p, -0.90, -0.80, 0.050, 0.050)
+        emit_at(mut m, p, xf, PAL_TRIM, j, 45.0)
+        p = part()
+        add_blade(mut p, 1.30, 1.80, 0.135, 0.045, 0.98)
+        emit_at(mut m, p, xf, PAL_METAL, j, 20.0)
+    } else if kind == "staff" || kind == "wand" {
+        let big = kind == "staff"
+        let y: f32 = if big { 1.02 } else { 0.56 }
+        let r: f32 = if big { 0.155 } else { 0.095 }
+        // a grown stick, not a turned one
+        if big {
+            add_tube(mut p, [v3(0.0, -0.80, 0.0), v3(0.012, -0.40, 0.006), v3(-0.010, 0.0, 0.0), v3(0.010, 0.40, -0.006), v3(0.0, 0.82, 0.0)], [0.040, 0.046, 0.046, 0.044, 0.056], 9, 1.0)
+        } else {
+            add_tube(mut p, [v3(0.0, -0.24, 0.0), v3(0.006, 0.0, 0.0), v3(0.0, 0.42, 0.0)], [0.036, 0.042, 0.034], 9, 1.0)
+        }
+        // claws round the orb
+        for i in 0i32..4i32 {
+            let a = i.to_f32() / 4.0 * TAU + 0.4
+            let c = std.f32.cos(a)
+            let s = std.f32.sin(a)
+            add_tube(mut p, [v3(c * 0.02, y - r * 1.65, s * 0.02), v3(c * r * 0.95, y - r * 0.95, s * r * 0.95), v3(c * r * 1.18, y + r * 0.05, s * r * 1.18), v3(c * r * 0.72, y + r * 1.02, s * r * 0.72)], [r * 0.24, r * 0.26, r * 0.20, 0.004], 7, 1.0)
+        }
+        emit_at(mut m, p, xf, PAL_WOOD, j, 45.0)
+        p = part()
+        bar(mut p, y - r * 1.95, y - r * 1.55, r * 0.46, r * 0.46)
+        if big { bar(mut p, 0.30, 0.38, 0.056, 0.056) }
+        emit_at(mut m, p, xf, PAL_TRIM, j, 45.0)
+        p = part()
+        add_ball(mut p, v3(0.0, y, 0.0), r * 0.90, r * 0.98, r * 0.90, 12, 8)
+        emit_at(mut m, p, xf, PAL_GLOW, j, 60.0)
+    } else if kind == "bow" {
+        // limbs that bend back towards the archer, string on that side
+        let line: Vec<V3> = []
+        let radii: Vec<f32> = []
+        for i in 0i32..13i32 {
+            let t = (i.to_f32() - 6.0) / 6.0
+            line.push(v3(0.0, 0.92 * t, 0.10 * std.f32.pow(t * t, 3.0) - 0.36 * t * t))
+            radii.push(0.066 - 0.040 * std.f32.abs(t))
+        }
+        add_tube(mut p, line.view_of(), radii.view_of(), 8, 1.0)
+        emit_at(mut m, p, xf, PAL_WOOD, j, 45.0)
+        p = part()
+        add_tube(mut p, [v3(0.0, -0.13, -0.017), v3(0.0, 0.0, 0.0), v3(0.0, 0.13, -0.017)], [0.076, 0.078, 0.076], 9, 1.0)
+        for s in SIDES { add_tube(mut p, [v3(0.0, s * 0.84, -0.235), v3(0.0, s * 0.92, -0.262)], [0.040, 0.034], 8, 1.0) }
+        emit_at(mut m, p, xf, PAL_LEATHER, j, 45.0)
+        p = part()
+        add_tube(mut p, [v3(0.0, -0.90, -0.258), v3(0.0, 0.0, -0.258), v3(0.0, 0.90, -0.258)], [0.009, 0.009, 0.009], 5, 1.0)
+        emit_at(mut m, p, xf, PAL_WHITE, j, 60.0)
+    } else if kind == "kite_shield" || kind == "round_shield" || kind == "buckler" {
+        shield(mut m, xf, kind, j)
+    } else if kind == "spellbook" {
+        // open towards the holder
+        add_box(mut p, v3(0.0, 0.12, 0.0), 0.028, 0.285, 0.028, 0.010)
+        for s in SIDES {
+            let from = p.p.len()
+            add_box(mut p, v3(s * 0.205, 0.0, 0.0), 0.200, 0.285, 0.018, 0.008)
+            move_part(mut p, from, m4_trs(v3(0.0, 0.12, 0.0), q_euler(0.0, s * 0.42, 0.0), v3(1.0, 1.0, 1.0)))
+        }
+        emit_at(mut m, p, xf, PAL_CLOTH, j, 40.0)
+        p = part()
+        for s in SIDES {
+            let from = p.p.len()
+            add_shell(mut p, 8, 2, false, 0.045, { u, v => v3(s * (0.012 + 0.365 * u), (v - 0.5) * 0.51, -0.070 + 0.030 * u - 0.028 * std.f32.sin(u * PI)) })
+            move_part(mut p, from, m4_trs(v3(0.0, 0.12, 0.0), q_euler(0.0, s * 0.42, 0.0), v3(1.0, 1.0, 1.0)))
+        }
+        emit_at(mut m, p, xf, PAL_WHITE, j, 45.0)
+        p = part()
+        add_ball(mut p, v3(-0.19, 0.12, 0.10), 0.055, 0.055, 0.030, 6, 4)
+        emit_at(mut m, p, xf, PAL_GLOW, j, 25.0)
+    } else if kind == "lantern" {
+        add_tube(mut p, [v3(-0.075, -0.20, 0.0), v3(-0.060, -0.06, 0.0), v3(0.0, 0.0, 0.0), v3(0.060, -0.06, 0.0), v3(0.075, -0.20, 0.0)], [0.016, 0.018, 0.020, 0.018, 0.016], 7, 1.0)
+        add_loft(mut p, [ring(-0.27, 0.115, 0.115, 0.115), ring(-0.25, 0.130, 0.130, 0.130), ring(-0.19, 0.060, 0.060, 0.060)], 8, 1, 2.0)
+        add_loft(mut p, [ring(-0.55, 0.115, 0.115, 0.115), ring(-0.54, 0.130, 0.130, 0.130), ring(-0.49, 0.125, 0.125, 0.125)], 8, 1, 2.0)
+        for i in 0i32..4i32 {
+            let a = i.to_f32() / 4.0 * TAU + 0.4
+            add_tube(mut p, [v3(std.f32.cos(a) * 0.112, -0.50, std.f32.sin(a) * 0.112), v3(std.f32.cos(a) * 0.112, -0.26, std.f32.sin(a) * 0.112)], [0.014, 0.014], 5, 1.0)
+        }
+        emit_at(mut m, p, xf, PAL_TRIM, j, 42.0)
+        p = part()
+        add_loft(mut p, [ring(-0.49, 0.080, 0.080, 0.080), ring(-0.38, 0.095, 0.095, 0.095), ring(-0.27, 0.075, 0.075, 0.075)], 10, 2, 2.0)
+        emit_at(mut m, p, xf, PAL_GLOW, j, 60.0)
+    }
+}
+
+priv const SHIELD_AHEAD: f32 = 0.155
+
+/// Outline of a shield at angle `a` (0 = up): half width and height there.
+priv fn shield_edge(kind: str, a: f32) -> V2 {
+    if kind != "kite_shield" {
+        let r: f32 = if kind == "buckler" { 0.30 } else { 0.45 }
+        return v2(std.f32.sin(a) * r, std.f32.cos(a) * r)
+    }
+    // flat top, sides that run to a point
+    let s = std.f32.sin(a)
+    let c = std.f32.cos(a)
+    if c > 0.0 {
+        let q = squircle(a, 0.40, 0.42, 0.42, 5.0)
+        return v2(q.x, q.y + 0.045 * (1.0 - std.f32.abs(q.x) / 0.40))
+    }
+    let t = std.f32.atan2(std.f32.abs(c), std.f32.abs(s)) / (PI * 0.5)
+    v2(std.f32.copysign(0.40 * std.f32.pow(std.f32.cos(t * PI * 0.5), 0.62), s), -0.62 * std.f32.pow(t, 1.25))
+}
+
+/// Front of a shield: `r` 0 in the middle, 1 at the edge.
+priv fn shield_face(kind: str, deep: f32, a: f32, r: f32, lift: f32) -> V3 {
+    let e = shield_edge(kind, a)
+    v3(e.x * r, e.y * r + 0.02, SHIELD_AHEAD + deep * (1.0 - r * r) + lift)
+}
+
+priv fn shield(mut m: CharMesh, xf: Mat4, kind: str, j: u64) {
+    let deep: f32 = if kind == "buckler" { 0.075 } else { 0.115 }
+    let ahead = SHIELD_AHEAD
+    // field, then the rim over it
+    let p = part()
+    add_shell(mut p, 36, 5, true, 0.035, { u, v => shield_face(kind, deep, u * TAU, lerp(0.95, 0.0, v), 0.0) })
+    emit_at(mut m, p, xf, if kind == "round_shield" { PAL_LEATHER } else { PAL_CLOTH }, j, 45.0)
+    p = part()
+    add_shell(mut p, 36, 2, true, 0.055, { u, v => shield_face(kind, deep, u * TAU, lerp(1.0, 0.83, v), 0.030 - 0.012 * v) })
+    let ball: f32 = if kind == "buckler" { 0.115 } else { 0.125 }
+    if kind != "kite_shield" { add_ball(mut p, v3(0.0, 0.02, ahead + deep * 0.86), ball, ball, 0.085, 14, 8) }
+    emit_at(mut m, p, xf, if m.runes { PAL_TRIM } else { PAL_METAL }, j, 42.0)
+    if m.runes { return shield_of_light(mut m, xf, kind, deep, j) }
+    p = part()
+    if kind == "kite_shield" {
+        // a cross in the second colour that follows the curve
+        add_shell(mut p, 2, 12, false, 0.028, { u, v =>
+            let y = lerp(0.36, -0.46, v)
+            let r = clamp01(std.f32.abs(y - 0.02) / (if y > 0.0 { 0.46 } else { 0.62 }))
+            v3((u - 0.5) * 0.105, y, ahead + deep * (1.0 - r * r) + 0.022)
+        })
+        add_shell(mut p, 12, 2, false, 0.028, { u, v =>
+            let x = lerp(-0.325, 0.325, u)
+            let r = std.f32.abs(x) / 0.40
+            v3(x, 0.145 + (v - 0.5) * 0.105, ahead + deep * (1.0 - r * r) + 0.017)
+        })
+        emit_at(mut m, p, xf, PAL_WHITE, j, 45.0)
+        p = part()
+        add_ball(mut p, v3(0.0, 0.145, ahead + deep + 0.012), 0.082, 0.082, 0.050, 12, 7)
+        emit_at(mut m, p, xf, PAL_TRIM, j, 50.0)
+    } else {
+        let n: i32 = if kind == "buckler" { 6 } else { 8 }
+        for i in 0i32..n { add_ball(mut p, shield_face(kind, deep, (i.to_f32() + 0.5) / n.to_f32() * TAU, 0.915, 0.034), 0.024, 0.024, 0.018, 7, 5) }
+        emit_at(mut m, p, xf, PAL_TRIM, j, 60.0)
+    }
+    shield_grip(mut m, xf, j)
+}
+
+priv fn shield_grip(mut m: CharMesh, xf: Mat4, j: u64) {
+    let ahead = SHIELD_AHEAD
+    // grip and arm strap behind it
+    let p = part()
+    add_tube(mut p, [v3(-0.02, 0.13, ahead), v3(0.0, 0.09, 0.02), v3(0.0, -0.05, 0.02), v3(-0.02, -0.10, ahead)], [0.028, 0.034, 0.034, 0.028], 7, 1.0)
+    emit_at(mut m, p, xf, PAL_LEATHER, j, 50.0)
+}
+
+/// Steel over the field with a burning star in the middle and a line of light along the rim.
+priv fn shield_of_light(mut m: CharMesh, xf: Mat4, kind: str, deep: f32, j: u64) {
+    let p = part()
+    add_shell(mut p, 36, 5, true, 0.030, { u, v => shield_face(kind, deep, u * TAU, lerp(0.70, 0.0, v), 0.022) })
+    emit_at(mut m, p, xf, PAL_METAL, j, 45.0)
+    p = part()
+    let long: f32 = if kind == "buckler" { 0.60 } else { 1.0 }
+    // eight rays, long ones up, down and to the sides
+    let rays: Vec<V2> = []
+    for i in 0i32..16i32 {
+        let a = i.to_f32() / 16.0 * TAU
+        let r = (if i % 4 == 0 { 0.285 } else if i % 2 == 0 { 0.180 } else { 0.082 }) * long
+        rays.push(v2(std.f32.sin(a) * r, std.f32.cos(a) * r))
+    }
+    add_plate(mut p, rays.view_of(), 0.046, 0.004, 0.40)
+    move_part(mut p, 0u64, m4_trs(v3(0.0, 0.05, SHIELD_AHEAD + deep * 0.92), q_id(), v3(1.0, 1.0, 1.0)))
+    let n: i32 = if kind == "buckler" { 6 } else { 10 }
+    for i in 0i32..n { add_ball(mut p, shield_face(kind, deep, (i.to_f32() + 0.5) / n.to_f32() * TAU, 0.915, 0.036), 0.022, 0.022, 0.016, 7, 5) }
+    emit_at(mut m, p, xf, PAL_TRIM, j, 30.0)
+    p = part()
+    add_ball(mut p, v3(0.0, 0.05, SHIELD_AHEAD + deep + 0.034), 0.066 * long, 0.066 * long, 0.042, 12, 7)
+    for i in 0i32..4i32 {
+        let line: Vec<V3> = []
+        for q in 0i32..7i32 { line.push(shield_face(kind, deep, (i.to_f32() + 0.14 + 0.12 * q.to_f32()) / 4.0 * TAU, 0.765, 0.012)) }
+        add_tube(mut p, line.view_of(), [0.004, 0.012, 0.012, 0.012, 0.012, 0.012, 0.004], 6, 1.0)
+    }
+    emit_at(mut m, p, xf, PAL_GLOW, j, 60.0)
+    shield_grip(mut m, xf, j)
+}

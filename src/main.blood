@@ -1,0 +1,567 @@
+/// bloodrig: small JSON recipes to rigged, animated characters and spells.
+namespace bloodrig
+
+priv const USAGE: str = """
+Usage:
+  bloodrig make "a vampire with a spear" [--from recipe.json] [--out dir] [--look 1] [--ai "command"]
+  bloodrig make "a knight like this" --ref concept.png [--rounds 3]
+  bloodrig check <recipe.json> ...     what floats, falls over, goes through the floor or the head
+  bloodrig crowd <recipe.json> [--count 50] [--seed 42] [--amount 1] [--out dir]
+  bloodrig morph <from.json> <to.json> [--steps 8] [--out dir]
+  bloodrig build <recipe.json> [--glb out.glb] [--view out.html] [--hero hero.png] [--sheet check.png] [--frames dir]
+                 [--skill skill.json] [--wear thing.json ...] [--size 384] [--hero-size 768] [--cell 220]
+                 [--clips idle:8,attack:12] [--pitch 26] [--yaw 32] [--outline 0] [--transparent] [--timings] [--plain] [--lod 3]
+  bloodrig skill <skill.json> [--glb out.glb] [--hero hero.png] [--sheet check.png] [--frames dir] [--size 384] [--fps 15]
+                 [--pitch 20.6] [--yaw -48.7] [--timings]
+  bloodrig schema character|outfit|monster|creature|thing|skill   JSON Schema of a recipe
+  bloodrig guide                       all an AI must know to write recipes
+  bloodrig presets                     body presets with their measures
+  bloodrig bones                       the skeleton
+  bloodrig --version
+"""
+
+/// What is wrong with the way the program was called, or with a file.
+struct Refusal {
+    code: u8
+    message: str
+}
+
+struct Flags {
+    path: str
+    glb: str
+    page: str
+    hero: str
+    sheet: str
+    frames: str
+    clips: str
+    /// --yaw or --pitch was given
+    turned: bool
+    skill: str
+    wear: Vec<str>
+    fps: i32
+    size: i32
+    hero_size: i32
+    cell: i32
+    pitch: f32
+    yaw: f32
+    outline: i32
+    transparent: bool
+    timings: bool
+    plain: bool
+    lod: i32
+}
+
+priv fn wrong(message: str) -> Refusal { Refusal { code: 2u8, message: message.clone() } }
+
+priv fn whole(flag: str, s: str, lo: i64, hi: i64) -> i32 fails { Refusal } {
+    let n: Option<i64> = try { std.num.parse_i64(s)? }
+    if n is .Some(v) {
+        if v >= lo && v <= hi { return v.to_i32() }
+    }
+    fail wrong("$flag needs a whole number from $lo to $hi, not '$s'")
+}
+
+priv fn number(flag: str, s: str, lo: f64, hi: f64) -> f32 fails { Refusal } {
+    let n: Option<f64> = try { std.num.parse_f64(s)? }
+    if n is .Some(v) {
+        if v >= lo && v <= hi { return v.to_f32() }
+    }
+    fail wrong("$flag needs a number from $lo to $hi, not '$s'")
+}
+
+priv fn read_flags(args: [str], allowed: str) -> Flags fails { Refusal } {
+    let f = Flags { path: "", glb: "", page: "", hero: "", sheet: "", frames: "", clips: "", turned: false, skill: "", wear: [], fps: 15, size: 384, hero_size: 768, cell: 220, pitch: 26.0, yaw: 32.0, outline: 0, transparent: false, timings: false, plain: false, lod: 1 }
+    if args.len() < 2u64 || args[1].starts_with("--") { fail wrong("the recipe is missing") }
+    f.path = args[1].clone()
+    let known = allowed.split("|")
+    let i: u64 = 2
+    while i < args.len() {
+        let a = args[i]
+        if !known.contains(a) { fail wrong("unknown option '$a'") }
+        if a == "--transparent" {
+            f.transparent = true
+            i += 1
+            continue
+        }
+        if a == "--plain" {
+            f.plain = true
+            i += 1u64
+            continue
+        }
+        if a == "--timings" {
+            f.timings = true
+            i += 1
+            continue
+        }
+        if i + 1u64 >= args.len() { fail wrong("$a needs a value") }
+        let v = args[i + 1u64]
+        if a == "--glb" { f.glb = v.clone() }
+        if a == "--view" { f.page = v.clone() }
+        if a == "--hero" { f.hero = v.clone() }
+        if a == "--sheet" { f.sheet = v.clone() }
+        if a == "--frames" { f.frames = v.clone() }
+        if a == "--clips" { f.clips = v.clone() }
+        if a == "--wear" { f.wear.push(v.clone()) }
+        if a == "--skill" { f.skill = v.clone() }
+        if a == "--size" { f.size = whole(a, v, 16, 2048)? }
+        if a == "--hero-size" { f.hero_size = whole(a, v, 16, 2048)? }
+        if a == "--cell" { f.cell = whole(a, v, 32, 640)? }
+        if a == "--pitch" { f.pitch = number(a, v, -10.0, 89.0)? }
+        if a == "--yaw" { f.yaw = number(a, v, -360.0, 360.0)? }
+        if a == "--pitch" || a == "--yaw" { f.turned = true }
+        if a == "--fps" { f.fps = whole(a, v, 1, 60)? }
+        if a == "--lod" { f.lod = whole(a, v, 1, 4)? }
+        if a == "--outline" { f.outline = whole(a, v, 0, 32)? }
+        i += 2
+    }
+    if f.glb.is_empty() && f.page.is_empty() && f.hero.is_empty() && f.sheet.is_empty() && f.frames.is_empty() { fail wrong("say what to make: --glb, --view, --sheet, --frames or --hero") }
+    f
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { Refusal } {
+    let t: Option<str> = try { io_read_text(path)? }
+    t ?? fail Refusal { code: 1u8, message: "cannot read '$path'" }
+}
+
+priv fn save(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { Refusal } {
+    match try { io_write_bytes(path, data)? } {
+        .Ok(_) => {}
+        .Err(e) => fail Refusal { code: 1u8, message: "cannot write '$path': $e" }
+    }
+}
+
+priv fn read_skill(path: str) -> Skill needs { std.sys.Fs } fails { Refusal } {
+    let text = read_file(path)?
+    match try { parse_skill(text)? } {
+        .Ok(a) => a
+        .Err(e) => fail Refusal { code: 1u8, message: "'$path': ${e.message}" }
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try { io_print(text)? } }
+
+priv fn cmd_build(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let f = read_flags(args, "--glb|--view|--hero|--sheet|--frames|--clips|--skill|--wear|--size|--hero-size|--cell|--pitch|--yaw|--outline|--transparent|--timings|--plain|--lod")?
+    let t0 = io_now_us()
+    let text = read_file(f.path)?
+    let items: Vec<Item> = []
+    for path in f.wear {
+        let t = read_file(path)?
+        match try { make_item(t)? } {
+            .Ok(i) => { items.push(i) }
+            .Err(e) => fail Refusal { code: 1u8, message: "'$path': ${e.message}" }
+        }
+    }
+    let c = match try { make_dressed(text, items.view_of())? } {
+        .Ok(c) => c
+        .Err(e) => fail Refusal { code: 1u8, message: "'${f.path}': ${e.message}" }
+    }
+    let t2 = io_now_us()
+    let skill: Option<Skill> = if f.skill.is_empty() { .None } else { .Some(read_skill(f.skill)?) }
+
+    let times = "mesh ${ms(t2 - t0)}"
+    c.mesh.tiles = tiles_for(c.mesh, c.style, c.skel.total_h)
+    if !f.glb.is_empty() || !f.page.is_empty() {
+        let t = io_now_us()
+        if !f.page.is_empty() {
+            save(f.page, std.bytes.of_str(page_of(c)?))?
+            say("view:   ${f.page}\n")
+        }
+        let glb = if f.glb.is_empty() { [] } else { glb_of(c, f.plain) }
+        if !f.glb.is_empty() { save(f.glb, glb)? }
+        times.push(", glb ${ms(io_now_us() - t)}")
+        if !f.glb.is_empty() && f.lod > 1 { lighter_ones(f, text, items.view_of(), c.mesh.tris.len() / 3u64)? }
+        if !f.glb.is_empty() { say("glb:    ${f.glb} (${glb.len() / 1024u64} kB, ${c.skel.bones.len()} bones, ${c.mesh.tris.len() / 3u64} triangles, ${clips_of(c).len()} clips)\n") }
+    }
+    let opts = RenderOpts { pitch_deg: f.pitch, yaw_deg: f.yaw, outline_px: f.outline, studio: false, style: c.style }
+    if !f.hero.is_empty() {
+        let t = io_now_us()
+        let o = RenderOpts { pitch_deg: if f.transparent { f.pitch } else { std.f32.min(f.pitch, 14.0) }, yaw_deg: f.yaw, outline_px: f.outline, studio: !f.transparent, style: c.style }
+        let px = render_hero(c, f.hero_size, skill, o)
+        save(f.hero, encode_png_rgba(f.hero_size.to_u32(), f.hero_size.to_u32(), px.view_of()))?
+        times.push(", hero ${ms(io_now_us() - t)}")
+        say("hero:   ${f.hero}\n")
+    }
+    if !f.sheet.is_empty() {
+        let t = io_now_us()
+        let px = render_sheet(c, f.cell, skill)
+        save(f.sheet, encode_png_rgba((f.cell * 4).to_u32(), (f.cell * sheet_rows(c)).to_u32(), px.view_of()))?
+        times.push(", sheet ${ms(io_now_us() - t)}")
+        say("sheet:  ${f.sheet}\n")
+    }
+    if !f.frames.is_empty() {
+        let t = io_now_us()
+        let counts = counts_of(c, f.clips)
+        if counts.is_empty() { fail wrong("--clips needs clips of this character with 2 to 60 pictures each, like idle:8,attack:12") }
+        let set = render_sprites(c, f.size, skill, counts, opts)
+        make_dir(f.frames)?
+        for q in set.frames { save("${f.frames}/${q.file}", q.png)? }
+        save("${f.frames}/frames.json", std.bytes.of_str(set.index))?
+        times.push(", frames ${ms(io_now_us() - t)}")
+        say("frames: ${f.frames} (${set.frames.len()} pictures and frames.json)\n")
+    }
+    if f.timings { say("time:   $times, all ${ms(io_now_us() - t0)}\n") }
+}
+
+priv fn make_dir(path: str) needs { std.sys.Fs } fails { Refusal } {
+    match try { io_mkdir_all(path)? } {
+        .Ok(_) => {}
+        .Err(e) => fail Refusal { code: 1u8, message: "cannot make '$path': $e" }
+    }
+}
+
+priv fn ms(us: u64) -> str { "${us / 1000u64}.${(us % 1000u64) / 100u64} ms" }
+
+priv fn cmd_skill(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    let f = read_flags(args, "--glb|--view|--hero|--sheet|--frames|--size|--hero-size|--cell|--fps|--pitch|--yaw|--timings")?
+    let t0 = io_now_us()
+    let skill = read_skill(f.path)?
+    let pieces: i32 = 0
+    for l in skill.layers { pieces += l.count }
+    if !f.glb.is_empty() {
+        let glb = export_skill_glb(skill)
+        save(f.glb, glb)?
+        say("glb:    ${f.glb} (${glb.len() / 1024u64} kB, ${skill.layers.len()} layers, $pieces pieces, ${skill.duration} s)\n")
+    }
+    if !f.page.is_empty() {
+        save(f.page, std.bytes.of_str(view_page(skill.name, export_skill_glb(skill).view_of())))?
+        say("view:   ${f.page}\n")
+    }
+    if !f.hero.is_empty() {
+        let px = render_skill(skill, skill.release + 0.45 * (skill.duration - skill.release), skill_view(skill, f.hero_size), "studio")
+        save(f.hero, encode_png_rgba(f.hero_size.to_u32(), f.hero_size.to_u32(), px.view_of()))?
+        say("hero:   ${f.hero}\n")
+    }
+    if !f.sheet.is_empty() {
+        save(f.sheet, encode_png_rgba((f.cell * 4).to_u32(), (f.cell * 3).to_u32(), render_skill_sheet(skill, f.cell).view_of()))?
+        say("sheet:  ${f.sheet}\n")
+    }
+    if !f.frames.is_empty() {
+        make_dir(f.frames)?
+        // smoke and stones cannot be added to a picture: only light also comes on black
+        let v = if f.turned { skill_view_from(skill, f.size, f.yaw, f.pitch) } else { skill_view(skill, f.size) }
+        let n: u64 = 0
+        for ground in ["none", "black"] {
+            let all = render_skill_frames(skill, v, f.fps, ground)
+            n = all.len()
+            for k in 0u64..n { save("${f.frames}/${if ground == "black" { "add" } else { "alpha" }}_$k.png", all[k])? }
+        }
+        let o = skill_ground(v)
+        save("${f.frames}/frames.json", std.bytes.of_str("{\"size\": ${f.size}, \"pixels_per_metre\": ${v.zoom}, \"ground\": [${o.x}, ${o.y}], \"fps\": ${f.fps}, \"frames\": $n}\n"))?
+        say("frames: ${f.frames} ($n with transparency, $n on black, ${f.fps} per second)\n")
+    }
+    if f.timings { say("time:   ${ms(io_now_us() - t0)}\n") }
+}
+
+/// From a sentence to files: the AI writes, bloodrig checks and builds, and with --look the AI sees the picture and improves it.
+priv fn cmd_make(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { Refusal } {
+    if args.len() < 2u64 || args[1].starts_with("--") || args[1].is_empty() { fail wrong("say what to make, between quotes") }
+    let w = Wish { text: args[1].clone(), before: "", ai: io_env("BLOODRIG_AI"), looks: -1 }
+    let dir = "out"
+    let i: u64 = 2
+    while i < args.len() {
+        let a = args[i]
+        if !is_in(a, "--from|--out|--look|--ai|--ref|--rounds") { fail wrong("unknown option '$a'") }
+        if i + 1u64 >= args.len() { fail wrong("$a needs a value") }
+        let v = args[i + 1u64]
+        if a == "--from" { w.before = read_file(v)? }
+        if a == "--out" { dir = v.clone() }
+        if a == "--ai" { w.ai = v.clone() }
+        if a == "--look" || a == "--rounds" { w.looks = whole(a, v, 0, 8)? }
+        if a == "--ref" {
+            w.like = full_path(v)
+            if w.like.contains("'") || !io_there(w.like) { fail Refusal { code: 1u8, message: "cannot open the picture '$v'" } }
+        }
+        i += 2
+    }
+    // the usual AI can see; of another one we do not know
+    if w.looks < 0 { w.looks = if !w.like.is_empty() { 3 } else if w.ai.is_empty() { 1 } else { 0 } }
+    let t0 = io_now_us()
+    let recipe = recipe_for(w)?
+    let t1 = io_now_us()
+    make_dir(dir)?
+    let base = make_files(recipe, dir)?
+    let t2 = io_now_us()
+    for k in 0i32..w.looks {
+        let better = second_look(w, recipe, full_path("$base.png"))
+        if better == recipe { break }
+        recipe = better
+        base = make_files(recipe, dir)?
+        if !w.like.is_empty() { say("round:  ${k + 1} of ${w.looks}, $base.png\n") }
+    }
+    say("made:   $base.html to turn it round, .glb, .png and .json (the AI thought ${(t1 - t0) / 1000000u64} s, bloodrig built it in ${ms(t2 - t1)})\n")
+}
+
+/// How many triangles the lighter versions have: for a game from nearby, for a crowd, and for far away.
+const LIGHTER_ONES: [f64; 3] = [8000.0, 1500.0, 500.0]
+
+/// name_lod1.glb and further beside name.glb.
+priv fn lighter_ones(f: Flags, text: str, items: [Item], full: u64) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Refusal } {
+    let base = if f.glb.ends_with(".glb") { f.glb[0u64..f.glb.len() - 4u64].clone() } else { f.glb.clone() }
+    let before = full.to_f64()
+    for i in 0i32..f.lod - 1 {
+        let want = LIGHTER_ONES[i.to_u64()]
+        let keep = want / full.to_f64()
+        if keep >= 1.0 { continue }
+        let made: Option<Character> = .None
+        // small parts cannot lose much, so what the first try leaves over comes off the rest
+        for _k in 0i32..3i32 {
+            let c = match try { make_dressed(lighter(text, keep)?, items)? } {
+                .Ok(c) => c
+                .Err(e) => fail Refusal { code: 1u8, message: "'${f.path}': ${e.message}" }
+            }
+            let got = c.mesh.tris.len().to_f64() / 3.0
+            made = .Some(c)
+            if got < want * 1.15 { break }
+            keep *= want / got
+        }
+        let .Some(c) = made else { continue }
+        let count = c.mesh.tris.len().to_f64() / 3.0
+        if count > before * 0.8 {
+            say("lod:    ${base}_lod${i + 1}.glb left out: its many small parts cannot do with less\n")
+            continue
+        }
+        before = count
+        // from far away nobody sees threads and scratches
+        let glb = glb_of(c, f.plain || i > 0)
+        let path = "${base}_lod${i + 1}.glb"
+        save(path, glb)?
+        say("lod:    $path (${glb.len() / 1024u64} kB, ${c.mesh.tris.len() / 3u64} triangles)\n")
+    }
+}
+
+priv fn made_from(text: str, path: str) -> Character needs { std.tasks.Tasks } fails { Refusal } {
+    match try { make_character(text)? } {
+        .Ok(c) => c
+        .Err(e) => fail Refusal { code: 1u8, message: "'$path': ${e.message}" }
+    }
+}
+
+/// With its surfaces made, for pictures and files alike.
+priv fn with_tiles(move c0: Character) -> Character needs { std.tasks.Tasks } {
+    let c = c0
+    c.mesh.tiles = tiles_for(c.mesh, c.style, c.skel.total_h)
+    c
+}
+
+/// Options of the form --name value, only those in `known`.
+priv fn options(args: [str], from: u64, known: str) -> Vec<(str, str)> fails { Refusal } {
+    let out: Vec<(str, str)> = []
+    let i = from
+    while i < args.len() {
+        if !is_in(args[i], known) { fail wrong("unknown option '${args[i]}'") }
+        if i + 1u64 >= args.len() { fail wrong("${args[i]} needs a value") }
+        out.push((args[i].clone(), args[i + 1u64].clone()))
+        i += 2
+    }
+    out
+}
+
+/// Tells what a sensible eye would see, without a picture.
+priv fn cmd_check(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Refusal } {
+    if args.len() < 2u64 { fail wrong("the recipe is missing") }
+    let bad: u64 = 0
+    for i in 1u64..args.len() {
+        let text = read_file(args[i])?
+        if is_skill(text) { continue }
+        let all = sense_of(made_from(text, args[i])?)
+        if all.is_empty() { say("${args[i]}: fine\n") }
+        for q in all { say("${args[i]}: $q\n") }
+        if !all.is_empty() { bad += 1 }
+    }
+    if bad > 0u64 { fail Refusal { code: 1u8, message: "$bad of ${args.len() - 1u64} with something to mend" } }
+}
+
+/// Many of a kind and nobody the same: their recipes, their models, and a picture of all.
+priv fn cmd_crowd(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    if args.len() < 2u64 || args[1].starts_with("--") { fail wrong("the recipe is missing") }
+    let count: i32 = 50
+    let seed: i32 = 42
+    let amount: f32 = 1.0
+    let dir = "out/crowd"
+    for (a, v) in options(args, 2u64, "--count|--seed|--amount|--out")? {
+        if a == "--count" { count = whole(a, v, 1, 500)? }
+        if a == "--seed" { seed = whole(a, v, 0, 2000000000)? }
+        if a == "--amount" { amount = number(a, v, 0.0, 4.0)? }
+        if a == "--out" { dir = v.clone() }
+    }
+    let text = read_file(args[1])?
+    let _ = made_from(text, args[1])?
+    let t0 = io_now_us()
+    let ids = [i.to_u64() for i in 0i32..count]
+    let made = std.tasks.par_map(ids.view_of(), { i => try { one_of_many(text, seed.to_u64(), i, amount.to_f64())? } })
+    let recipes: Vec<str> = []
+    for r in made {
+        match r {
+            .Ok(t) => { recipes.push(t.clone()) }
+            .Err(e) => fail Refusal { code: 1u8, message: "'${args[1]}': ${e.message}" }
+        }
+    }
+    let all: Vec<Character> = []
+    let models = std.tasks.par_map(recipes.view_of(), { r => try { with_tiles(make_character(r)?) } })
+    for m in models {
+        match m {
+            .Ok(c) => { all.push(c.clone()) }
+            .Err(e) => fail Refusal { code: 1u8, message: "'${args[1]}': ${e.message}" }
+        }
+    }
+    make_dir(dir)?
+    let glbs = std.tasks.par_map(all.view_of(), { c => glb_of(c, false) })
+    let t1 = io_now_us()
+    for i in 0u64..all.len() {
+        let base = "$dir/${file_name(all[i].name)}"
+        save("$base.json", std.bytes.of_str(recipes[i]))?
+        save("$base.glb", glbs[i].clone())?
+    }
+    let cols = std.num.max(1, std.f32.ceil(std.f32.sqrt(count.to_f32() * 1.6)).to_i32())
+    let cell = std.num.max(96, std.num.min(320, 2400 / cols))
+    let rows = (count + cols - 1) / cols
+    save("$dir/crowd.png", encode_png_rgba((cols * cell).to_u32(), (rows * cell).to_u32(), render_crowd(all.view_of(), cell, cols).view_of()))?
+    say("crowd:  $dir ($count models and recipes from seed $seed in ${ms(t1 - t0)}, and crowd.png)\n")
+}
+
+/// From one to the other in steps.
+priv fn cmd_morph(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Refusal } {
+    if args.len() < 3u64 || args[1].starts_with("--") || args[2].starts_with("--") { fail wrong("morph needs two recipes") }
+    let steps: i32 = 8
+    let dir = "out/morph"
+    for (a, v) in options(args, 3u64, "--steps|--out")? {
+        if a == "--steps" { steps = whole(a, v, 2, 120)? }
+        if a == "--out" { dir = v.clone() }
+    }
+    let from = read_file(args[1])?
+    let to = read_file(args[2])?
+    let t0 = io_now_us()
+    make_dir(dir)?
+    let all: Vec<Character> = []
+    for i in 0i32..steps {
+        let r = match try { morph(from, to, i.to_f64() / (steps - 1).to_f64())? } {
+            .Ok(t) => t
+            .Err(e) => fail Refusal { code: 1u8, message: e.message }
+        }
+        let c = with_tiles(made_from(r, "step ${i + 1}")?)
+        save("$dir/step_${i + 1}.json", std.bytes.of_str(r))?
+        save("$dir/step_${i + 1}.glb", glb_of(c, false))?
+        all.push(c)
+    }
+    let t1 = io_now_us()
+    let cols = std.num.min(steps, 8)
+    let rows = (steps + cols - 1) / cols
+    save("$dir/morph.png", encode_png_rgba((cols * 300).to_u32(), (rows * 300).to_u32(), render_crowd(all.view_of(), 300, cols).view_of()))?
+    say("morph:  $dir ($steps models and recipes in ${ms(t1 - t0)}, and morph.png)\n")
+}
+
+priv fn page_of(c: Character) -> str fails { Refusal } {
+    match try { figure_page(c)? } {
+        .Ok(p) => p
+        .Err(e) => fail Refusal { code: 1u8, message: e.message }
+    }
+}
+
+priv fn full_path(p: str) -> str needs { std.sys.Env } { if p.starts_with("/") { p.clone() } else { "${io_env("PWD")}/$p" } }
+
+/// Recipe, model and check picture side by side; returns their name without ending.
+priv fn make_files(recipe: str, dir: str) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { Refusal } {
+    if is_skill(recipe) {
+        let s = match try { parse_skill(recipe)? } {
+            .Ok(s) => s
+            .Err(e) => fail Refusal { code: 1u8, message: e.message }
+        }
+        let base = "$dir/${file_name(s.name)}"
+        save("$base.json", std.bytes.of_str(recipe))?
+        let glb = export_skill_glb(s)
+        save("$base.html", std.bytes.of_str(view_page(s.name, glb.view_of())))?
+        save("$base.glb", glb)?
+        save("$base.png", encode_png_rgba(1200u32, 900u32, render_skill_sheet(s, 300).view_of()))?
+        return base
+    }
+    let c = match try { make_character(recipe)? } {
+        .Ok(c) => c
+        .Err(e) => fail Refusal { code: 1u8, message: e.message }
+    }
+    let base = "$dir/${file_name(c.name)}"
+    save("$base.json", std.bytes.of_str(recipe))?
+    save("$base.html", std.bytes.of_str(page_of(c)?))?
+    let glb = glb_of(c, false)
+    save("$base.glb", glb)?
+    // front, side and back, so an eye can judge all of it
+    let yaws: [f32; 4] = [-32.0, 32.0, 90.0, 180.0]
+    let opts = RenderOpts { pitch_deg: 12.0, yaw_deg: 0.0, outline_px: 0, studio: true, style: c.style }
+    let shots = std.tasks.par_map(yaws, { y =>
+        let o = opts
+        o.yaw_deg = y
+        if y == 180.0 && clips_of(c).contains("open") {
+            o.yaw_deg = 24.0
+            return render_open(c, 512, o)
+        }
+        render_hero(c, 512, .None, o)
+    })
+    save("$base.png", encode_png_rgba(1024u32, 1024u32, tile(shots, 512, 2).view_of()))?
+    base
+}
+
+/// A name that is safe as a file.
+priv fn file_name(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        let fine = b >= 48u8 && b <= 57u8 || b >= 65u8 && b <= 90u8 || b >= 97u8 && b <= 122u8 || b == 45u8
+        out.push_byte(if fine { b } else { 95u8 })
+    }
+    out.to_str() ?? "made"
+}
+
+priv fn cmd_presets() needs { std.sys.Stdio } {
+    for p in OPT_PRESET.split("|") {
+        let b = preset_body(p)
+        say("$p: ${b.height} m, head ${b.head_scale}, shoulders ${b.shoulder_width}, legs ${b.leg_length}, arms ${b.arm_length}\n")
+    }
+}
+
+priv fn cmd_bones() needs { std.sys.Stdio } {
+    let spec = CharacterSpec { style: Style {}, parts: [], name: "bones", rig: "humanoid", preset: "human", body: preset_body("human"), look: preset_look("human") }
+    let skel = build_skeleton(spec)
+    for i in 0u64..CORE_BONE_COUNT {
+        let bn = skel.bones[i]
+        say("$i ${bn.name}${if bn.parent < 0 { "" } else { " (on ${skel.bones[bn.parent.to_u64()].name})" }}\n")
+    }
+}
+
+priv fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { Refusal } {
+    let cmd = if args.len() > 0u64 { args[0].clone() } else { "help" }
+    if cmd == "build" { return cmd_build(args)? }
+    if cmd == "skill" { return cmd_skill(args)? }
+    if cmd == "make" { return cmd_make(args)? }
+    if cmd == "check" { return cmd_check(args)? }
+    if cmd == "crowd" { return cmd_crowd(args)? }
+    if cmd == "morph" { return cmd_morph(args)? }
+    if cmd == "guide" { return say(guide()) }
+    if cmd == "presets" { return cmd_presets() }
+    if cmd == "bones" {
+        return cmd_bones()
+    }
+    if cmd == "schema" {
+        if args.len() == 2u64 && args[1] == "character" { return say(character_schema()) }
+        if args.len() == 2u64 && args[1] == "outfit" { return say(outfit_schema()) }
+        if args.len() == 2u64 && args[1] == "skill" { return say(skill_schema()) }
+        if args.len() == 2u64 && args[1] == "monster" { return say(monster_schema()) }
+        if args.len() == 2u64 && is_in(args[1], "creature|thing") { return say(free_schema(args[1])) }
+        fail wrong("schema needs character, outfit, monster, creature, thing or skill")
+    }
+    if cmd == "--version" || cmd == "-V" { return say("bloodrig $VERSION\n") }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" { return say("bloodrig $VERSION$USAGE") }
+    fail wrong("unknown command '$cmd'")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = io_args()
+        match try { run(args.view_of())? } {
+            .Ok(_) => 0u8
+            .Err(e) => {
+                io_eprintln("error: ${e.message}${if e.code == 2u8 { "\n$USAGE" } else { "" }}")
+                e.code
+            }
+        }
+    }
+}

@@ -1,0 +1,249 @@
+/// Recipe of a monster (`"kind": "monster"`): a species, a few dials, colours.
+namespace bloodrig
+
+pub const OPT_BEAST: str = "wolf|hellhound|cerberus|rat|lion|manticore|chimera|griffin|bear|owlbear|boar|bull|goat|stag|horse|unicorn|pegasus|nightmare|dragon|wyvern|hydra|basilisk|crocodile|turtle|toad|raven|phoenix|cockatrice"
+pub const OPT_BUG: str = "spider|scorpion|crab|beetle|mantis|ant|wasp|centipede"
+pub const OPT_ODD: str = "slime|gelatinous_cube|ghost|wraith|beholder|will_o_wisp|jellyfish|octopus|kraken|shark|anglerfish|snake|cobra|sandworm|treant|mushroom|flytrap|pumpkin|cactus|golem|crystal_golem|mimic|cursed_sword|whirlwind|water_elemental|fire_elemental"
+pub const OPT_SPECIES: str = "$OPT_BEAST|$OPT_BUG|$OPT_ODD"
+pub const OPT_MONSTER_HORNS: str = "default|none|swept|bull|ram|antlers|unicorn"
+pub const OPT_MONSTER_WINGS: str = "default|none|bat|feather"
+pub const OPT_MONSTER_EYES: str = "default|dark|glow"
+pub const MONSTER_COLORS: str = "primary|secondary|trim|cloth|metal|glow"
+
+/// Factors on the measures of the species.
+@derive(Copy)
+pub struct Dials {
+    pub size: f32
+    pub bulk: f32
+    pub head: f32
+    pub legs: f32
+}
+
+@derive(std.Json)
+pub struct MonsterInput {
+    pub spec: Option<u32> = .None
+    pub kind: str = "monster"
+    pub name: str = "monster"
+    pub species: str = ""
+    pub style: Option<StyleInput> = .None
+    pub parts: Option<Vec<ShapeInput>> = .None
+    pub moves: Option<Vec<MoveInput>> = .None
+    pub hide: str = "usual"
+    pub size: f32 = 1.0
+    pub bulk: f32 = 1.0
+    pub head: f32 = 1.0
+    pub legs: f32 = 1.0
+    pub eyes: str = "default"
+    pub horns: str = "default"
+    pub wings: str = "default"
+    pub crown: bool = false
+    pub spikes: bool = false
+    pub primary: Option<str> = .None
+    pub secondary: Option<str> = .None
+    pub trim: Option<str> = .None
+    pub cloth: Option<str> = .None
+    pub metal: Option<str> = .None
+    pub glow: Option<str> = .None
+}
+
+pub const MONSTER_KEYS: str = "spec|kind|name|hide|species|style|parts|moves|size|bulk|head|legs|eyes|horns|wings|crown|spikes"
+
+struct Coat {
+    primary: str
+    secondary: str
+    trim: str
+    glow: str
+    lit: bool
+}
+
+priv fn coat(primary: str, secondary: str, trim: str, glow: str, lit: bool) -> Coat { Coat { primary: primary.clone(), secondary: secondary.clone(), trim: trim.clone(), glow: glow.clone(), lit } }
+
+/// What the body of a species is made of.
+pub fn hide_for(species: str) -> u32 {
+    if is_in(species, "wolf|hellhound|cerberus|rat|lion|manticore|chimera|griffin|bear|owlbear|boar|bull|goat|stag|horse|unicorn|pegasus|nightmare|raven|phoenix|cockatrice|spider") { return MADE_FUR }
+    if is_in(species, "dragon|wyvern|hydra|basilisk|crocodile|turtle|snake|cobra|sandworm|kraken") { return MADE_SCALES }
+    if is_in(species, "golem|crystal_golem|crab|scorpion") { return MADE_STONE }
+    if is_in(species, "treant|mimic") { return MADE_WOOD }
+    if is_in(species, "slime|gelatinous_cube|jellyfish") { return MADE_SLIME }
+    if is_in(species, "toad|octopus|beholder|mushroom|pumpkin|cactus|flytrap") { return MADE_SKIN }
+    if is_in(species, "ghost|wraith") { return MADE_CLOTH }
+    if species == "cursed_sword" { return MADE_METAL }
+    MADE_SMOOTH
+}
+
+priv fn coat_of(species: str) -> Coat {
+    if species == "hellhound" { return coat("3A3036", "5A2A26", "C8503A", "FF8A2A", true) }
+    if species == "cerberus" { return coat("4A4450", "7A6A70", "B04A40", "FF6A3A", true) }
+    if species == "rat" { return coat("7A6A62", "B8A498", "C89088", "FF5A4A", false) }
+    if species == "lion" { return coat("DCA05A", "8E4E2A", "C87A3A", "FFC84A", false) }
+    if species == "manticore" { return coat("B8623E", "5A2E2A", "3E3038", "FFD24A", true) }
+    if species == "chimera" { return coat("C48A4E", "5E3A30", "6E9A4A", "FFB23A", true) }
+    if species == "griffin" { return coat("C89A5E", "F0E8D8", "E8A83A", "FFD86A", false) }
+    if species == "bear" { return coat("6E4A36", "A87E5C", "4A3228", "FFC84A", false) }
+    if species == "owlbear" { return coat("6A5446", "C8B090", "E0A03E", "FFC03A", true) }
+    if species == "boar" { return coat("6A4E42", "3E2E2A", "8A6A56", "FF6A4A", false) }
+    if species == "bull" { return coat("6E3E32", "3A2624", "C8A070", "FF5A3A", false) }
+    if species == "goat" { return coat("D8D0C4", "A89684", "8A7462", "FFD24A", false) }
+    if species == "stag" { return coat("A8744A", "E8D8BE", "6E4A32", "9AF0B0", false) }
+    if species == "horse" { return coat("9A5E3A", "3E2A24", "E8D8BE", "FFD24A", false) }
+    if species == "unicorn" { return coat("F2EEF0", "E09AC8", "F0C45A", "A8E8FF", false) }
+    if species == "pegasus" { return coat("EEF0F6", "A8C0E8", "F0D88A", "A8E8FF", false) }
+    if species == "nightmare" { return coat("2E2A38", "4A3E58", "6A4A8A", "B04AFF", true) }
+    if species == "dragon" { return coat("C23A2E", "F0B860", "7A2430", "FFD24A", true) }
+    if species == "wyvern" { return coat("3E7A6A", "C8D08A", "24504A", "F0E04A", true) }
+    if species == "hydra" { return coat("4A7A4E", "C8CC8A", "2E5248", "FFE04A", true) }
+    if species == "basilisk" { return coat("7A9A3E", "E0D48A", "C85A3A", "FFE84A", true) }
+    if species == "crocodile" { return coat("5E7A46", "D0CC96", "46603A", "FFD84A", true) }
+    if species == "turtle" { return coat("7AA45A", "7A5A3E", "A88450", "FFD84A", false) }
+    if species == "toad" { return coat("7E9A4A", "E4DCA0", "A8683E", "FFC03A", false) }
+    if species == "raven" { return coat("34343E", "4E5062", "8A8A94", "FF5A4A", false) }
+    if species == "phoenix" { return coat("E8542A", "F8A03A", "F8D05A", "FFC24A", true) }
+    if species == "cockatrice" { return coat("B8864A", "7A9A5A", "E8B83E", "FFE04A", false) }
+    if species == "spider" { return coat("4A3E5E", "6A5A7E", "E0483E", "FF5A3A", true) }
+    if species == "scorpion" { return coat("B8743A", "8A4E2A", "E0A85A", "FFC83A", false) }
+    if species == "crab" { return coat("D8562E", "F0B07A", "A83A26", "FFC84A", false) }
+    if species == "beetle" { return coat("2E6A8A", "24404E", "E0A83A", "7AF0E0", false) }
+    if species == "mantis" { return coat("7EB03E", "5A862E", "D8E08A", "FFD83A", false) }
+    if species == "ant" { return coat("7A3628", "4E2420", "B05A3A", "FFB03A", false) }
+    if species == "wasp" { return coat("F0B429", "3A3234", "F8E08A", "FF5A3A", false) }
+    if species == "centipede" { return coat("A8462E", "6A2A2A", "F0A84A", "FFE04A", true) }
+    if species == "slime" { return coat("5AC24A", "A8EC82", "3E8A3A", "E8FFB0", false) }
+    if species == "gelatinous_cube" { return coat("58C0B0", "A8F0E0", "2E8A80", "D8FFF0", false) }
+    if species == "ghost" { return coat("EAF0FA", "B8C8E8", "8AA0D0", "8AE0FF", false) }
+    if species == "wraith" { return coat("4A4468", "332E4C", "7A6AB0", "FF4AC0", true) }
+    if species == "beholder" { return coat("9A4A86", "6E2E62", "D888B8", "FFC02A", true) }
+    if species == "will_o_wisp" { return coat("5AB8F0", "B8ECFF", "2E7AC0", "D8F8FF", false) }
+    if species == "jellyfish" { return coat("C878D8", "F0B8F0", "8A4AB0", "A8F0FF", false) }
+    if species == "octopus" { return coat("D8663E", "F8C49A", "A83E28", "FFD84A", false) }
+    if species == "kraken" { return coat("3E5E82", "A8C8D0", "24405E", "F0E04A", true) }
+    if species == "shark" { return coat("6A86A0", "E8ECEC", "4A6076", "FFD84A", false) }
+    if species == "anglerfish" { return coat("4A5270", "6A7A98", "30364E", "A8FFE0", false) }
+    if species == "snake" { return coat("5E9A3E", "E8DE9A", "3A6A2E", "FFD83A", false) }
+    if species == "cobra" { return coat("C89A4A", "F0E0A8", "7A4A2A", "FF6A3A", false) }
+    if species == "sandworm" { return coat("B07A56", "8E5A42", "D8B47A", "FFB83A", false) }
+    if species == "treant" { return coat("7A5238", "5EA03E", "88BE4A", "FFD84A", true) }
+    if species == "mushroom" { return coat("D0402E", "F2E4CC", "F8F0E0", "FFD84A", false) }
+    if species == "flytrap" { return coat("4E9A3E", "2E6A2E", "D8486A", "FFE04A", false) }
+    if species == "pumpkin" { return coat("E8822A", "4E7A32", "C05A1A", "FFE05A", true) }
+    if species == "cactus" { return coat("4E9A56", "F07AA8", "F8D04A", "FFD84A", false) }
+    if species == "golem" { return coat("8A8E92", "6A6E76", "6E9A4E", "5AE0FF", true) }
+    if species == "crystal_golem" { return coat("6E7A9E", "525C80", "9AE8FF", "7AF0FF", true) }
+    if species == "mimic" { return coat("9A5E34", "6E4026", "E0AC3E", "FFE04A", true) }
+    if species == "cursed_sword" { return coat("5A5470", "3E3458", "C8983A", "F03A5A", true) }
+    if species == "whirlwind" { return coat("C8D8E4", "A0B8CC", "8A7A68", "6AD8FF", true) }
+    if species == "water_elemental" { return coat("3E8AD8", "A8DCF8", "2A5EA8", "D8FFFF", true) }
+    if species == "fire_elemental" { return coat("E0501E", "8A2A1A", "F8A03A", "FFC03A", true) }
+    coat("6E7078", "B8B4AC", "8A8A8E", "FFC84A", false)
+}
+
+priv fn pick_color(v: Option<str>, fallback: str) -> Rgb fails { SpecError } {
+    match v {
+        .Some(s) => parse_hex_rgb(s)?
+        .None => parse_hex_rgb(fallback)?
+    }
+}
+
+priv fn dial(field: str, v: f32, lo: f32, hi: f32) -> f32 fails { SpecError } {
+    if !(std.f32.is_finite(v) && v >= lo && v <= hi) { fail SpecError { message: "$field must be from $lo to $hi, not $v" } }
+    v
+}
+
+pub fn is_monster(text: str) -> bool {
+    let k: Option<Option<str>> = try { std.json.Cursor.new(text).opt_str("kind")? }
+    k is .Some(q) && q is .Some(s) && s == "monster"
+}
+
+pub fn make_monster(text: str) -> Character needs { std.tasks.Tasks } fails { SpecError } {
+    let r = try { std.json.decode<MonsterInput>(text)? } catch { e => fail SpecError { message: "JSON decode failed: $e" } }
+    known_keys(std.json.Cursor.new(text), "the monster", "$MONSTER_KEYS|$MONSTER_COLORS")?
+    if r.spec is .Some(v) {
+        if v != SPEC_VERSION { fail SpecError { message: "unsupported spec version $v (this bloodrig reads spec $SPEC_VERSION)" } }
+    }
+    if r.name.is_empty() { fail SpecError { message: "name is empty" } }
+    let species = one_of("species", r.species, OPT_SPECIES)?
+    let k = coat_of(species)
+    let primary = pick_color(r.primary, k.primary)?
+    let secondary = pick_color(r.secondary, k.secondary)?
+    let trim = pick_color(r.trim, k.trim)?
+    let glow = pick_color(r.glow, k.glow)?
+    let metal = pick_color(r.metal, "8E98A8")?
+    let cloth = pick_color(r.cloth, "B8342E")?
+    let eyes = one_of("eyes", r.eyes, OPT_MONSTER_EYES)?
+    check_style_keys(std.json.Cursor.new(text))?
+    check_part_keys(std.json.Cursor.new(text))?
+    check_move_keys(std.json.Cursor.new(text))?
+    let style = style_of(r.style)?
+    if style.blend < 0.0 { style.blend = 0.5 }
+    let parts = shapes_of(r.parts)?
+    let look = MonsterLook {
+        made: if r.hide == "usual" { hide_for(species) } else { made_named(one_of("hide", r.hide, OPT_MADE)?) }
+        style
+        eyes: if eyes == "default" { if k.lit { "glow" } else { "dark" } } else { eyes }
+        crown: r.crown, spikes: r.spikes
+        horns: one_of("horns", r.horns, OPT_MONSTER_HORNS)?
+        wings: one_of("wings", r.wings, OPT_MONSTER_WINGS)?
+        palette: [
+            primary, secondary, trim, cloth, rgb(110u8, 74u8, 52u8), primary, glow, metal, secondary,
+            rgb(34u8, 34u8, 42u8), rgb(236u8, 224u8, 200u8), rgb(196u8, 78u8, 84u8), rgb(246u8, 242u8, 234u8), rgb(120u8, 84u8, 56u8), mix(primary, rgb(236u8, 140u8, 130u8), 0.55), rgb(255u8, 255u8, 255u8),
+        ]
+    }
+    let d = Dials { size: dial("size", r.size, 0.2, 5.0)?, bulk: dial("bulk", r.bulk, 0.5, 2.0)?, head: dial("head", r.head, 0.4, 2.0)?, legs: dial("legs", r.legs, 0.5, 2.2)? }
+    let c = if is_in(species, OPT_BUG) { build_bug(species, r.name, look, d) } else if is_in(species, OPT_ODD) { build_odd(species, r.name, look, d) } else { build_beast(species, r.name, look, d) }
+    put_shapes(mut c, parts)?
+    give_moves(mut c, moves_of(r.moves)?)?
+    c
+}
+
+/// A person, a species, a creature of parts or a thing, whichever the recipe asks for.
+pub fn make_character(text: str) -> Character needs { std.tasks.Tasks } fails { SpecError } { finished(shaped(text)?)? }
+
+/// What the style gives to all of it, and rugged shapes.
+priv fn finished(move c0: Character) -> Character needs { std.tasks.Tasks } fails { SpecError } {
+    let c = c0
+    loosen(mut c)?
+    c.mesh.all_over = Finish { crack: linear_of(c.style.crack), crack_glow: c.style.crack_glow }
+    roughen(mut c.mesh, c.skel.total_h)
+    c.tracks = tracks_of(c)
+    c
+}
+
+priv fn shaped(text: str) -> Character needs { std.tasks.Tasks } fails { SpecError } {
+    if is_monster(text) { return make_monster(text)? }
+    if is_free(text) { return make_free(text)? }
+    if is_outfit(text) { return make_outfit(text)? }
+    let spec = parse_recipe_json(text)?
+    let c = make_person(spec)
+    put_shapes(mut c, spec.parts)?
+    give_moves(mut c, spec.moves)?
+    c
+}
+
+/// The same with things to wear, each from its own recipe.
+pub fn make_dressed(text: str, items: [Item]) -> Character needs { std.tasks.Tasks } fails { SpecError } {
+    if items.len() == 0u64 { return make_character(text)? }
+    if is_monster(text) || is_free(text) { fail bad("only a character can wear things") }
+    if is_outfit(text) { fail bad("an outfit has its things in wear") }
+    let spec = dressed(parse_recipe_json(text)?, items)
+    let c = make_person(spec)
+    put_shapes(mut c, spec.parts)?
+    for i in items { wear(mut c, i) }
+    give_moves(mut c, spec.moves)?
+    finished(c)?
+}
+
+test "monster: all of them stand, loop and move without jumps" {
+    provide { std.tasks.PoolTasks } {
+        let bad: u64 = 0
+        for s in OPT_SPECIES.split("|") {
+            let c = make_monster("{\"kind\": \"monster\", \"species\": \"$s\", \"name\": \"$s\"}")?
+            assert c.mesh.tris.len() > 3000u64 && c.mesh.tris.len() < 165000u64 && c.skel.bones.len() <= 95u64
+            for vt in c.mesh.verts {
+                assert std.f32.is_finite(vt.pos.x + vt.pos.y + vt.pos.z)
+                assert std.f32.abs(v3_len(vt.norm) - 1.0) < 0.01
+                assert vt.j0.to_u64() < c.skel.bones.len() && vt.j1.to_u64() < c.skel.bones.len()
+            }
+            if !faultless(c) { bad += 1 }
+        }
+        assert bad == 0u64
+    }
+}

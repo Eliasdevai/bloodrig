@@ -1,0 +1,256 @@
+/// Heads of beasts, as rows of measures. The joint of the neck is at 0, the head is about 1 long and looks along +Z.
+/// The same heads sit on beasts and on beast-headed people.
+namespace bloodrig
+
+struct Face {
+    /// half width and height of the skull
+    kw: f32
+    kh: f32
+    /// muzzle: length, half width and height at its root and tip, height of its middle
+    long: f32
+    mw: f32
+    mh: f32
+    tw: f32
+    th: f32
+    my: f32
+    nose: str
+    ears: str
+    ear: f32
+    eye: f32
+    /// angle of the eyes from the top; bigger = lower and more to the side
+    look: f32
+    fangs: f32
+    tusks: f32
+    brow: f32
+    beak: bool
+    /// lighter muzzle and chin
+    pale: bool
+}
+
+priv fn face_of(kind: str) -> Face {
+    let f = Face { kw: 0.40, kh: 0.36, long: 0.42, mw: 0.21, mh: 0.17, tw: 0.14, th: 0.12, my: 0.06, nose: "pad", ears: "point", ear: 1.0, eye: 0.088, look: 0.86, fangs: 1.0, tusks: 0.0, brow: 1.0, beak: false, pale: true }
+    if kind == "cat" {
+        f.long = 0.24; f.mw = 0.25; f.mh = 0.18; f.tw = 0.20; f.th = 0.13; f.kw = 0.42; f.ears = "round"; f.ear = 0.8; f.eye = 0.084
+    } else if kind == "bear" {
+        f.long = 0.28; f.mw = 0.22; f.mh = 0.17; f.tw = 0.17; f.th = 0.13; f.kw = 0.46; f.kh = 0.40; f.ears = "round"; f.ear = 0.95; f.eye = 0.066
+    } else if kind == "boar" {
+        f.long = 0.44; f.mw = 0.23; f.mh = 0.19; f.tw = 0.165; f.th = 0.15; f.my = 0.02; f.nose = "disc"; f.ears = "point"; f.ear = 0.75; f.eye = 0.062; f.tusks = 1.0; f.fangs = 0.0; f.pale = false
+    } else if kind == "bull" {
+        f.long = 0.36; f.mw = 0.25; f.mh = 0.20; f.tw = 0.22; f.th = 0.17; f.my = 0.00; f.nose = "holes"; f.ears = "side"; f.ear = 1.0; f.eye = 0.078; f.look = 1.0; f.fangs = 0.0
+    } else if kind == "horse" {
+        f.kw = 0.30; f.kh = 0.33; f.long = 0.56; f.mw = 0.20; f.mh = 0.20; f.tw = 0.165; f.th = 0.15; f.my = -0.02; f.nose = "holes"; f.ears = "point"; f.ear = 0.72; f.eye = 0.092; f.look = 1.05; f.fangs = 0.0; f.brow = 0.0
+    } else if kind == "goat" {
+        f.kw = 0.31; f.kh = 0.32; f.long = 0.40; f.mw = 0.18; f.mh = 0.17; f.tw = 0.13; f.th = 0.12; f.my = 0.00; f.nose = "holes"; f.ears = "side"; f.ear = 0.95; f.eye = 0.080; f.look = 1.0; f.fangs = 0.0
+    } else if kind == "rat" {
+        f.kw = 0.33; f.kh = 0.29; f.long = 0.46; f.mw = 0.17; f.mh = 0.14; f.tw = 0.07; f.th = 0.07; f.my = 0.04; f.ears = "big"; f.ear = 1.1; f.eye = 0.080; f.brow = 0.0
+    } else if kind == "dragon" {
+        f.kw = 0.36; f.kh = 0.31; f.long = 0.52; f.mw = 0.24; f.mh = 0.15; f.tw = 0.19; f.th = 0.12; f.my = 0.04; f.nose = "bumps"; f.ears = "fin"; f.eye = 0.086; f.look = 0.92; f.pale = false; f.fangs = 1.2
+    } else if kind == "lizard" {
+        f.kw = 0.34; f.kh = 0.25; f.long = 0.44; f.mw = 0.25; f.mh = 0.13; f.tw = 0.16; f.th = 0.09; f.my = 0.06; f.nose = "bumps"; f.ears = "none"; f.eye = 0.084; f.pale = false; f.fangs = 0.7
+    } else if kind == "crocodile" {
+        f.kw = 0.33; f.kh = 0.22; f.long = 0.80; f.mw = 0.23; f.mh = 0.11; f.tw = 0.17; f.th = 0.09; f.my = 0.04; f.nose = "bumps"; f.ears = "none"; f.eye = 0.080; f.look = 0.62; f.pale = false; f.fangs = 1.4
+    } else if kind == "toad" {
+        f.kw = 0.50; f.kh = 0.30; f.long = 0.20; f.mw = 0.44; f.mh = 0.17; f.tw = 0.34; f.th = 0.12; f.my = 0.04; f.nose = "bumps"; f.ears = "none"; f.eye = 0.125; f.look = 0.66; f.pale = false; f.fangs = 0.0; f.brow = 0.0
+    } else if kind == "turtle" {
+        f.kw = 0.31; f.kh = 0.29; f.long = 0.18; f.mw = 0.23; f.mh = 0.17; f.tw = 0.14; f.th = 0.12; f.my = 0.06; f.nose = "bumps"; f.ears = "none"; f.eye = 0.088; f.pale = false; f.fangs = 0.0; f.brow = 0.6
+    } else if kind == "snake" {
+        f.kw = 0.36; f.kh = 0.23; f.long = 0.34; f.mw = 0.28; f.mh = 0.14; f.tw = 0.17; f.th = 0.09; f.my = 0.08; f.nose = "bumps"; f.ears = "none"; f.eye = 0.084; f.look = 0.80; f.pale = false; f.fangs = 1.9
+    } else if kind == "eagle" {
+        f.kw = 0.35; f.kh = 0.35; f.long = 0.40; f.mw = 0.17; f.mh = 0.17; f.tw = 0.07; f.th = 0.08; f.my = 0.06; f.nose = "none"; f.ears = "none"; f.eye = 0.086; f.beak = true; f.brow = 1.3; f.pale = false; f.fangs = 0.0
+    } else if kind == "owl" {
+        f.kw = 0.47; f.kh = 0.42; f.long = 0.20; f.mw = 0.14; f.mh = 0.16; f.tw = 0.06; f.th = 0.08; f.my = 0.06; f.nose = "none"; f.ears = "tuft"; f.eye = 0.135; f.look = 0.92; f.beak = true; f.brow = 1.0; f.pale = false; f.fangs = 0.0
+    } else if kind == "rooster" {
+        f.kw = 0.30; f.kh = 0.31; f.long = 0.28; f.mw = 0.13; f.mh = 0.13; f.tw = 0.05; f.th = 0.05; f.my = 0.08; f.nose = "none"; f.ears = "comb"; f.eye = 0.080; f.beak = true; f.brow = 0.7; f.pale = false; f.fangs = 0.0
+    } else if kind == "bat" {
+        f.kw = 0.40; f.kh = 0.38; f.long = 0.10; f.mw = 0.19; f.mh = 0.13; f.tw = 0.13; f.th = 0.09; f.my = 0.06; f.ears = "bat"; f.ear = 1.35; f.eye = 0.098; f.fangs = 1.3
+    }
+    f
+}
+
+/// Builds the head on bone `head` with its lower jaw on `jaw`. `at` is the joint, `k` the size.
+pub fn put_head(mut c: Clay, kind: str, head: u64, jaw: u64, at: V3, k: f32) {
+    let f = face_of(kind)
+    let z0: f32 = 0.40
+    let top: [Seg; 8] = [
+        hs(at, k, 0.13, -0.30, 0.13, 0.13), hs(at, k, 0.17, -0.18, f.kw * 0.80, f.kh * 0.84), hs(at, k, 0.20, 0.04, f.kw, f.kh)
+        hs(at, k, 0.185, 0.25, f.kw * 0.88, f.kh * 0.86), hs(at, k, lerp(0.15, f.my, 0.75), z0, f.mw * 1.10, f.mh * 1.14)
+        hs(at, k, f.my, z0 + f.long * 0.55, f.mw, f.mh), hs(at, k, f.my - 0.005, z0 + f.long * 0.92, f.tw, f.th), hs(at, k, f.my - 0.01, z0 + f.long, f.tw * 0.62, f.th * 0.62)
+    ]
+    let p = part()
+    if f.beak {
+        // a round skull; the bill is a piece of its own
+        add_body(mut p, [top[0], top[1], top[2], top[3], hs(at, k, f.my + 0.05, z0 - 0.02, f.mw * 1.25, f.mh * 1.25), hs(at, k, f.my + 0.03, z0 + 0.06, f.mw * 0.6, f.mh * 0.6)], 22, 4, 2.3)
+        on(mut c, p, PAL_PRIMARY, head, 60.0)
+        bill(mut c, f, head, jaw, at, k, z0)
+    } else {
+        add_body(mut p, top, 22, 4, 2.4)
+        on(mut c, p, PAL_PRIMARY, head, 60.0)
+        // lower jaw, with a tongue on it and the dark of the mouth above
+        let y = f.my - f.mh * 0.86
+        p = part()
+        add_body(mut p, [hs(at, k, y + 0.03, 0.12, f.mw * 0.5, 0.05), hs(at, k, y, 0.22, f.mw * 0.92, 0.085), hs(at, k, y - 0.01, z0 + f.long * 0.30, f.mw * 0.94, 0.082), hs(at, k, y, z0 + f.long * 0.80, f.tw * 0.92, 0.070), hs(at, k, y + 0.01, z0 + f.long * 0.92, f.tw * 0.55, 0.045)], 16, 3, 2.6)
+        on(mut c, p, if f.pale { PAL_SECONDARY } else { PAL_PRIMARY }, jaw, 60.0)
+        p = part()
+        add_body(mut p, [hs(at, k, y + 0.055, 0.20, f.mw * 0.40, 0.03), hs(at, k, y + 0.070, z0 + f.long * 0.30, f.mw * 0.62, 0.030), hs(at, k, y + 0.066, z0 + f.long * 0.74, f.tw * 0.56, 0.022), hs(at, k, y + 0.060, z0 + f.long * 0.82, f.tw * 0.2, 0.01)], 12, 2, 2.4)
+        on(mut c, p, PAL_LIP, jaw, 60.0)
+        p = part()
+        add_body(mut p, [hs(at, k, y + 0.10, 0.16, f.mw * 0.55, 0.07), hs(at, k, f.my - f.mh * 0.55, z0 + f.long * 0.30, f.mw * 0.80, f.mh * 0.50), hs(at, k, f.my - f.th * 0.60, z0 + f.long * 0.80, f.tw * 0.74, f.th * 0.48)], 12, 2, 2.4)
+        on(mut c, p, PAL_DARK, head, 60.0)
+        if f.pale {
+            // paler lips and tip of the muzzle, lying on the skin with a clean edge
+            p = part()
+            add_shell(mut p, 22, 9, false, 0.020 * k, { u, v =>
+                let t = lerp(3.85, 6.90, v)
+                let wide = lerp(1.15, 2.35, smoothstep((v - 0.10) / 0.75))
+                seg_point(top, t, PI + (u * 2.0 - 1.0) * wide, 0.010 * k, 2.4)
+            })
+            cover(mut c, p, PAL_SECONDARY, [head], 0.0, 60.0)
+        }
+        teeth(mut c, f, head, jaw, at, k, z0, y)
+    }
+    nose_and_ears(mut c, f, head, at, k, z0)
+    // eyes sit on the skin where skull and muzzle meet
+    let q = seg_point(top, 3.22, f.look, -0.012 * k, 2.4)
+    let mid = v3(at.x, at.y + 0.14 * k, at.z + 0.08 * k)
+    let out = v3_sub(q, mid)
+    eyes_at(mut c, head, at, q, f.eye * 1.14 * k, v3_norm(v3(out.x * 0.75, out.y * 0.55, std.f32.abs(out.z) + 0.10 * k)))
+    if f.brow > 0.0 {
+        p = part()
+        for s in SIDES {
+            let a = seg_point(top, 3.52, s * f.look * 0.36, 0.006 * k, 2.4)
+            let b = seg_point(top, 3.04, s * f.look * 0.56, 0.026 * k, 2.4)
+            let d = seg_point(top, 2.62, s * f.look * 0.86, 0.012 * k, 2.4)
+            add_limb(mut p, [a, b, d], [0.022 * k * f.brow, 0.042 * k * f.brow, 0.010 * k], 8, 3)
+        }
+        on(mut c, p, if f.beak { PAL_SECONDARY } else { PAL_PRIMARY }, head, 60.0)
+    }
+}
+
+priv fn hs(at: V3, k: f32, y: f32, z: f32, w: f32, h: f32) -> Seg { seg(at.x, at.y + y * k, at.z + z * k, w * k, h * k) }
+
+/// Eyes on a head that may stand beside the middle.
+priv fn eyes_at(mut c: Clay, joint: u64, at: V3, q: V3, r: f32, out: V3) {
+    let glow = c.look.eyes == "glow"
+    let lid = eye_bone(mut c, joint, v3(at.x, q.y, q.z))
+    let p = part()
+    let hl = part()
+    for s in SIDES {
+        let e = v3(at.x + (q.x - at.x) * s, q.y, q.z)
+        let n = v3_norm(v3(out.x * s, out.y, out.z))
+        let from = p.p.len()
+        add_ball(mut p, v3_zero(), r * 0.80, r, r * 0.55, 12, 8)
+        move_part(mut p, from, m4_trs(e, q_arc(v3(0.0, 0.0, 1.0), n), v3(1.0, 1.0, 1.0)))
+        add_ball(mut hl, v3_add(e, v3_add(v3_mul(n, r * 0.50), v3(r * 0.20, r * 0.38, 0.0))), r * 0.22, r * 0.24, r * 0.12, 7, 5)
+    }
+    on(mut c, p, if glow { PAL_GLOW } else { PAL_DARK }, lid, 60.0)
+    if !glow { on(mut c, hl, PAL_WHITE, lid, 60.0) }
+}
+
+/// Upper and lower bill with a hook.
+priv fn bill(mut c: Clay, f: Face, head: u64, jaw: u64, at: V3, k: f32, z0: f32) {
+    let l = f.long
+    let p = part()
+    add_body(mut p, [hs(at, k, f.my + 0.06, z0 - 0.10, f.mw * 0.9, f.mh * 0.9), hs(at, k, f.my + 0.06, z0 + 0.02, f.mw * 1.06, f.mh * 0.98), hs(at, k, f.my + 0.05, z0 + l * 0.50, f.mw * 0.66, f.mh * 0.76), hs(at, k, f.my - 0.02, z0 + l * 0.90, f.tw * 0.8, f.th * 0.9), hs(at, k, f.my - 0.15, z0 + l * 0.98, 0.012, 0.012)], 14, 4, 2.2)
+    on(mut c, p, PAL_TRIM, head, 50.0)
+    p = part()
+    let y = f.my - f.mh * 0.52
+    add_body(mut p, [hs(at, k, y + 0.02, 0.24, f.mw * 0.7, 0.05), hs(at, k, y, z0 + 0.02, f.mw * 0.84, 0.062), hs(at, k, y, z0 + l * 0.45, f.mw * 0.48, 0.045), hs(at, k, y + 0.01, z0 + l * 0.72, 0.012, 0.010)], 12, 3, 2.2)
+    on(mut c, p, PAL_TRIM, jaw, 50.0)
+}
+
+priv fn teeth(mut c: Clay, f: Face, head: u64, jaw: u64, at: V3, k: f32, z0: f32, y: f32) {
+    let p = part()
+    let low = part()
+    if f.fangs > 0.0 {
+        for s in SIDES {
+            let x = f.tw * 0.70 * s
+            let z = z0 + f.long * 0.84
+            add_claw(mut p, hp(at, k, x, f.my - f.th * 0.50, z), hp(at, k, x * 0.98, f.my - f.th * 0.62 - 0.115 * f.fangs, z + 0.012), 0.034 * k, v3(0.0, 0.0, 0.010 * k))
+            let n = (f.long * 7.0).to_i32()
+            for i in 0i32..n {
+                let t = (i.to_f32() + 0.6) / n.to_f32() * 0.74
+                let w = lerp(f.mw, f.tw, t) * 0.86
+                add_claw(mut p, hp(at, k, w * s, f.my - f.mh * 0.60, z0 + f.long * t), hp(at, k, w * s, f.my - f.mh * 0.60 - 0.060, z0 + f.long * t), 0.022 * k, v3_zero())
+                add_claw(mut low, hp(at, k, w * s * 0.92, y + 0.045, z0 + f.long * (t + 0.06)), hp(at, k, w * s * 0.92, y + 0.110, z0 + f.long * (t + 0.06)), 0.020 * k, v3_zero())
+            }
+        }
+    }
+    if f.tusks > 0.0 {
+        for s in SIDES {
+            add_tube(mut low, [hp(at, k, f.tw * 0.8 * s, y, z0 + f.long * 0.62), hp(at, k, (f.tw + 0.10) * s, y + 0.06, z0 + f.long * 0.80), hp(at, k, (f.tw + 0.11) * s, y + 0.27, z0 + f.long * 0.86)], [0.050 * k, 0.044 * k, 0.004], 8, 1.0)
+        }
+    }
+    on(mut c, p, PAL_WHITE, head, 50.0)
+    on(mut c, low, PAL_WHITE, jaw, 50.0)
+}
+
+priv fn hp(at: V3, k: f32, x: f32, y: f32, z: f32) -> V3 { v3(at.x + x * k, at.y + y * k, at.z + z * k) }
+
+priv fn nose_and_ears(mut c: Clay, f: Face, head: u64, at: V3, k: f32, z0: f32) {
+    let p = part()
+    let tip = z0 + f.long
+    if f.nose == "pad" {
+        add_ball(mut p, hp(at, k, 0.0, f.my + f.th * 0.52, tip - 0.015), f.tw * 0.52 * k, f.tw * 0.40 * k, 0.062 * k, 12, 8)
+        on(mut c, p, PAL_DARK, head, 60.0)
+    } else if f.nose == "disc" {
+        add_body(mut p, [hs(at, k, f.my, tip - 0.05, f.tw * 0.95, f.th * 0.95), hs(at, k, f.my, tip - 0.01, f.tw * 1.12, f.th * 1.12), hs(at, k, f.my, tip + 0.035, f.tw * 1.02, f.th * 1.02)], 16, 1, 2.3)
+        on(mut c, p, PAL_BLUSH, head, 45.0)
+        p = part()
+        for s in SIDES { add_ball(mut p, hp(at, k, s * f.tw * 0.42, f.my, tip + 0.034), 0.034 * k, 0.050 * k, 0.012 * k, 8, 5) }
+        on(mut c, p, PAL_DARK, head, 60.0)
+    } else if f.nose == "holes" || f.nose == "bumps" {
+        if f.nose == "bumps" {
+            for s in SIDES { add_ball(mut p, hp(at, k, s * f.tw * 0.52, f.my + f.th * 0.74, tip - 0.075), 0.046 * k, 0.040 * k, 0.056 * k, 8, 6) }
+            on(mut c, p, PAL_PRIMARY, head, 60.0)
+            p = part()
+        }
+        for s in SIDES { add_ball(mut p, hp(at, k, s * f.tw * (if f.nose == "holes" { 0.62 } else { 0.56 }), f.my + f.th * (if f.nose == "holes" { 0.30 } else { 0.78 }), tip - (if f.nose == "holes" { 0.030 } else { 0.030 })), 0.026 * k, 0.030 * k, 0.020 * k, 7, 5) }
+        on(mut c, p, PAL_DARK, head, 60.0)
+    }
+    p = part()
+    let inner = part()
+    let e = f.ear
+    for s in SIDES {
+        if f.ears == "point" || f.ears == "bat" || f.ears == "tuft" {
+            let wide: f32 = if f.ears == "bat" { 0.17 } else if f.ears == "tuft" { 0.10 } else { 0.135 }
+            let a = hp(at, k, s * f.kw * 0.60, 0.20 + f.kh * 0.62, 0.00)
+            let b = hp(at, k, s * (f.kw * 0.72 + 0.06 * e), 0.20 + f.kh * 0.80 + 0.20 * e, -0.01)
+            let d = hp(at, k, s * (f.kw * 0.78 + 0.10 * e), 0.20 + f.kh * 0.80 + 0.44 * e, -0.04)
+            add_body(mut p, [Seg { at: a, w: wide * k * 0.9, h: 0.070 * k }, Seg { at: b, w: wide * k * 0.86, h: 0.055 * k }, Seg { at: d, w: 0.008 * k, h: 0.008 * k }], 10, 3, 2.2)
+            add_body(mut inner, [Seg { at: v3_add(a, v3(0.0, 0.03 * k, 0.045 * k)), w: wide * k * 0.55, h: 0.040 * k }, Seg { at: v3_add(b, v3(0.0, 0.0, 0.030 * k)), w: wide * k * 0.50, h: 0.032 * k }, Seg { at: v3_add(v3_lerp(b, d, 0.72), v3(0.0, 0.0, 0.012 * k)), w: 0.008 * k, h: 0.008 * k }], 8, 3, 2.2)
+        } else if f.ears == "round" || f.ears == "big" {
+            let r = (if f.ears == "big" { 0.20 } else { 0.135 }) * e
+            let q = hp(at, k, s * f.kw * 0.80, 0.20 + f.kh * 0.82, -0.02)
+            let from = p.p.len()
+            add_ball(mut p, v3_zero(), r * k, r * k * 1.05, 0.062 * k, 14, 8)
+            move_part(mut p, from, m4_trs(q, q_euler(-0.10, s * 0.45, s * -0.35), v3(1.0, 1.0, 1.0)))
+            let from2 = inner.p.len()
+            add_ball(mut inner, v3(0.0, -0.008 * k, 0.038 * k), r * k * 0.68, r * k * 0.70, 0.036 * k, 12, 7)
+            move_part(mut inner, from2, m4_trs(q, q_euler(-0.10, s * 0.45, s * -0.35), v3(1.0, 1.0, 1.0)))
+        } else if f.ears == "side" {
+            let a = hp(at, k, s * f.kw * 0.86, 0.30, -0.02)
+            add_body(mut p, [Seg { at: a, w: 0.05 * k, h: 0.05 * k }, Seg { at: v3_add(a, v3(s * 0.17 * k * e, 0.00, -0.02 * k)), w: 0.045 * k, h: 0.095 * k }, Seg { at: v3_add(a, v3(s * 0.36 * k * e, -0.09 * k, -0.04 * k)), w: 0.008 * k, h: 0.010 * k }], 9, 4, 2.2)
+        } else if f.ears == "fin" {
+            // skin between three spines behind the jaw
+            for i in 0i32..3i32 {
+                let t = i.to_f32() / 2.0
+                add_claw(mut p, hp(at, k, s * f.kw * 0.84, 0.22 - 0.13 * t, 0.00), hp(at, k, s * (f.kw * 0.9 + 0.30 - 0.08 * t), 0.36 - 0.42 * t, -0.24), 0.040 * k, v3(0.0, 0.0, 0.0))
+            }
+            add_shell(mut inner, 6, 4, false, 0.014 * k, { u, v =>
+                let a = v3(f.kw * 0.84, 0.22 - 0.13 * u, 0.00)
+                let b = v3(f.kw * 0.9 + 0.30 - 0.08 * u, 0.36 - 0.42 * u, -0.24)
+                let q = v3_lerp(a, b, v * (0.86 - 0.24 * std.f32.sin(std.f32.fract(u * 1.999) * PI)))
+                hp(at, k, s * q.x, q.y, q.z)
+            })
+        }
+    }
+    if f.ears == "comb" {
+        for i in 0i32..4i32 {
+            let t = i.to_f32() / 3.0
+            add_ball(mut inner, hp(at, k, 0.0, 0.52 + 0.075 * std.f32.sin(t * PI), 0.28 - 0.36 * t), 0.045 * k, 0.110 * k, 0.085 * k, 10, 7)
+        }
+        for s in SIDES { add_ball(mut inner, hp(at, k, s * 0.075, -0.13, 0.34), 0.045 * k, 0.095 * k, 0.055 * k, 9, 6) }
+    }
+    on(mut c, p, PAL_PRIMARY, head, 55.0)
+    on(mut c, inner, if f.ears == "fin" { PAL_SECONDARY } else if f.ears == "comb" { PAL_CLOTH } else { PAL_BLUSH }, head, 55.0)
+}

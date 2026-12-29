@@ -1,0 +1,257 @@
+/// The surfaces of a figure for a `.glb`: a material for every colour with its stuff, laid on from three sides like in the
+/// pictures. Threads, scratches and cracks become a normal map, light and dark a grey picture, what glows in the cracks a mask.
+namespace bloodrig
+
+/// A point of the file: which point of the mesh, where it lies on the tile, how near the tip, and its colour (linear).
+@derive(Copy)
+pub struct GlbPoint {
+    pub src: u32
+    pub at: V2
+    pub tip: f32
+    pub color: V3
+}
+
+pub struct GlbLook {
+    pub points: Vec<GlbPoint> = []
+    /// triangles by material
+    pub tris: Vec<Vec<u32>> = []
+    /// a material each, as JSON
+    pub materials: Vec<str> = []
+    pub pictures: Vec<Vec<u8>> = []
+    /// a picture that may not repeat
+    pub once: Vec<bool> = []
+    /// whether the second set of places is used
+    pub tips: bool = false
+}
+
+@derive(Copy)
+priv struct Picture {
+    // 0 light and dark, 1 relief, 2 roughness, 3 light in the cracks, 4 light at the tip, 5 colour with filled cracks
+    kind: u32
+    made: u32
+    color: V3
+    crack: V3
+}
+
+/// The top of a part is lighter than its colour, and so is some of its stuff: room for that above 1.
+const LIGHTER: f32 = 1.2
+const TINT: f32 = 1.35
+const SIDE: i32 = 256
+const EVEN: f32 = 0.85
+
+priv fn same_v3(a: V3, b: V3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+priv fn picture_of(m: CharMesh, st: Style, p: Picture) -> Vec<u8> {
+    if p.kind == 4u32 {
+        let rgba = std.bytes.Bytes.with_capacity(1024u64)
+        for _y in 0i32..4i32 {
+            for x in 0i32..64i32 {
+                let far = smoothstep(x.to_f32() / 63.0)
+                let k = (to_srgb(far * far) * 255.0 + 0.5).to_u8()
+                for _i in 0i32..3i32 { rgba.push_byte(k) }
+                rgba.push_byte(255u8)
+            }
+        }
+        return encode_png_rgba(64u32, 4u32, rgba.view_of())
+    }
+    let f = FEELS[p.made.to_u64()]
+    let from = m.tiles.at[p.made.to_u64()].to_u64()
+    let n = SIDE
+    let rgba = std.bytes.Bytes.with_capacity((n * n * 4).to_u64())
+    let bend = f.deep * 0.001 * st.relief * f.size * n.to_f32() * 0.5
+    for y in 0i32..n {
+        for x in 0i32..n {
+            let q = m.tiles.px[from + (y * n + x).to_u64()]
+            let c = v3(1.0, 1.0, 1.0)
+            if p.kind == 1u32 {
+                let l = m.tiles.px[from + (y * n + (x + n - 1) % n).to_u64()].x
+                let r = m.tiles.px[from + (y * n + (x + 1) % n).to_u64()].x
+                let u = m.tiles.px[from + (((y + n - 1) % n) * n + x).to_u64()].x
+                let d = m.tiles.px[from + (((y + 1) % n) * n + x).to_u64()].x
+                let w = v3_norm(v3((l - r) * bend, (d - u) * bend, 1.0))
+                c = v3(w.x * 0.5 + 0.5, w.y * 0.5 + 0.5, w.z * 0.5 + 0.5)
+            } else if p.kind == 2u32 {
+                c = v3(1.0, clamp01(EVEN - 0.30 * (lerp(1.0, q.z * 2.2, f.shine) - 1.0)), 1.0)
+            } else if p.kind == 3u32 {
+                let k = to_srgb(m.tiles.cracks[from + (y * n + x).to_u64()].x)
+                c = v3(k, k, k)
+            } else {
+                let k = lerp(1.0, q.y * 2.1, clamp01(f.tint * st.relief)) / TINT
+                c = v3(k, k, k)
+                if p.kind == 5u32 { c = v3_lerp(v3_mul(p.color, k), v3_mul(p.crack, 1.0 / TINT), m.tiles.cracks[from + (y * n + x).to_u64()].x * 0.92) }
+                c = v3(to_srgb(clamp01(c.x)), to_srgb(clamp01(c.y)), to_srgb(clamp01(c.z)))
+            }
+            for v in [c.x, c.y, c.z] { rgba.push_byte((clamp01(v) * 255.0 + 0.5).to_u8()) }
+            rgba.push_byte(255u8)
+        }
+    }
+    encode_png_rgba(n.to_u32(), n.to_u32(), rgba.view_of())
+}
+
+/// The place of `p` among the pictures that are needed, added when it is new.
+priv fn need(mut all: Vec<Picture>, p: Picture) -> u64 {
+    for i in 0u64..all.len() {
+        let q = all[i]
+        if q.kind == p.kind && q.made == p.made && same_v3(q.color, p.color) && same_v3(q.crack, p.crack) { return i }
+    }
+    all.push(p)
+    all.len() - 1u64
+}
+
+pub fn hex_of(c: Rgb) -> str {
+    let s = ""
+    for v in [c.r, c.g, c.b] {
+        for d in [v / 16u8, v % 16u8] { s.push("0123456789abcdef"[d.to_u64()..d.to_u64() + 1u64]) }
+    }
+    s
+}
+
+priv fn three(v: V3) -> str { "[${clamp01(v.x)},${clamp01(v.y)},${clamp01(v.z)}]" }
+
+/// `m` has its shadows baked in and its tiles made.
+pub fn look_of(m: CharMesh, st: Style) -> GlbLook needs { std.tasks.Tasks } {
+    let out = GlbLook {}
+    let count = m.palette.len()
+    // swatches that look the same share a material
+    let first: Vec<u64> = []
+    for i in 0u64..count {
+        let k = i
+        for j in 0u64..i {
+            if hex_of(m.palette[j]) == hex_of(m.palette[i]) && stuff_of(m, j.to_u32()) == stuff_of(m, i.to_u32()) && made_of(m, j.to_u32()) == made_of(m, i.to_u32()) && same_finish(finish_of(m, j.to_u32()), finish_of(m, i.to_u32())) {
+                k = j
+                break
+            }
+        }
+        first.push(k)
+    }
+    // the light in cracks comes in patches: cold, warm and hot
+    let by: Vec<Vec<u32>> = []
+    for _i in 0u64..count * 3u64 { by.push([]) }
+    let placed = Vec.filled<u32>(m.verts.len() * 3u64, NOTHING)
+    let nt = m.tris.len() / 3u64
+    for t in 0u64..nt {
+        let a = m.tris[t * 3u64].to_u64()
+        let b = m.tris[t * 3u64 + 1u64].to_u64()
+        let c = m.tris[t * 3u64 + 2u64].to_u64()
+        let own = (m.verts[a].u * PAL_COUNT.to_f32()).to_u64()
+        let made = made_of(m, own.to_u32())
+        let fin = finish_of(m, own.to_u32())
+        let tiled = made > 0u32 && m.tiles.px.len() > 0u64
+        let side: u64 = 0
+        let heat: u64 = 0
+        if tiled {
+            let n = v3_add(m.verts[a].norm, v3_add(m.verts[b].norm, m.verts[c].norm))
+            let x = std.f32.abs(n.x)
+            let y = std.f32.abs(n.y)
+            let z = std.f32.abs(n.z)
+            side = if x >= y && x >= z { 0u64 } else if y >= z { 1u64 } else { 2u64 }
+            if fin.crack_glow >= 0.0 {
+                let h = heat_at(v3_mul(v3_add(m.verts[a].pos, v3_add(m.verts[b].pos, m.verts[c].pos)), 1.0 / 3.0), m.tiles.scale, st.crack_patches)
+                heat = if h < 0.36 { 0u64 } else if h < 0.8 && fin.crack_glow > 0.0 { 1u64 } else { 2u64 }
+            }
+        }
+        for i in [a, b, c] {
+            let at = i * 3u64 + side
+            if placed[at] == NOTHING {
+                placed[at] = out.points.len().to_u32()
+                out.points.push(point_of(m, st, i, side, if tiled { FEELS[made.to_u64()].size * m.tiles.scale } else { 0.0 }))
+            }
+            by[first[own] * 3u64 + heat].push(placed[at])
+        }
+    }
+    let wanted: Vec<Picture> = []
+    let names = MATERIALS.split("|")
+    for i in 0u64..count {
+        for heat in 0u64..3u64 {
+            if by[i * 3u64 + heat].is_empty() { continue }
+            out.tris.push(by[i * 3u64 + heat].clone())
+            let idx = i.to_u32()
+            let stuff = stuff_of(m, idx)
+            let made = made_of(m, idx)
+            let fin = finish_of(m, idx)
+            let tiled = made > 0u32 && m.tiles.px.len() > 0u64
+            let c = linear_of(m.palette[i])
+            let room = if tiled { LIGHTER * TINT } else { LIGHTER }
+            let steel = stuff == PAL_METAL || stuff == PAL_TRIM
+            let metal = if stuff == PAL_METAL { lerp(0.25, 1.0, st.metal) } else if stuff == PAL_TRIM { lerp(0.35, 1.0, st.metal) } else { 0.0f32 }
+            let rough = if steel { 0.40 - 0.09 * st.metal } else if stuff == PAL_DARK || stuff == PAL_GLOW { 0.25f32 } else if made == 10u32 { 0.28 } else if made == 8u32 { 0.52 } else if made == 3u32 { 0.60 } else { 0.78 }
+            let filled = tiled && heat > 0u64 && fin.crack_glow == 0.0 && fin.end_glow < 0.0
+            let hex = hex_of(m.palette[i])
+            let j = "{\"name\":\"${if made > 0u32 { names[made.to_u64()].clone() } else if stuff == PAL_GLOW { "light" } else { "plain" }} $hex${if heat == 1u64 { " warm" } else if heat == 2u64 { if filled { " filled" } else { " hot" } } else { "" }}\",\"pbrMetallicRoughness\":{"
+            let base = if fin.end_glow >= 0.0 || filled { v3(1.0, 1.0, 1.0) } else { v3_mul(c, room) }
+            j.push("\"baseColorFactor\":[${clamp01(base.x)},${clamp01(base.y)},${clamp01(base.z)},1],\"metallicFactor\":$metal,\"roughnessFactor\":${clamp01(if tiled { rough / EVEN } else { rough })}")
+            if tiled {
+                let p = if filled { Picture { kind: 5u32, made, color: v3_mul(c, room), crack: v3_mul(fin.crack, room) } } else { Picture { kind: 0u32, made, color: v3_zero(), crack: v3_zero() } }
+                j.push(",\"baseColorTexture\":{\"index\":${need(mut wanted, p)}},\"metallicRoughnessTexture\":{\"index\":${need(mut wanted, Picture { kind: 2u32, made, color: v3_zero(), crack: v3_zero() })}}")
+            }
+            j.push("}")
+            if tiled { j.push(",\"normalTexture\":{\"index\":${need(mut wanted, Picture { kind: 1u32, made, color: v3_zero(), crack: v3_zero() })}}") }
+            let light = v3_zero()
+            let strong: f32 = 0.0
+            if stuff == PAL_GLOW {
+                light = c
+                strong = 2.5 * st.glow
+            } else if fin.end_glow > 0.0 {
+                light = fin.end
+                strong = fin.end_glow
+                out.tips = true
+                j.push(",\"emissiveTexture\":{\"index\":${need(mut wanted, Picture { kind: 4u32, made: 0u32, color: v3_zero(), crack: v3_zero() })},\"texCoord\":1}")
+            } else if tiled && heat > 0u64 && fin.crack_glow > 0.0 {
+                light = fin.crack
+                strong = fin.crack_glow * (if heat == 1u64 { 0.55 } else { 1.15 })
+                j.push(",\"emissiveTexture\":{\"index\":${need(mut wanted, Picture { kind: 3u32, made, color: v3_zero(), crack: v3_zero() })}}")
+            }
+            if strong > 0.0 { j.push(",\"emissiveFactor\":${three(light)},\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":$strong}}") }
+            j.push("}")
+            out.materials.push(j)
+        }
+    }
+    out.pictures = std.tasks.par_map(wanted.view_of(), { p => picture_of(m, st, p) })
+    for p in wanted { out.once.push(p.kind == 4u32) }
+    out
+}
+
+priv fn point_of(m: CharMesh, st: Style, i: u64, side: u64, size: f32) -> GlbPoint {
+    let v = m.verts[i]
+    let idx = (v.u * PAL_COUNT.to_f32()).to_u32()
+    let c = linear_of(m.palette[idx.to_u64()])
+    let fin = finish_of(m, idx)
+    // the colour itself is in the material, unless it changes towards the tip
+    let own = if fin.end_glow >= 0.0 { v3_lerp(c, fin.end, smoothstep(v.t)) } else { v3(1.0, 1.0, 1.0) }
+    let stuff = stuff_of(m, idx)
+    if stuff != PAL_GLOW && stuff != PAL_DARK {
+        let k = swatch_color(Rgb { r: 255u8, g: 255u8, b: 255u8 }, stuff, v.v, st.gradient)
+        own = v3(own.x * k.x, own.y * k.y, own.z * k.z)
+    }
+    own = v3_mul(own, clamp01(v.ao))
+    if st.cavity > 0.0 && stuff != PAL_GLOW {
+        // what lies in the hollows, as a part of the colour underneath
+        let k = smoothstep((0.72 - v.ao) / 0.5) * st.cavity * 0.6
+        let h = linear_of(st.cavity_color)
+        if fin.end_glow < 0.0 { h = v3(h.x / std.f32.max(c.x, 0.02), h.y / std.f32.max(c.y, 0.02), h.z / std.f32.max(c.z, 0.02)) }
+        own = v3_lerp(own, h, k)
+    }
+    let room = if fin.end_glow >= 0.0 && size > 0.0 { TINT } else if fin.end_glow >= 0.0 { 1.0 } else { 1.0 / LIGHTER }
+    let at = if size <= 0.0 { v2(0.0, 0.0) } else if side == 0u64 { v2(v.pos.z * size, v.pos.y * size) } else if side == 1u64 { v2(v.pos.x * size, v.pos.z * size) } else { v2(v.pos.x * size, v.pos.y * size) }
+    GlbPoint { src: i.to_u32(), at, tip: clamp01(v.t), color: v3(clamp01(own.x * room), clamp01(own.y * room), clamp01(own.z * room)) }
+}
+
+test "looks: lava in the cracks of stone gets its own light, the same twice" {
+    provide { std.tasks.PoolTasks } {
+        let c = make_character("{\"parts\": [{\"on\": \"chest\", \"shape\": \"slab\", \"at\": [0, 0.3, 0.4], \"size\": [0.2, 0.2, 0.2], \"color\": \"#2A2B34\", \"stuff\": \"stone\", \"crack\": \"#FF5A10\", \"crack_glow\": 3}], \"style\": {\"crack_patches\": 0}}")?
+        let m = c.mesh.clone()
+        m.tiles = tiles_for(m, c.style, c.skel.total_h)
+        let a = look_of(m, c.style)
+        let b = look_of(m, c.style)
+        let corners: u64 = 0
+        for t in a.tris {
+            corners += t.len()
+            for i in t { assert i.to_u64() < a.points.len() }
+        }
+        assert corners == m.tris.len() && a.tris.len() == a.materials.len()
+        let lava = false
+        for j in a.materials { if j.contains("stone 2a2b34 hot") && j.contains("emissiveStrength") { lava = true } }
+        assert lava
+        assert a.materials == b.materials && a.pictures == b.pictures
+    }
+}

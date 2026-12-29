@@ -1,0 +1,294 @@
+/// Somebody put together (`"kind": "outfit"`): a character as the base, and in each slot a piece of any other recipe. The measures
+/// and colours of a piece come along, so the arms of an orc fit on an elf, and everything moves on the one skeleton.
+namespace bloodrig
+
+pub const OPT_SLOT: str = "head|torso|arms|legs|helmet|shoulders|back|main|off|charm"
+pub const OUTFIT_KEYS: str = "spec|kind|name|base|wear|body|style|moves"
+
+@derive(std.Json)
+pub struct OutfitInput {
+    pub spec: Option<u32> = .None
+    pub kind: str = "outfit"
+    pub name: str = "outfit"
+    pub body: Option<BodyOverride> = .None
+    pub style: Option<StyleInput> = .None
+    pub moves: Option<Vec<MoveInput>> = .None
+}
+
+pub fn is_outfit(text: str) -> bool {
+    let k: Option<Option<str>> = try { std.json.Cursor.new(text).opt_str("kind")? }
+    k is .Some(q) && q is .Some(s) && s == "outfit"
+}
+
+/// Where a shape belongs when its recipe says nothing: on what it hangs.
+pub fn slot_of(q: Shape) -> str {
+    if !q.slot.is_empty() { return q.slot.clone() }
+    if q.on == "head" { return "head" }
+    if is_in(q.on, "upperarm|lowerarm|hand") { return "arms" }
+    if is_in(q.on, "thigh|shin|foot") { return "legs" }
+    if q.on == "grip_r" { return "main" }
+    if q.on == "grip_l" { return "off" }
+    "torso"
+}
+
+priv fn raw_of(c: std.json.Cursor, key: str, place: str) -> Option<str> fails { SpecError } {
+    let v: Option<std.json.Cursor> = try { c.get_field(key)? } catch { e => fail bad("$place: $e") }
+    let .Some(q) = v else { return .None }
+    let t: [u8] = try { q.raw()? } catch { e => fail bad("$place.$key: $e") }
+    .Some(std.text.from_utf8_lossy(t))
+}
+
+priv fn within_place(place: str, e: SpecError) -> SpecError { bad("$place: ${e.message}") }
+
+pub fn make_outfit(text: str) -> Character needs { std.tasks.Tasks } fails { SpecError } {
+    let r = try { std.json.decode<OutfitInput>(text)? } catch { e => fail bad("JSON decode failed: $e") }
+    let cur = std.json.Cursor.new(text)
+    known_keys(cur, "the outfit", OUTFIT_KEYS)?
+    check_style_keys(cur)?
+    check_move_keys(cur)?
+    if r.spec is .Some(v) { if v != SPEC_VERSION { fail bad("unsupported spec version $v (this bloodrig reads spec $SPEC_VERSION)") } }
+    if r.name.is_empty() { fail bad("name is empty") }
+    let base_text = raw_of(cur, "base", "the outfit")? ?? "{}"
+    let spec = match try { parse_recipe_json(base_text)? } {
+        .Ok(s) => s
+        .Err(e) => fail within_place("base", e)
+    }
+    spec.name = r.name.clone()
+    if r.style is .Some(_) { spec.style = style_of(r.style)? }
+
+    let items: Vec<Item> = []
+    let worn: Vec<str> = []
+    // every slot starts with what the base has there
+    for slot in OPT_SLOT.split("|") { spec.pieces.push(SlotPiece { slot: slot.clone(), look: spec.look.clone(), parts: [q.clone() for q in spec.parts if slot_of(q) == slot] }) }
+    let slots_in: Option<std.json.Cursor> = try { cur.get_field("wear")? } catch { e => fail bad("wear: $e") }
+    if slots_in is .Some(w) {
+        known_keys(w, "wear", OPT_SLOT)?
+        let slots = OPT_SLOT.split("|")
+        for at in 0u64..slots.len() {
+            let slot = slots[at]
+            let .Some(t) = raw_of(w, slot, "wear")? else { continue }
+            worn.push(slot.clone())
+            if t == "\"none\"" {
+                bare_slot(mut spec, at)
+                continue
+            }
+            if is_free(t) {
+                match try { make_item(t)? } {
+                    .Ok(i) => {
+                        bare_slot(mut spec, at)
+                        items.push(i)
+                    }
+                    .Err(e) => fail within_place("wear.$slot", e)
+                }
+                continue
+            }
+            match try { put_on(mut spec, at, t)? } {
+                .Ok(_) => {}
+                .Err(e) => fail within_place("wear.$slot", e)
+            }
+        }
+    }
+    if r.body is .Some(_) { spec.body = body_with(spec.body, r.body)? }
+    // what the hand holds chooses the movements; those made for the old weapon go with it
+    if worn.contains("main") {
+        let kept: Vec<Move> = []
+        for m in spec.moves { if m.made_for_piece || !is_in(m.name, "idle|attack|cast") { kept.push(m.clone()) } }
+        spec.moves = kept
+    }
+    for m in moves_of(r.moves)? { spec.moves.push(m.clone()) }
+    if two_handed(spec.look.weapon_r) && spec.look.weapon_l != "none" {
+        // a hand that is not free lets go of what the base had there
+        if worn.contains("off") { fail bad("'${spec.look.weapon_r}' in the right hand needs both hands: leave wear.off out") }
+        bare_slot(mut spec, slot_index("off"))
+    }
+    if items.len() > 0u64 {
+        spec = dressed(spec, items.view_of())
+        if two_handed(spec.look.weapon_r) && !is_free_hand(items) { fail bad("the thing in wear.main needs both hands: leave wear.off out") }
+        if spec.look.weapon_l == "none" && !spec.own_l { bare_slot(mut spec, slot_index("off")) }
+        for i in items {
+            if i.worn.on == "head" && i.worn.covers {
+                bare_slot(mut spec, slot_index("helmet"))
+                spec.pieces[slot_index("head")].look.hair_style = "none"
+            }
+        }
+    }
+    settle_head(mut spec)
+
+    let c = make_person(spec)
+    for p in spec.pieces {
+        let from = c.mesh.verts.len()
+        let pal = palette(p.look)
+        // names of colours mean those of the piece
+        let own: Vec<Rgb> = []
+        for i in 0u64..PAL_OWN.to_u64() {
+            own.push(c.mesh.palette[i])
+            c.mesh.palette[i] = pal[i]
+        }
+        let done = try { put_shapes(mut c, p.parts)? }
+        for i in 0u64..PAL_OWN.to_u64() { c.mesh.palette[i] = own[i] }
+        if done is .Err(e) { fail within_place(p.slot, e) }
+        repaint(mut c.mesh, from, pal.view_of())
+    }
+    for i in items { wear(mut c, i) }
+    give_moves(mut c, spec.moves)?
+    c
+}
+
+priv fn slot_index(name: str) -> u64 {
+    let slots = OPT_SLOT.split("|")
+    for i in 0u64..slots.len() { if slots[i] == name { return i } }
+    0u64
+}
+
+priv fn is_free_hand(items: Vec<Item>) -> bool {
+    for i in items { if i.worn.on == "grip_l" { return false } }
+    true
+}
+
+/// Takes everything out of a slot. A body stays a body: head, torso, arms and legs only lose their own shapes.
+priv fn bare_slot(mut spec: CharacterSpec, at: u64) {
+    let slot = spec.pieces[at].slot.clone()
+    spec.pieces[at].parts = []
+    if slot == "helmet" {
+        spec.pieces[at].look.helmet = "bare"
+        spec.pieces[at].look.horns = "none"
+        spec.look.helmet = "bare"
+        spec.look.horns = "none"
+    }
+    if slot == "shoulders" {
+        spec.pieces[at].look.pauldrons = "none"
+        spec.look.pauldrons = "none"
+    }
+    if slot == "back" {
+        spec.pieces[at].look.cape = false
+        spec.pieces[at].look.collar = "none"
+        spec.pieces[at].look.wings = "none"
+        spec.look.cape = false
+        spec.look.collar = "none"
+        spec.look.wings = "none"
+    }
+    if slot == "main" {
+        spec.pieces[at].look.weapon_r = "none"
+        spec.look.weapon_r = "none"
+        spec.own_r = false
+    }
+    if slot == "off" {
+        spec.pieces[at].look.weapon_l = "none"
+        spec.look.weapon_l = "none"
+        spec.own_l = false
+    }
+}
+
+/// Puts the piece that a recipe has for a slot in that slot.
+priv fn put_on(mut spec: CharacterSpec, at: u64, text: str) fails { SpecError } {
+    let slot = spec.pieces[at].slot.clone()
+    let (p, covers) = parse_piece(text)?
+    let l = p.look
+    spec.pieces[at] = SlotPiece { slot: slot.clone(), look: l.clone(), parts: [q.clone() for q in p.parts if slot_of(q) == slot] }
+    // what the skeleton and the movements must know of it
+    if slot == "head" {
+        spec.look.head = l.head.clone()
+        spec.look.hair_style = l.hair_style.clone()
+        spec.look.beard = l.beard.clone()
+        spec.look.ears = l.ears.clone()
+        spec.look.eyes = l.eyes.clone()
+        spec.look.tusks = l.tusks
+        spec.body.head_scale = p.body.head_scale
+        spec.feeling = p.feeling
+    } else if slot == "torso" {
+        spec.look.mesh_style = l.mesh_style.clone()
+        spec.body.shoulder_width = p.body.shoulder_width
+        spec.body.chest_depth = p.body.chest_depth
+        spec.body.waist_width = p.body.waist_width
+        spec.body.torso = p.body.torso
+        spec.body.hunch = p.body.hunch
+    } else if slot == "arms" {
+        spec.body.arm_length = p.body.arm_length
+        spec.body.arm_thick = p.body.arm_thick
+        spec.body.hand_scale = p.body.hand_scale
+    } else if slot == "legs" {
+        spec.look.lower = l.lower.clone()
+        spec.look.feet = l.feet.clone()
+        spec.body.leg_length = p.body.leg_length
+        spec.body.leg_thick = p.body.leg_thick
+        spec.body.foot_scale = p.body.foot_scale
+        spec.body.raise = p.body.raise
+        spec.body.tail = p.body.tail && l.lower == "legs"
+    } else if slot == "helmet" {
+        spec.look.helmet = l.helmet.clone()
+        spec.look.horns = l.horns.clone()
+        if covers {
+            let h = slot_index("head")
+            spec.pieces[h].look.hair_style = "none"
+            spec.look.hair_style = "none"
+        }
+    } else if slot == "shoulders" {
+        spec.look.pauldrons = l.pauldrons.clone()
+    } else if slot == "back" {
+        spec.look.cape = l.cape
+        spec.look.torn = l.torn
+        spec.look.collar = l.collar.clone()
+        spec.look.wings = l.wings.clone()
+    } else if slot == "main" {
+        spec.look.weapon_r = l.weapon_r.clone()
+        spec.own_r = p.own_r
+        spec.body.gear = p.body.gear
+        for m in p.moves {
+            let q = m.clone()
+            q.made_for_piece = true
+            spec.moves.push(q)
+        }
+    } else if slot == "off" {
+        spec.look.weapon_l = l.weapon_l.clone()
+        spec.own_l = false
+    }
+}
+
+/// The head has to know what is on it, and a beast takes no helmet but a crown.
+priv fn settle_head(mut spec: CharacterSpec) {
+    let h = slot_index("head")
+    let beast = spec.look.head != "human" && spec.look.head != "cyclops"
+    if beast && !is_in(spec.look.helmet, "bare|crown") { bare_slot(mut spec, slot_index("helmet")) }
+    spec.pieces[h].look.helmet = spec.look.helmet.clone()
+}
+
+test "outfit: any head on any body, with arms and legs of others, still stands and moves" {
+    provide { std.tasks.PoolTasks } {
+        let all = OPT_PRESET.split("|")
+        let n = all.len()
+        for i in 0u64..n {
+            let b = all[(i + 7u64) % n]
+            let text = "{\"kind\": \"outfit\", \"name\": \"mix\", \"base\": {\"preset\": \"${all[i]}\"}, \"wear\": {\"head\": {\"preset\": \"$b\"}, \"arms\": {\"preset\": \"${all[(i + 11u64) % n]}\"}, \"legs\": {\"preset\": \"${all[(i + 17u64) % n]}\"}, \"back\": {\"preset\": \"${all[(i + 3u64) % n]}\", \"look\": {\"cape\": true}}, \"main\": {\"look\": {\"weapon_r\": \"sword\", \"metal\": \"#4080C0\"}}, \"off\": \"none\"}}"
+            let c = make_outfit(text)?
+            for v in c.mesh.verts {
+                assert std.f32.is_finite(v.pos.x + v.pos.y + v.pos.z) && std.f32.abs(v3_len(v.norm) - 1.0) < 0.01
+                assert v.j0.to_u64() < c.skel.bones.len() && v.j1.to_u64() < c.skel.bones.len()
+            }
+            assert faultless(c)
+        }
+    }
+}
+
+test "outfit: an outfit of nothing but its base is that base" {
+    provide { std.tasks.PoolTasks } {
+        for p in ["human", "orc", "zombie", "demon", "centaur", "medusa"] {
+            let base = "{\"name\": \"x\", \"preset\": \"$p\", \"look\": {\"cape\": true, \"primary\": \"#336699\"}, \"parts\": [{\"on\": \"head\", \"shape\": \"ball\", \"color\": \"trim\", \"stuff\": \"metal\"}]}"
+            let a = make_character(base)?
+            let b = make_outfit("{\"kind\": \"outfit\", \"name\": \"x\", \"base\": $base}")?
+            assert a.mesh.tris == b.mesh.tris && a.mesh.verts.len() == b.mesh.verts.len()
+            for i in 0u64..a.mesh.verts.len() { assert a.mesh.verts[i].pos.y == b.mesh.verts[i].pos.y && a.mesh.verts[i].u == b.mesh.verts[i].u }
+        }
+    }
+}
+
+test "outfit: a piece brings its colours, and a wrong one is refused with its place" {
+    provide { std.tasks.PoolTasks } {
+        let c = make_outfit("{\"kind\": \"outfit\", \"wear\": {\"legs\": {\"look\": {\"secondary\": \"#123456\"}}}}")?
+        let found = false
+        for q in c.mesh.palette { if q.r == 18u8 && q.g == 52u8 && q.b == 86u8 { found = true } }
+        assert found
+        for wrong in ["{\"kind\": \"outfit\", \"wear\": {\"hat\": {}}}", "{\"kind\": \"outfit\", \"wear\": {\"legs\": {\"preset\": \"orq\"}}}", "{\"kind\": \"outfit\", \"wear\": {\"main\": {\"look\": {\"weapon_r\": \"bow\", \"weapon_l\": \"none\"}}, \"off\": {\"look\": {\"weapon_l\": \"buckler\"}}}}", "{\"kind\": \"outfit\", \"bass\": {}}"] {
+            assert try { make_outfit(wrong)? } is .Err(_)
+        }
+    }
+}

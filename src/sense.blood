@@ -1,0 +1,272 @@
+/// Common sense about a model: what is held and how, what rests on what, what would fall. It looks at the shapes themselves, so
+/// it knows nothing of laptops or lanterns and still sees that one stands on a hand and the other hangs from it.
+namespace bloodrig
+
+/// Low and high corner of some points, and the middle of their weight.
+@derive(Copy)
+priv struct Lump {
+    lo: V3
+    hi: V3
+    mid: V3
+}
+
+priv fn lump_of(parts: [Part]) -> Lump {
+    let lo = v3(1.0e9, 1.0e9, 1.0e9)
+    let hi = v3(-1.0e9, -1.0e9, -1.0e9)
+    let sum = v3_zero()
+    let all: f32 = 0.0
+    for p in parts {
+        for q in p.p {
+            lo = v3(std.f32.min(lo.x, q.x), std.f32.min(lo.y, q.y), std.f32.min(lo.z, q.z))
+            hi = v3(std.f32.max(hi.x, q.x), std.f32.max(hi.y, q.y), std.f32.max(hi.z, q.z))
+        }
+        for t in 0u64..(p.t.len() / 3u64) {
+            let a = p.p[p.t[t * 3u64].to_u64()]
+            let b = p.p[p.t[t * 3u64 + 1u64].to_u64()]
+            let c = p.p[p.t[t * 3u64 + 2u64].to_u64()]
+            let w = v3_len(v3_cross(v3_sub(b, a), v3_sub(c, a)))
+            sum = v3_add(sum, v3_mul(v3_add(a, v3_add(b, c)), w / 3.0))
+            all += w
+        }
+    }
+    Lump { lo, hi, mid: v3_mul(sum, 1.0 / std.f32.max(all, 1.0e-9)) }
+}
+
+/// Whether fingers can close round something here: a bar through the fist, along +Y.
+priv fn gripped(parts: [Part]) -> bool {
+    for p in parts {
+        let lo = v2(1.0e9, 1.0e9)
+        let hi = v2(-1.0e9, -1.0e9)
+        for t in 0u64..p.t.len() {
+            // every edge, cut to the height of the fist
+            let a = p.p[p.t[t].to_u64()]
+            let b = p.p[p.t[if t % 3u64 == 2u64 { t - 2u64 } else { t + 1u64 }].to_u64()]
+            let d = b.y - a.y
+            let u0: f32 = 0.0
+            let u1: f32 = 1.0
+            if std.f32.abs(d) < 1.0e-6 {
+                if std.f32.abs(a.y) > 0.07 { continue }
+            } else {
+                let x = (-0.07 - a.y) / d
+                let y = (0.07 - a.y) / d
+                u0 = std.f32.max(0.0, std.f32.min(x, y))
+                u1 = std.f32.min(1.0, std.f32.max(x, y))
+                if u0 > u1 { continue }
+            }
+            for u in [u0, u1] {
+                let q = v3_lerp(a, b, u)
+                lo = v2(std.f32.min(lo.x, q.x), std.f32.min(lo.y, q.z))
+                hi = v2(std.f32.max(hi.x, q.x), std.f32.max(hi.y, q.z))
+            }
+        }
+        if lo.x < 0.05 && hi.x > -0.05 && lo.y < 0.05 && hi.y > -0.05 && hi.x - lo.x < 0.24 && hi.y - lo.y < 0.24 { return true }
+    }
+    false
+}
+
+/// How a left hand must hold these shapes: what stands above the fist, or is flat and too wide to close a hand round, lies on
+/// the palm. Everything else is held upright.
+pub fn way_to_hold(list: [Shape]) -> str {
+    let parts = [shape_part(q) for q in list if q.on == "grip_l"]
+    if parts.is_empty() || gripped(parts.view_of()) { return "usual" }
+    let l = lump_of(parts.view_of())
+    let wide = std.f32.min(l.hi.x - l.lo.x, l.hi.z - l.lo.z)
+    if l.lo.y > 0.04 || wide > 0.24 && l.hi.y - l.lo.y < 0.6 * wide { "tray" } else { "usual" }
+}
+
+/// How far what the right hand holds goes above and under the fist, and how wide it is.
+pub fn reach_of_weapon(list: [Shape]) -> V3 {
+    let parts = [shape_part(q) for q in list if q.on == "grip_r"]
+    if parts.is_empty() { return v3_zero() }
+    let l = lump_of(parts.view_of())
+    v3(std.f32.max(0.0, l.hi.y), std.f32.max(0.0, -l.lo.y), std.f32.max(std.f32.max(l.hi.x, -l.lo.x), std.f32.max(l.hi.z, -l.lo.z)))
+}
+
+/// Lets what is on a palm come down on it, with its weight over the hand.
+pub fn settle(list: [Shape]) -> Vec<Shape> {
+    let parts = [shape_part(q) for q in list if q.on == "grip_l"]
+    if parts.is_empty() { return [q.clone() for q in list] }
+    let l = lump_of(parts.view_of())
+    // a little off the middle is how people carry things
+    let by = v3(too_far(l.mid.x), l.lo.y, too_far(l.mid.z))
+    let out: Vec<Shape> = []
+    for q in list {
+        let s = q.clone()
+        if s.on == "grip_l" { s.at = v3_sub(s.at, by) }
+        out.push(s)
+    }
+    out
+}
+
+priv fn too_far(v: f32) -> f32 { if v > 0.05 { v - 0.05 } else if v < -0.05 { v + 0.05 } else { 0.0 } }
+
+/// What is wrong with a figure as it stands there, in words and measures for whoever wrote its recipe. Empty = nothing.
+pub fn sense_of(c: Character) -> Vec<str> {
+    let out: Vec<str> = []
+    let tall = c.skel.total_h
+    let thing = if c.being is .Monster(p) { p.thing } else { false }
+    let hovers = if c.being is .Monster(p) { p.hover > 0.0 || p.gait == .Fly || p.gait == .Float } else { false }
+    loose_pieces(c, tall, mut out)
+    if !clips_of(c).contains("idle") { return out }
+    let p = posed_at(c, "idle", 0.0)
+    let low: f32 = 1.0e9
+    for q in p.pos { low = std.f32.min(low, q.y) }
+    if low < -0.03 * tall { out.push("standing still, something reaches ${round2(-low)} m through the floor (the figure is ${round2(tall)} m high): shorten what hangs down, or lift it") }
+    if !thing && !hovers { balance(c, p, tall, mut out) }
+    if c.being is .Person { .. } { in_the_way(c, p, mut out) }
+    out
+}
+
+priv fn round2(v: f32) -> f32 { std.f32.round(v * 100.0) / 100.0 }
+
+/// Pieces that touch nothing: small cubes are filled where there is surface, and what does not hang together with the body floats.
+priv fn loose_pieces(c: Character, tall: f32, mut out: Vec<str>) {
+    let lo = v3(1.0e9, 1.0e9, 1.0e9)
+    let hi = v3(-1.0e9, -1.0e9, -1.0e9)
+    for v in c.mesh.verts {
+        lo = v3(std.f32.min(lo.x, v.pos.x), std.f32.min(lo.y, v.pos.y), std.f32.min(lo.z, v.pos.z))
+        hi = v3(std.f32.max(hi.x, v.pos.x), std.f32.max(hi.y, v.pos.y), std.f32.max(hi.z, v.pos.z))
+    }
+    let long = std.f32.max(hi.x - lo.x, std.f32.max(hi.y - lo.y, hi.z - lo.z))
+    let cell = long / 90.0
+    let nx = ((hi.x - lo.x) / cell).to_u64() + 3u64
+    let ny = ((hi.y - lo.y) / cell).to_u64() + 3u64
+    let nz = ((hi.z - lo.z) / cell).to_u64() + 3u64
+    // which point filled a cube first, from 1; 0 = empty
+    let full = Vec.filled<u32>(nx * ny * nz, 0u32)
+    for t in 0u64..(c.mesh.tris.len() / 3u64) {
+        let i = c.mesh.tris[t * 3u64]
+        let a = c.mesh.verts[i.to_u64()].pos
+        let ab = v3_sub(c.mesh.verts[c.mesh.tris[t * 3u64 + 1u64].to_u64()].pos, a)
+        let ac = v3_sub(c.mesh.verts[c.mesh.tris[t * 3u64 + 2u64].to_u64()].pos, a)
+        let n = (std.f32.max(v3_len(ab), v3_len(ac)) / (cell * 0.8)).to_i32() + 1
+        for x in 0i32..=n {
+            for y in 0i32..=(n - x) {
+                let p = v3_sub(v3_add(a, v3_add(v3_mul(ab, x.to_f32() / n.to_f32()), v3_mul(ac, y.to_f32() / n.to_f32()))), lo)
+                let k = ((p.x / cell).to_u64() + 1u64) + nx * (((p.y / cell).to_u64() + 1u64) + ny * ((p.z / cell).to_u64() + 1u64))
+                if full[k] == 0u32 { full[k] = i + 1u32 }
+            }
+        }
+    }
+    let seen = Vec.filled<bool>(full.len(), false)
+    let sizes: Vec<u64> = []
+    let some: Vec<u32> = []
+    let mids: Vec<V3> = []
+    let lit: Vec<bool> = []
+    let lows: Vec<f32> = []
+    let steps: Vec<u64> = []
+    for z in 0u64..3u64 { for y in 0u64..3u64 { for x in 0u64..3u64 { steps.push(x + nx * (y + ny * z)) } } }
+    let back = 1u64 + nx * (1u64 + ny)
+    for k in 0u64..full.len() {
+        if full[k] == 0u32 || seen[k] { continue }
+        seen[k] = true
+        let row: Vec<u64> = [k]
+        let at: u64 = 0
+        let mid = v3_zero()
+        let glows: u64 = 0
+        let low: f32 = 1.0e9
+        while at < row.len() {
+            let q = row[at]
+            at += 1
+            let v = c.mesh.verts[full[q].to_u64() - 1u64]
+            mid = v3_add(mid, v.pos)
+            low = std.f32.min(low, v.pos.y)
+            if stuff_of(c.mesh, (v.u * PAL_COUNT.to_f32()).to_u32()) == PAL_GLOW { glows += 1 }
+            for s in steps {
+                let r = q + s - back
+                if full[r] != 0u32 && !seen[r] {
+                    seen[r] = true
+                    row.push(r)
+                }
+            }
+        }
+        sizes.push(row.len())
+        some.push(full[k] - 1u32)
+        mids.push(v3_mul(mid, 1.0 / row.len().to_f32()))
+        lit.push(glows * 2u64 > row.len())
+        lows.push(low)
+    }
+    let most: u64 = 0
+    for i in 0u64..sizes.len() { if sizes[i] > sizes[most] { most = i } }
+    let told: u64 = 0
+    for i in 0u64..sizes.len() {
+        // sparks and flames may fly, a crumb is no fault, and stones and grass stand on the floor
+        if i == most || lit[i] || sizes[i] < 6u64 || lows[i] < 0.04 * tall { continue }
+        told += 1
+        if told > 5u64 { continue }
+        let v = c.mesh.verts[some[i].to_u64()]
+        let hex = hex_of(c.mesh.palette[(v.u * PAL_COUNT.to_f32()).to_u64()])
+        out.push("a piece of colour #$hex on ${c.skel.bones[v.j0.to_u64()].name} touches nothing: it floats at [${round2(mids[i].x)}, ${round2(mids[i].y)}, ${round2(mids[i].z)}] m; move it until it goes into what carries it")
+    }
+    if told > 5u64 { out.push("and ${told - 5u64} more pieces float") }
+}
+
+/// Whether it would fall over: the middle of its weight has to be above what it stands on.
+priv fn balance(c: Character, p: Posed, tall: f32, mut out: Vec<str>) {
+    let lo = v2(1.0e9, 1.0e9)
+    let hi = v2(-1.0e9, -1.0e9)
+    let sum = v3_zero()
+    let all: f32 = 0.0
+    for i in 0u64..std.num.min(c.mesh.body_verts, p.pos.len()) {
+        let q = p.pos[i]
+        if q.y > 0.05 * tall { continue }
+        lo = v2(std.f32.min(lo.x, q.x), std.f32.min(lo.y, q.z))
+        hi = v2(std.f32.max(hi.x, q.x), std.f32.max(hi.y, q.z))
+    }
+    if hi.x < lo.x { return }
+    for t in 0u64..(c.mesh.tris.len() / 3u64) {
+        let a = p.pos[c.mesh.tris[t * 3u64].to_u64()]
+        let b = p.pos[c.mesh.tris[t * 3u64 + 1u64].to_u64()]
+        let d = p.pos[c.mesh.tris[t * 3u64 + 2u64].to_u64()]
+        let w = v3_len(v3_cross(v3_sub(b, a), v3_sub(d, a)))
+        sum = v3_add(sum, v3_mul(v3_add(a, v3_add(b, d)), w / 3.0))
+        all += w
+    }
+    let m = v3_mul(sum, 1.0 / std.f32.max(all, 1.0e-9))
+    let slack = 0.10 * tall
+    let ahead = std.f32.max(m.z - hi.y, 0.0) - std.f32.max(lo.y - m.z, 0.0)
+    let aside = std.f32.max(m.x - hi.x, 0.0) - std.f32.max(lo.x - m.x, 0.0)
+    if std.f32.abs(ahead) > slack { out.push("it would fall ${if ahead > 0.0 { "forward" } else { "backward" }}: the middle of its weight is ${round2(std.f32.abs(ahead))} m ${if ahead > 0.0 { "in front of" } else { "behind" }} its feet; move the feet, or put weight on the other side (a tail, a larger back)") }
+    if std.f32.abs(aside) > slack { out.push("it would fall sideways: the middle of its weight is ${round2(std.f32.abs(aside))} m beside its feet") }
+}
+
+/// Whether what a hand holds goes through the head.
+priv fn in_the_way(c: Character, p: Posed, mut out: Vec<str>) {
+    let lo = v3(1.0e9, 1.0e9, 1.0e9)
+    let hi = v3(-1.0e9, -1.0e9, -1.0e9)
+    for i in 0u64..c.mesh.body_verts {
+        if c.mesh.verts[i].j0.to_u64() != B_HEAD { continue }
+        let q = p.pos[i]
+        lo = v3(std.f32.min(lo.x, q.x), std.f32.min(lo.y, q.y), std.f32.min(lo.z, q.z))
+        hi = v3(std.f32.max(hi.x, q.x), std.f32.max(hi.y, q.y), std.f32.max(hi.z, q.z))
+    }
+    if hi.x < lo.x { return }
+    let mid = v3_mul(v3_add(lo, hi), 0.5)
+    let r = v3_mul(v3_sub(hi, lo), 0.5 * 0.72)
+    for (slot, side) in [(B_HANDSLOT_R, "right"), (B_HANDSLOT_L, "left")] {
+        let inside: u64 = 0
+        for i in 0u64..c.mesh.verts.len() {
+            if c.mesh.verts[i].j0.to_u64() != slot { continue }
+            let q = v3_sub(p.pos[i], mid)
+            if (q.x / r.x) * (q.x / r.x) + (q.y / r.y) * (q.y / r.y) + (q.z / r.z) * (q.z / r.z) < 1.0 { inside += 1 }
+        }
+        if inside > 3u64 { out.push("what the $side hand holds goes through the head in idle: hold it another way, or make it smaller") }
+    }
+}
+
+test "sense: a laptop lies on a palm, a torch is gripped, and what floats or falls is told" {
+    provide { std.tasks.PoolTasks } {
+        let laptop = "{\"on\": \"grip_l\", \"shape\": \"box\", \"at\": [0.2, 0.3, 0], \"size\": [0.25, 0.016, 0.19]}"
+        let torch = "{\"on\": \"grip_l\", \"points\": [[0,-0.2,0],[0,0.5,0]], \"radii\": [0.04]}"
+        let a = parse_recipe_json("{\"look\": {\"weapon_l\": \"none\"}, \"parts\": [$laptop]}")?
+        // it came down on the hand, its weight nearly over the middle
+        assert a.look.hold_l == "tray" && std.f32.abs(a.parts[0].at.y - 0.016) < 0.002 && std.f32.abs(a.parts[0].at.x) < 0.06
+        assert parse_recipe_json("{\"look\": {\"weapon_l\": \"none\"}, \"parts\": [$torch]}")?.look.hold_l == "usual"
+        for p in ["orc", "human", "drider"] { assert sense_of(make_character("{\"preset\": \"$p\"}")?).is_empty() }
+        let far = sense_of(make_character("{\"parts\": [{\"on\": \"chest\", \"shape\": \"box\", \"at\": [0, 0.2, -1.4], \"size\": [0.1, 0.1, 0.1]}]}")?)
+        assert far.len() == 1u64 && far[0].contains("floats")
+        let bent = "{\"kind\": \"creature\", \"height\": 1, \"parts\": [{\"role\": \"body\", \"points\": [[0,0.6,0],[0,0.6,2]], \"radii\": [0.2]}, {\"role\": \"leg\", \"points\": [[0.1,0.5,0],[0.1,0,0]], \"radii\": [0.06]}]}"
+        let falls = sense_of(make_character(bent)?)
+        assert falls.len() == 1u64 && falls[0].contains("forward")
+    }
+}

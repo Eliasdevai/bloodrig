@@ -1,0 +1,237 @@
+/// The skeleton: the 23 body bones of the KayKit characters (Kay Lousberg, CC0) with the same names, rest rotations and
+/// T-pose, so their movements fit as they are, plus two bones for a cape. Wings, tails and animal bodies come from extras.blood.
+///
+/// Everything is made in the measures of a KayKit adventurer ("base": 2.23 high, soles at y = 0). `warp` moves a base point
+/// to its place in the body of the recipe; joints and mesh go through the same warp, so they always fit.
+namespace bloodrig
+
+pub const B_ROOT: u64 = 0u64
+pub const B_HIPS: u64 = 1u64
+pub const B_SPINE: u64 = 2u64
+pub const B_CHEST: u64 = 3u64
+pub const B_UPPERARM_L: u64 = 4u64
+pub const B_LOWERARM_L: u64 = 5u64
+pub const B_WRIST_L: u64 = 6u64
+pub const B_HAND_L: u64 = 7u64
+pub const B_HANDSLOT_L: u64 = 8u64
+pub const B_UPPERARM_R: u64 = 9u64
+pub const B_LOWERARM_R: u64 = 10u64
+pub const B_WRIST_R: u64 = 11u64
+pub const B_HAND_R: u64 = 12u64
+pub const B_HANDSLOT_R: u64 = 13u64
+pub const B_HEAD: u64 = 14u64
+pub const B_UPPERLEG_L: u64 = 15u64
+pub const B_LOWERLEG_L: u64 = 16u64
+pub const B_FOOT_L: u64 = 17u64
+pub const B_TOES_L: u64 = 18u64
+pub const B_UPPERLEG_R: u64 = 19u64
+pub const B_LOWERLEG_R: u64 = 20u64
+pub const B_FOOT_R: u64 = 21u64
+pub const B_TOES_R: u64 = 22u64
+
+pub const CORE_BONE_COUNT: u64 = 23u64
+
+pub const BASE_HEAD_Y: f32 = 1.24143
+pub const BASE_TOP_Y: f32 = 2.225
+pub const BASE_ARM_Y: f32 = 1.10677
+pub const BASE_LEG_X: f32 = 0.17095
+pub const BASE_ANKLE_Y: f32 = 0.142
+pub const BASE_HIPS_Y: f32 = 0.40566
+
+@derive(Copy)
+pub enum Zone { Torso, Head, ArmL, ArmR, LegL, LegR }
+
+pub struct Bone {
+    pub name: str
+    pub parent: i64
+    pub rest_t: V3
+    pub rest_r: Quat
+}
+
+pub struct Skeleton {
+    pub bones: Vec<Bone>
+    pub bind_world: Vec<Mat4>
+    pub inv_bind: Vec<Mat4>
+    /// where a spell comes from
+    pub chest: u64
+    pub hand: u64
+    pub cape_1: i64
+    pub cape_2: i64
+    /// metres for one base unit
+    pub scale: f32
+    pub total_h: f32
+    /// height of the floor in the units it was made in
+    pub lift: f32 = 0.0
+}
+
+struct BaseBone {
+    name: str
+    parent: i64
+    t: V3
+    r: Quat
+    zone: Zone
+}
+
+priv fn bb(name: str, parent: i64, t: V3, x: f32, y: f32, z: f32, w: f32, zone: Zone) -> BaseBone {
+    BaseBone { name: name.clone(), parent, t, r: q_norm(Quat { x, y, z, w }), zone }
+}
+
+priv fn base_bones() -> Vec<BaseBone> {
+    let v: Vec<BaseBone> = [
+        bb("root", -1, v3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 1.0, .Torso),
+        bb("hips", 0, v3(0.0, 0.40566, 0.0), 0.0, 0.0, 0.0, 1.0, .Torso),
+        bb("spine", 1, v3(0.0, 0.19198, 0.0), 0.0, 0.0, 0.0, 1.0, .Torso),
+        bb("chest", 2, v3(0.0, 0.37499, 0.0), 0.0, 0.0, 0.0, 1.0, .Torso),
+        bb("upperarm.l", 3, v3(0.21201, 0.13413, 0.0), -0.51412, -0.48547, -0.48547, 0.51412, .ArmL),
+        bb("lowerarm.l", 4, v3(0.0, 0.24190, 0.0), 0.0, 0.0, -0.05529, 0.99847, .ArmL),
+        bb("wrist.l", 5, v3(0.0, 0.26004, 0.0), 0.0, 0.0, 0.02666, 0.99964, .ArmL),
+        bb("hand.l", 6, v3(0.0, 0.07383, 0.0), 0.0, 0.0, 0.0, 1.0, .ArmL),
+        bb("handslot.l", 7, v3(0.0, 0.09613, -0.0575), 0.0, 0.0, -0.70711, 0.70711, .ArmL),
+        bb("upperarm.r", 3, v3(-0.21201, 0.13413, 0.0), -0.51412, 0.48547, 0.48547, 0.51412, .ArmR),
+        bb("lowerarm.r", 9, v3(0.0, 0.24190, 0.0), 0.0, 0.0, 0.05529, 0.99847, .ArmR),
+        bb("wrist.r", 10, v3(0.0, 0.26004, 0.0), 0.0, 0.0, -0.02666, 0.99964, .ArmR),
+        bb("hand.r", 11, v3(0.0, 0.07383, 0.0), 0.0, 0.0, 0.0, 1.0, .ArmR),
+        bb("handslot.r", 12, v3(0.0, 0.09613, -0.0575), 0.0, 0.0, 0.70711, 0.70711, .ArmR),
+        bb("head", 3, v3(0.0, 0.26880, 0.0), 0.0, 0.0, 0.0, 1.0, .Head),
+        bb("upperleg.l", 1, v3(0.17095, 0.11359, 0.0), 0.99985, 0.0, 0.0, 0.01737, .LegL),
+        bb("lowerleg.l", 15, v3(0.0, 0.22708, 0.0), 0.10623, 0.0, 0.0, 0.99434, .LegL),
+        bb("foot.l", 16, v3(0.0, 0.14944, 0.0), -0.45524, 0.0, 0.0, 0.89037, .LegL),
+        bb("toes.l", 17, v3(0.0, 0.16565, 0.0), 0.0, 0.92035, -0.39108, 0.0, .LegL),
+        bb("upperleg.r", 1, v3(-0.17095, 0.11359, 0.0), 0.99985, 0.0, 0.0, 0.01737, .LegR),
+        bb("lowerleg.r", 19, v3(0.0, 0.22708, 0.0), 0.10623, 0.0, 0.0, 0.99434, .LegR),
+        bb("foot.r", 20, v3(0.0, 0.14944, 0.0), -0.45524, 0.0, 0.0, 0.89037, .LegR),
+        bb("toes.r", 21, v3(0.0, 0.16565, 0.0), 0.0, -0.92035, 0.39108, 0.0, .LegR),
+    ]
+    v
+}
+
+/// How much higher the hips are than in the base, in base units.
+priv fn lift(b: BodySpec) -> f32 {
+    b.raise + BASE_ANKLE_Y * (b.foot_scale - 1.0) + (BASE_HIPS_Y + 0.11359 - BASE_ANKLE_Y) * (b.leg_length - 1.0)
+}
+
+/// Height of a point of the torso, stretched between hips and neck.
+priv fn torso_y(b: BodySpec, y: f32) -> f32 {
+    if y > BASE_HIPS_Y { return BASE_HIPS_Y + (y - BASE_HIPS_Y) * b.torso }
+    // skirts of a tall figure go down with its legs
+    BASE_HIPS_Y + (y - BASE_HIPS_Y) * (1.0 + (b.leg_length - 1.0) * smoothstep((b.leg_length - 1.4) / 0.4))
+}
+
+/// Base units to metres, so that the top of the bare head is at `height`.
+pub fn body_scale(b: BodySpec) -> f32 {
+    b.height / (torso_y(b, BASE_HEAD_Y) + lift(b) - b.raise + (BASE_TOP_Y - BASE_HEAD_Y) * b.head_scale)
+}
+
+pub fn warp(b: BodySpec, zone: Zone, p: V3) -> V3 {
+    match zone {
+        .Head => v3(p.x * b.head_scale, torso_y(b, BASE_HEAD_Y) + lift(b) + (p.y - BASE_HEAD_Y) * b.head_scale, p.z * b.head_scale)
+        .Torso => {
+            let up = smoothstep((p.y - 0.55) / 0.45)
+            let w = b.waist_width + (b.shoulder_width - b.waist_width) * up
+            v3(p.x * w, torso_y(b, p.y) + lift(b), p.z * (b.waist_width + (b.chest_depth - b.waist_width) * smoothstep((p.y - 0.45) / 0.3)))
+        }
+        .ArmL => arm_warp(b, p, 1.0)
+        .ArmR => arm_warp(b, p, -1.0)
+        .LegL => leg_warp(b, p, 1.0)
+        .LegR => leg_warp(b, p, -1.0)
+    }
+}
+
+priv fn arm_warp(b: BodySpec, p: V3, side: f32) -> V3 {
+    let x = p.x * side
+    let sx: f32 = 0.21201
+    let wrist: f32 = 0.7139
+    let sh = sx * b.shoulder_width
+    let nx = if x < sx { sh + (x - sx) } else if x < wrist { sh + (x - sx) * b.arm_length } else { sh + (wrist - sx) * b.arm_length + (x - wrist) * b.hand_scale }
+    let k = b.arm_thick + (b.hand_scale - b.arm_thick) * smoothstep((x - wrist + 0.06) / 0.08)
+    v3(nx * side, torso_y(b, BASE_ARM_Y) + lift(b) + (p.y - BASE_ARM_Y) * k, p.z * k)
+}
+
+priv fn leg_warp(b: BodySpec, p: V3, side: f32) -> V3 {
+    let x = p.x * side
+    let k = b.foot_scale + (b.leg_thick - b.foot_scale) * smoothstep((p.y - BASE_ANKLE_Y) / 0.10)
+    let y = if p.y < BASE_ANKLE_Y { p.y * b.foot_scale } else { BASE_ANKLE_Y * b.foot_scale + (p.y - BASE_ANKLE_Y) * b.leg_length }
+    v3((BASE_LEG_X * b.waist_width + (x - BASE_LEG_X) * k) * side, y, p.z * k)
+}
+
+priv fn add_chain(mut bones: Vec<Bone>, mut world: Vec<Mat4>, name: str, parent: u64, at: V3) -> i64 {
+    let inv = m4_inv_rigid(world[parent])
+    bones.push(Bone { name: name.clone(), parent: parent.to_i64(), rest_t: m4_pt(inv, at), rest_r: q_id() })
+    let pw = world[parent]
+    world.push(Mat4 { c0: pw.c0, c1: pw.c1, c2: pw.c2, c3: at })
+    (bones.len() - 1u64).to_i64()
+}
+
+pub fn build_skeleton(spec: CharacterSpec) -> Skeleton {
+    let b = spec.body
+    let s = body_scale(b)
+    let base = base_bones()
+
+    // joints of the base in the world, then warped; the rotations stay those of the base
+    let flat: Vec<Mat4> = []
+    let bones: Vec<Bone> = []
+    let world: Vec<Mat4> = []
+    for i in 0u64..base.len() {
+        let local = m4_trs(base[i].t, base[i].r, v3(1.0, 1.0, 1.0))
+        let fw = if base[i].parent < 0 { local } else { m4_mul(flat[base[i].parent.to_u64()], local) }
+        flat.push(fw)
+        let at = if i == B_ROOT { v3_zero() } else { v3_mul(warp(b, base[i].zone, fw.c3), s) }
+        let w = Mat4 { c0: fw.c0, c1: fw.c1, c2: fw.c2, c3: at }
+        let rest_t = if base[i].parent < 0 { at } else { m4_pt(m4_inv_rigid(world[base[i].parent.to_u64()]), at) }
+        bones.push(Bone { name: base[i].name.clone(), parent: base[i].parent, rest_t, rest_r: base[i].r })
+        world.push(w)
+    }
+
+    let cape_1: i64 = -1
+    let cape_2: i64 = -1
+    if spec.look.cape {
+        cape_1 = add_chain(mut bones, mut world, "cape.1", B_CHEST, v3_mul(warp(b, .Torso, v3(0.0, 1.16, -0.25)), s))
+        cape_2 = add_chain(mut bones, mut world, "cape.2", cape_1.to_u64(), v3_mul(warp(b, .Torso, v3(0.0, 0.70, -0.34)), s))
+    }
+    let inv_bind: Vec<Mat4> = []
+    for i in 0u64..world.len() { inv_bind.push(m4_inv_rigid(world[i])) }
+
+    Skeleton {
+        bones, bind_world: world, inv_bind, chest: B_CHEST, hand: B_HANDSLOT_R
+        cape_1, cape_2, scale: s, total_h: b.height
+    }
+}
+
+/// World matrices of a pose.
+pub fn world_of(skel: Skeleton, pose: PoseFrame) -> Vec<Mat4> {
+    let world: Vec<Mat4> = Vec.with_capacity<Mat4>(skel.bones.len())
+    for i in 0u64..skel.bones.len() {
+        let t = if i == B_HIPS { pose.hips } else { skel.bones[i].rest_t }
+        let local = m4_trs(t, pose.rots[i], if pose.scales.len() > 0u64 { pose.scales[i] } else { v3(1.0, 1.0, 1.0) })
+        let w = if skel.bones[i].parent < 0 { local } else { m4_mul(world[skel.bones[i].parent.to_u64()], local) }
+        world.push(w)
+    }
+    world
+}
+
+pub fn skin_of(skel: Skeleton, pose: PoseFrame) -> Vec<Mat4> {
+    let world = world_of(skel, pose)
+    let skin: Vec<Mat4> = Vec.with_capacity<Mat4>(world.len())
+    for i in 0u64..world.len() { skin.push(m4_mul(world[i], skel.inv_bind[i])) }
+    skin
+}
+
+test "rig: the base is the KayKit T-pose" {
+    let spec = resolve_recipe(RecipeInput {})?
+    let skel = build_skeleton(spec)
+    assert skel.bones[8].name == "handslot.l" && skel.bones[14].name == "head" && skel.bones[22].name == "toes.r"
+    let s = skel.scale
+    let hand = v3_mul(skel.bind_world[B_HAND_L].c3, 1.0 / s)
+    assert std.f32.abs(hand.x - 0.786) < 0.01 && std.f32.abs(hand.y - BASE_ARM_Y) < 0.03
+    assert std.f32.abs(skel.bones[B_LOWERARM_L].rest_t.y / s - 0.2419) < 0.001
+    assert std.f32.abs(skel.bind_world[B_TOES_L].c3.y) < 0.03
+}
+
+test "rig: the rest pose is the bind pose for every body" {
+    for p in OPT_PRESET.split("|") {
+        let spec = parse_recipe_json("{\"preset\": \"$p\", \"look\": {\"cape\": true}}")?
+        let skel = build_skeleton(spec)
+        let m = skin_of(skel, PoseFrame { rots: [bn.rest_r for bn in skel.bones], hips: skel.bones[B_HIPS].rest_t, scales: [] })
+        for x in m { assert v3_len(x.c3) < 0.001 && std.f32.abs(x.c0.x - 1.0) < 0.001 }
+    }
+}

@@ -1,0 +1,218 @@
+/// 3D math primitives for bloodrig: vectors, unit quaternions (with continuous sign
+/// alignment for glTF keyframes), 4x4 column-major matrices, and animation easing.
+/// Right-handed Y-up coordinates (+Z forward, +X character left, -X character right).
+namespace bloodrig
+
+pub const PI: f32 = 3.141592653589793
+pub const TAU: f32 = 6.283185307179586
+
+@derive(Copy)
+pub struct V3 {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+}
+
+@inline(always)
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline(always)
+pub fn v3_zero() -> V3 { V3 { x: 0.0, y: 0.0, z: 0.0 } }
+@inline(always)
+pub fn v3_add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline(always)
+pub fn v3_sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline(always)
+pub fn v3_mul(a: V3, s: f32) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+@inline(always)
+pub fn v3_neg(a: V3) -> V3 { v3(-a.x, -a.y, -a.z) }
+@inline(always)
+pub fn v3_dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline(always)
+pub fn v3_cross(a: V3, b: V3) -> V3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+@inline(always)
+pub fn v3_len(a: V3) -> f32 { std.f32.sqrt(v3_dot(a, a)) }
+@inline(always)
+pub fn v3_norm(a: V3) -> V3 {
+    let l = v3_len(a)
+    if l > 1.0e-7 { v3_mul(a, 1.0 / l) } else { v3(0.0, 1.0, 0.0) }
+}
+@inline(always)
+pub fn v3_lerp(a: V3, b: V3, t: f32) -> V3 {
+    v3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
+}
+
+/// Hamilton quaternion stored in glTF XYZW order.
+@derive(Copy)
+pub struct Quat {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub w: f32
+}
+
+pub fn q_id() -> Quat { Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+
+pub fn q_norm(q: Quat) -> Quat {
+    let n = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if n > 1.0e-7 {
+        let inv = 1.0 / n
+        Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+    } else {
+        q_id()
+    }
+}
+
+@inline(always)
+pub fn q_dot(a: Quat, b: Quat) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+}
+
+/// Flip sign if `q` is in the opposite hemisphere from `prev` so glTF LINEAR interpolation
+/// always takes the shortest arc without sudden 360-degree flips.
+pub fn q_align(prev: Quat, q: Quat) -> Quat {
+    if q_dot(prev, q) < 0.0 {
+        Quat { x: -q.x, y: -q.y, z: -q.z, w: -q.w }
+    } else {
+        q
+    }
+}
+
+pub fn q_axis_angle(axis: V3, rad: f32) -> Quat {
+    let u = v3_norm(axis)
+    let half = rad * 0.5
+    let s = std.f32.sin(half)
+    let c = std.f32.cos(half)
+    q_norm(Quat { x: u.x * s, y: u.y * s, z: u.z * s, w: c })
+}
+
+pub fn q_mul(a: Quat, b: Quat) -> Quat {
+    q_norm(Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    })
+}
+
+/// Intrinsic Y * X * Z Euler angles (yaw, pitch, roll) in radians.
+pub fn q_euler(pitch_x: f32, yaw_y: f32, roll_z: f32) -> Quat {
+    let qy = q_axis_angle(v3(0.0, 1.0, 0.0), yaw_y)
+    let qx = q_axis_angle(v3(1.0, 0.0, 0.0), pitch_x)
+    let qz = q_axis_angle(v3(0.0, 0.0, 1.0), roll_z)
+    q_mul(q_mul(qy, qx), qz)
+}
+
+pub fn q_rot(q: Quat, p: V3) -> V3 {
+    let u = v3(q.x, q.y, q.z)
+    let t = v3_mul(v3_cross(u, p), 2.0)
+    v3_add(p, v3_add(v3_mul(t, q.w), v3_cross(u, t)))
+}
+
+/// Rigid/affine 4x4 transform stored as 4 column vectors (glTF column-major layout).
+@derive(Copy)
+pub struct Mat4 {
+    pub c0: V3
+    pub c1: V3
+    pub c2: V3
+    pub c3: V3
+}
+
+pub fn m4_id() -> Mat4 {
+    Mat4 {
+        c0: v3(1.0, 0.0, 0.0)
+        c1: v3(0.0, 1.0, 0.0)
+        c2: v3(0.0, 0.0, 1.0)
+        c3: v3(0.0, 0.0, 0.0)
+    }
+}
+
+@inline(always)
+pub fn m4_trs(t: V3, r: Quat, s: V3) -> Mat4 {
+    let q = q_norm(r)
+    let xx = q.x * q.x
+    let yy = q.y * q.y
+    let zz = q.z * q.z
+    let xy = q.x * q.y
+    let xz = q.x * q.z
+    let yz = q.y * q.z
+    let wx = q.w * q.x
+    let wy = q.w * q.y
+    let wz = q.w * q.z
+    Mat4 {
+        c0: v3((1.0 - 2.0 * (yy + zz)) * s.x, (2.0 * (xy + wz)) * s.x, (2.0 * (xz - wy)) * s.x)
+        c1: v3((2.0 * (xy - wz)) * s.y, (1.0 - 2.0 * (xx + zz)) * s.y, (2.0 * (yz + wx)) * s.y)
+        c2: v3((2.0 * (xz + wy)) * s.z, (2.0 * (yz - wx)) * s.z, (1.0 - 2.0 * (xx + yy)) * s.z)
+        c3: t
+    }
+}
+
+@inline(always)
+pub fn m4_vec(m: Mat4, p: V3) -> V3 {
+    v3_add(v3_add(v3_mul(m.c0, p.x), v3_mul(m.c1, p.y)), v3_mul(m.c2, p.z))
+}
+
+@inline(always)
+pub fn m4_pt(m: Mat4, p: V3) -> V3 {
+    v3_add(m.c3, m4_vec(m, p))
+}
+
+@inline(always)
+pub fn m4_mul(a: Mat4, b: Mat4) -> Mat4 {
+    Mat4 {
+        c0: m4_vec(a, b.c0)
+        c1: m4_vec(a, b.c1)
+        c2: m4_vec(a, b.c2)
+        c3: m4_pt(a, b.c3)
+    }
+}
+
+/// Exact inverse for rigid (orthonormal rotation + translation) Mat4 — used for glTF inverseBindMatrices.
+pub fn m4_inv_rigid(m: Mat4) -> Mat4 {
+    let r0 = v3(m.c0.x, m.c1.x, m.c2.x)
+    let r1 = v3(m.c0.y, m.c1.y, m.c2.y)
+    let r2 = v3(m.c0.z, m.c1.z, m.c2.z)
+    let t = v3(-v3_dot(m.c0, m.c3), -v3_dot(m.c1, m.c3), -v3_dot(m.c2, m.c3))
+    Mat4 { c0: r0, c1: r1, c2: r2, c3: t }
+}
+
+@inline(always)
+pub fn clamp01(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+@inline(always)
+pub fn smoothstep(x: f32) -> f32 {
+    let t = clamp01(x)
+    t * t * (3.0 - 2.0 * t)
+}
+
+@inline(always)
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// Between two near rotations, the short way round.
+pub fn q_nlerp(a: Quat, b0: Quat, t: f32) -> Quat {
+    let b = q_align(a, b0)
+    q_norm(Quat { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), z: lerp(a.z, b.z, t), w: lerp(a.w, b.w, t) })
+}
+
+/// Sample a smooth piecewise curve through (t_a, v_a) -> (t_b, v_b).
+pub fn seg_ease(t: f32, t0: f32, t1: f32, a: f32, b: f32) -> f32 {
+    let u = smoothstep((t - t0) / (t1 - t0))
+    a + (b - a) * u
+}
+
+test "math: quaternion continuity and rigid inverse" {
+    let q1 = q_euler(0.3, 0.5, -0.2)
+    let q_neg = Quat { x: -q1.x, y: -q1.y, z: -q1.z, w: -q1.w }
+    let aligned = q_align(q1, q_neg)
+    assert q_dot(q1, aligned) > 0.9999
+    let m = m4_trs(v3(1.5, -0.7, 2.2), q1, v3(1.0, 1.0, 1.0))
+    let inv = m4_inv_rigid(m)
+    let id = m4_mul(m, inv)
+    assert v3_len(id.c3) < 1.0e-5
+    assert std.f32.abs(id.c0.x - 1.0) < 1.0e-5
+    assert std.f32.abs(id.c1.y - 1.0) < 1.0e-5
+    assert std.f32.abs(id.c2.z - 1.0) < 1.0e-5
+}

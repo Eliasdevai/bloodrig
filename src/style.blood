@@ -1,0 +1,220 @@
+/// How a picture is lit and painted: free numbers, no list of looks. 1 (or 0 for what is off) is the house look, everything
+/// else is up to the recipe.
+namespace bloodrig
+
+@derive(Copy)
+pub struct Style {
+    /// strength of the main light, of the light from everywhere, and of the light from behind
+    pub key: f32 = 1.0
+    pub fill: f32 = 1.0
+    pub rim: f32 = 1.0
+    pub key_color: Option<Rgb> = .None
+    pub fill_color: Option<Rgb> = .None
+    pub rim_color: Option<Rgb> = .None
+    /// where the main light comes from, seen by the viewer: right, up, towards the viewer
+    pub key_from: V3 = V3 { x: -0.385, y: 0.732, z: 0.561 }
+    /// 0 = painted, 1 = metal parts mirror a studio
+    pub metal: f32 = 0.0
+    pub gloss: f32 = 1.0
+    /// spots in the colour, and scuffed edges with dirt in the corners
+    pub grain: f32 = 0.0
+    pub wear: f32 = 0.0
+    /// how much lighter the top of each part is
+    pub gradient: f32 = 1.0
+    pub saturation: f32 = 1.0
+    pub contrast: f32 = 1.0
+    /// steps of light, 0 = smooth
+    pub bands: f32 = 0.0
+    /// lines in pixels, inside and round the figure
+    pub ink: f32 = 0.0
+    pub ink_color: Rgb = Rgb { r: 24u8, g: 18u8, b: 32u8 }
+    pub glow: f32 = 1.0
+    /// how deep the surface of cloth, metal, fur and all else is; 0 = smooth clay
+    pub relief: f32 = 1.0
+    /// what fills the cracks of everything that has some, and how much light it gives; below 0 = nothing
+    pub crack: Rgb = Rgb { r: 0u8, g: 0u8, b: 0u8 }
+    pub crack_glow: f32 = -1.0
+    /// how unevenly it lies there: 0 = in every crack the same, 1 = in patches
+    pub crack_patches: f32 = 0.7
+    /// what lies in hollows and seams: a colour instead of only shadow, how much of it, and how much light
+    pub cavity_color: Rgb = Rgb { r: 0u8, g: 0u8, b: 0u8 }
+    pub cavity: f32 = 0.0
+    pub cavity_glow: f32 = 0.0
+    /// flat faces, and the part of the triangles that is kept
+    pub facets: bool = false
+    pub detail: f32 = 1.0
+    /// height of the picture in big pixels, 0 = off; steps per colour channel, 0 = all
+    pub pixels: f32 = 0.0
+    pub levels: f32 = 0.0
+    pub backdrop: Option<Rgb> = .None
+    /// how softly the parts of a body run into each other; below 0 = as is usual for the kind
+    pub blend: f32 = -1.0
+}
+
+@derive(std.Json)
+pub struct StyleInput {
+    pub key: f32 = 1.0
+    pub fill: f32 = 1.0
+    pub rim: f32 = 1.0
+    pub key_color: Option<str> = .None
+    pub fill_color: Option<str> = .None
+    pub rim_color: Option<str> = .None
+    pub key_from: Option<Vec<f32>> = .None
+    pub metal: f32 = 0.0
+    pub gloss: f32 = 1.0
+    pub grain: f32 = 0.0
+    pub wear: f32 = 0.0
+    pub gradient: f32 = 1.0
+    pub saturation: f32 = 1.0
+    pub contrast: f32 = 1.0
+    pub bands: f32 = 0.0
+    pub ink: f32 = 0.0
+    pub ink_color: Option<str> = .None
+    pub glow: f32 = 1.0
+    pub relief: f32 = 1.0
+    pub crack: Option<str> = .None
+    pub crack_glow: Option<f32> = .None
+    pub crack_patches: f32 = 0.7
+    pub cavity_color: Option<str> = .None
+    pub cavity: Option<f32> = .None
+    pub cavity_glow: f32 = 0.0
+    pub facets: bool = false
+    pub detail: f32 = 1.0
+    pub pixels: f32 = 0.0
+    pub levels: f32 = 0.0
+    pub backdrop: Option<str> = .None
+    pub blend: Option<f32> = .None
+}
+
+pub struct StyleNumber {
+    key: str
+    lo: f32
+    hi: f32
+    usual: f32
+    note: str
+}
+
+/// Every number of a style with its reach: the reader, the schema and the guide for an AI all use this list.
+pub const STYLE_NUMBERS: [StyleNumber; 22] = [
+    StyleNumber { key: "key", lo: 0.0, hi: 4.0, usual: 1.0, note: "main light" }
+    StyleNumber { key: "fill", lo: 0.0, hi: 3.0, usual: 1.0, note: "light from everywhere; 0.3 = dark and dramatic" }
+    StyleNumber { key: "rim", lo: 0.0, hi: 6.0, usual: 1.0, note: "light from behind; 3 draws a bright edge" }
+    StyleNumber { key: "metal", lo: 0.0, hi: 1.0, usual: 0.0, note: "metal and trim: 0 = painted, 1 = real metal" }
+    StyleNumber { key: "gloss", lo: 0.0, hi: 4.0, usual: 1.0, note: "highlights" }
+    StyleNumber { key: "grain", lo: 0.0, hi: 1.0, usual: 0.0, note: "spots in the colour, for stone, hide, old paint" }
+    StyleNumber { key: "wear", lo: 0.0, hi: 1.0, usual: 0.0, note: "scuffed edges, dirt in corners" }
+    StyleNumber { key: "gradient", lo: 0.0, hi: 3.0, usual: 1.0, note: "how much lighter the top of each part is" }
+    StyleNumber { key: "saturation", lo: 0.0, hi: 2.0, usual: 1.0, note: "0 = black and white" }
+    StyleNumber { key: "contrast", lo: 0.5, hi: 2.5, usual: 1.0, note: "1.3 = like a film poster" }
+    StyleNumber { key: "bands", lo: 0.0, hi: 8.0, usual: 0.0, note: "steps of light: 2 or 3 = cartoon, 0 = smooth" }
+    StyleNumber { key: "ink", lo: 0.0, hi: 12.0, usual: 0.0, note: "drawn lines, in pixels of a 512 picture" }
+    StyleNumber { key: "glow", lo: 0.0, hi: 4.0, usual: 1.0, note: "light round glowing parts" }
+    StyleNumber { key: "relief", lo: 0.0, hi: 2.0, usual: 1.0, note: "threads in cloth, scratches in metal, strands of fur: 0 = smooth clay, 1.5 = very rough" }
+    StyleNumber { key: "crack_glow", lo: 0.0, hi: 6.0, usual: 0.0, note: "light in the cracks of everything; needs crack, their colour" }
+    StyleNumber { key: "crack_patches", lo: 0.0, hi: 1.0, usual: 0.7, note: "0 = every crack is filled the same, 1 = in patches, with cold places between" }
+    StyleNumber { key: "cavity", lo: 0.0, hi: 1.0, usual: 0.7, note: "how much of cavity_color lies in hollows and seams; needs that colour" }
+    StyleNumber { key: "cavity_glow", lo: 0.0, hi: 4.0, usual: 0.0, note: "light in the hollows" }
+    StyleNumber { key: "detail", lo: 0.05, hi: 1.0, usual: 1.0, note: "part of the triangles that is kept; with facets take 0.1 to 0.3" }
+    StyleNumber { key: "blend", lo: 0.0, hi: 1.0, usual: 0.5, note: "creatures and monsters: how softly limbs grow out of the body; 0 = separate pieces" }
+    StyleNumber { key: "pixels", lo: 0.0, hi: 512.0, usual: 0.0, note: "pixel art: height of the picture in pixels, 48 to 128; 0 = off" }
+    StyleNumber { key: "levels", lo: 0.0, hi: 64.0, usual: 0.0, note: "steps per colour channel, 6 to 12 for pixel art; 0 = all" }
+]
+
+pub const STYLE_COLORS: str = "key_color|fill_color|rim_color|ink_color|backdrop|crack|cavity_color"
+pub const STYLE_KEYS: str = "key|fill|rim|key_color|fill_color|rim_color|key_from|metal|gloss|grain|wear|gradient|saturation|contrast|bands|ink|ink_color|glow|relief|crack|crack_glow|crack_patches|cavity_color|cavity|cavity_glow|facets|detail|pixels|levels|backdrop|blend"
+
+priv fn style_number(key: str, v: f32) -> f32 fails { SpecError } {
+    for n in STYLE_NUMBERS {
+        if n.key == key && !(v >= n.lo && v <= n.hi) { fail SpecError { message: "style.$key must be from ${n.lo} to ${n.hi}, not $v" } }
+    }
+    v
+}
+
+priv fn maybe_color(v: Option<str>) -> Option<Rgb> fails { SpecError } {
+    match v {
+        .Some(s) => .Some(parse_hex_rgb(s)?)
+        .None => .None
+    }
+}
+
+pub fn style_of(input: Option<StyleInput>) -> Style fails { SpecError } {
+    let .Some(q) = input else { return Style {} }
+    let s = Style {
+        key: style_number("key", q.key)?, fill: style_number("fill", q.fill)?, rim: style_number("rim", q.rim)?
+        key_color: maybe_color(q.key_color)?, fill_color: maybe_color(q.fill_color)?, rim_color: maybe_color(q.rim_color)?
+        metal: style_number("metal", q.metal)?, gloss: style_number("gloss", q.gloss)?, grain: style_number("grain", q.grain)?, wear: style_number("wear", q.wear)?
+        gradient: style_number("gradient", q.gradient)?, saturation: style_number("saturation", q.saturation)?, contrast: style_number("contrast", q.contrast)?
+        bands: style_number("bands", q.bands)?, ink: style_number("ink", q.ink)?, glow: style_number("glow", q.glow)?, relief: style_number("relief", q.relief)?
+        crack_patches: style_number("crack_patches", q.crack_patches)?
+        facets: q.facets, detail: style_number("detail", q.detail)?, pixels: style_number("pixels", q.pixels)?, levels: style_number("levels", q.levels)?
+        backdrop: maybe_color(q.backdrop)?
+        blend: if q.blend is .Some(b) { style_number("blend", b)? } else { -1.0 }
+    }
+    if q.crack is .Some(c) {
+        s.crack = parse_hex_rgb(c)?
+        s.crack_glow = style_number("crack_glow", q.crack_glow ?? 0.0)?
+    } else if q.crack_glow.is_some() { fail SpecError { message: "style.crack_glow needs style.crack: the colour that glows in the cracks" } }
+    if q.cavity_color is .Some(c) {
+        s.cavity_color = parse_hex_rgb(c)?
+        s.cavity = style_number("cavity", q.cavity ?? 0.7)?
+        s.cavity_glow = style_number("cavity_glow", q.cavity_glow)?
+    } else if q.cavity.is_some() || q.cavity_glow > 0.0 { fail SpecError { message: "style.cavity and style.cavity_glow need style.cavity_color" } }
+    if q.ink_color is .Some(c) { s.ink_color = parse_hex_rgb(c)? }
+    if q.key_from is .Some(d) {
+        if d.len() != 3u64 { fail SpecError { message: "style.key_from needs three numbers: right, up, towards the viewer" } }
+        let v = v3(d[0], d[1], d[2])
+        if !(v3_len(v) > 0.001 && v3_len(v) < 1.0e6) { fail SpecError { message: "style.key_from has no direction" } }
+        s.key_from = v3_norm(v)
+    }
+    s
+}
+
+/// Refuses keys of a style that nobody reads.
+pub fn check_style_keys(c: std.json.Cursor) fails { SpecError } {
+    let s: Option<std.json.Cursor> = try { c.get_field("style")? } catch { e => fail SpecError { message: "style: $e" } }
+    if s is .Some(q) { known_keys(q, "style", STYLE_KEYS)? }
+}
+
+pub fn linear_of(c: Rgb) -> V3 { v3(to_linear(c.r.to_f32() / 255.0), to_linear(c.g.to_f32() / 255.0), to_linear(c.b.to_f32() / 255.0)) }
+
+/// A light of colour `c` as bright as `usual`.
+pub fn tinted(c: Option<Rgb>, usual: V3, strength: f32) -> V3 {
+    let .Some(q) = c else { return v3_mul(usual, strength) }
+    let l = linear_of(q)
+    let top = std.f32.max(l.x, std.f32.max(l.y, l.z))
+    if top <= 0.0 { return v3_zero() }
+    v3_mul(l, strength * std.f32.max(usual.x, std.f32.max(usual.y, usual.z)) / top)
+}
+
+/// Uneven spots, the same for the same place: value noise in three sizes, 0..1.
+@overflow(wrap)
+pub fn spots(p: V3) -> f32 { spot(p) * 0.52 + spot(v3_mul(p, 2.13)) * 0.30 + spot(v3_mul(p, 4.71)) * 0.18 }
+
+@overflow(wrap)
+priv fn chance(x: i32, y: i32, z: i32) -> f32 {
+    let h = x.wrapping_mul(374761393i32).wrapping_add(y.wrapping_mul(668265263i32)).wrapping_add(z.wrapping_mul(1274126177i32))
+    let k = (h ^ (h >> 13i32)).wrapping_mul(1103515245i32)
+    ((k ^ (k >> 16i32)) & 65535i32).to_f32() / 65535.0
+}
+
+priv fn spot(p: V3) -> f32 {
+    let fx = std.f32.floor(p.x)
+    let fy = std.f32.floor(p.y)
+    let fz = std.f32.floor(p.z)
+    let x = fx.to_i32()
+    let y = fy.to_i32()
+    let z = fz.to_i32()
+    let u = smoothstep(p.x - fx)
+    let v = smoothstep(p.y - fy)
+    let w = smoothstep(p.z - fz)
+    let a = lerp(lerp(chance(x, y, z), chance(x + 1, y, z), u), lerp(chance(x, y + 1, z), chance(x + 1, y + 1, z), u), v)
+    let b = lerp(lerp(chance(x, y, z + 1), chance(x + 1, y, z + 1), u), lerp(chance(x, y + 1, z + 1), chance(x + 1, y + 1, z + 1), u), v)
+    lerp(a, b, w)
+}
+
+test "style: numbers outside their reach and typos are refused" {
+    for bad in ["{\"style\": {\"rim\": 99}}", "{\"style\": {\"rimm\": 1}}", "{\"style\": {\"key_from\": [0, 0, 0]}}", "{\"style\": {\"ink_color\": \"red\"}}", "{\"style\": {\"detail\": 0}}"] { assert refused(bad) }
+    let s = parse_recipe_json("{\"style\": {\"rim\": 3, \"rim_color\": \"#4080FF\", \"bands\": 3}}")?.style
+    assert s.rim == 3.0 && s.bands == 3.0 && s.rim_color is .Some(_)
+    assert style_number("key", 1.0)? == 1.0
+}

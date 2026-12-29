@@ -1,0 +1,562 @@
+/// Shapes a recipe brings itself (`parts`): anything the ready-made pieces do not have. Each one hangs on a bone and moves with it.
+namespace bloodrig
+
+pub const OPT_SHAPE: str = "ball|box|tube|lathe|plate|ring|sheet|rock|slab"
+pub const OPT_STUFF: str = "matte|cloth|leather|skin|bone|metal|trim|glow|dark|fur|scales|stone|wood|slime"
+pub const SWATCHES: str = "primary|secondary|trim|cloth|leather|skin|glow|metal|hair|dark|bone|lip|white|wood"
+/// Where a person can carry a shape. The ones without side mean both sides.
+pub const PERSON_SPOTS: str = "hips|spine|chest|head|upperarm|lowerarm|hand|thigh|shin|foot|grip_r|grip_l"
+pub const SHAPE_KEYS: str = "role|name|on|shape|color|color_end|glow_end|crack|crack_glow|crag|physics|stuff|points|radii|widths|at|size|turn|flat|sides|smooth|mirror|count|around|step|turn_step|grow|scatter|jitter|sag|open|pivot|face|foot|swing|slot"
+priv const MOST_SHAPES: u64 = 240u64
+priv const MOST_COPIES: i32 = 240
+
+@derive(std.Json)
+pub struct ShapeInput {
+    pub role: str = "detail"
+    pub name: str = ""
+    pub on: str = ""
+    pub shape: str = "tube"
+    pub color: str = "primary"
+    pub stuff: str = ""
+    pub color_end: Option<str> = .None
+    pub glow_end: Option<f32> = .None
+    pub crack: Option<str> = .None
+    pub crack_glow: Option<f32> = .None
+    pub crag: f32 = 0.0
+    pub physics: str = ""
+    pub points: Option<Vec<Vec<f32>>> = .None
+    pub radii: Option<Vec<f32>> = .None
+    pub widths: Option<Vec<f32>> = .None
+    pub at: Option<Vec<f32>> = .None
+    pub size: Option<Vec<f32>> = .None
+    pub turn: Option<Vec<f32>> = .None
+    pub flat: f32 = 1.0
+    pub sides: i32 = 0
+    pub smooth: bool = true
+    pub mirror: Option<bool> = .None
+    pub count: i32 = 1
+    pub around: f32 = 0.0
+    pub step: Option<Vec<f32>> = .None
+    pub turn_step: Option<Vec<f32>> = .None
+    pub grow: f32 = 1.0
+    pub scatter: Option<Vec<f32>> = .None
+    pub jitter: f32 = 0.0
+    pub open: Option<Vec<f32>> = .None
+    pub pivot: Option<Vec<f32>> = .None
+    pub sag: f32 = 0.0
+    pub face: str = ""
+    pub foot: str = "none"
+    pub swing: f32 = 1.0
+    pub slot: str = ""
+}
+
+pub struct Shape {
+    pub role: str
+    pub name: str
+    pub on: str
+    pub kind: str
+    pub color: str
+    pub finish: Finish
+    /// how it hangs (loose.blood); 0 = it does not
+    pub physics: u32
+    pub stuff: str
+    pub points: Vec<V3>
+    pub radii: Vec<f32>
+    pub widths: Vec<f32>
+    pub at: V3
+    pub size: V3
+    pub turn: V3
+    pub flat: f32
+    pub sides: i32
+    pub smooth: bool
+    pub mirror: Option<bool>
+    pub count: i32
+    pub around: f32
+    pub step: V3
+    pub turn_step: V3
+    pub grow: f32
+    /// copies land anywhere within this half size, each a bit different by `jitter`
+    pub scatter: V3
+    pub jitter: f32
+    /// how far a hinge turns, in radians round x, y, z
+    pub open: V3
+    /// where its joint is; else the first point, or the middle
+    pub pivot: Option<V3>
+    pub sag: f32
+    pub face: str
+    pub foot: str
+    pub swing: f32
+    /// where it belongs when pieces are swapped; else what it hangs on says so
+    pub slot: str
+}
+
+priv fn bad(what: str) -> SpecError { SpecError { message: what.clone() } }
+
+priv fn measured(v: f32, place: str) -> f32 fails { SpecError } {
+    if !(std.f32.is_finite(v) && std.f32.abs(v) <= 1000.0) { fail bad("$place has a number that is no use: $v") }
+    v
+}
+
+priv fn triple(v: Option<Vec<f32>>, usual: V3, place: str) -> V3 fails { SpecError } {
+    let .Some(q) = v else { return usual }
+    if q.len() == 1u64 { return v3(measured(q[0], place)?, q[0], q[0]) }
+    if q.len() != 3u64 { fail bad("$place needs three numbers, not ${q.len()}") }
+    v3(measured(q[0], place)?, measured(q[1], place)?, measured(q[2], place)?)
+}
+
+/// One radius for each point: a single number counts for all, two are the ends.
+priv fn spread(v: Vec<f32>, n: u64, usual: f32, place: str) -> Vec<f32> fails { SpecError } {
+    for q in v { if !(measured(q, place)? >= 0.0) { fail bad("$place cannot be below 0") } }
+    if v.len() == n && n > 0u64 { return v.clone() }
+    if v.len() == 0u64 { return Vec.filled<f32>(n, usual) }
+    if v.len() == 1u64 { return Vec.filled<f32>(n, v[0]) }
+    if v.len() == 2u64 { return [lerp(v[0], v[1], i.to_f32() / std.num.max(n - 1u64, 1u64).to_f32()) for i in 0u64..n] }
+    fail bad("$place needs 1, 2 or $n numbers, one for each point, not ${v.len()}")
+}
+
+pub fn shapes_of(input: Option<Vec<ShapeInput>>) -> Vec<Shape> fails { SpecError } {
+    let out: Vec<Shape> = []
+    let .Some(list) = input else { return out }
+    if list.len() > MOST_SHAPES { fail bad("parts: at most $MOST_SHAPES, not ${list.len()}") }
+    for i in 0u64..list.len() {
+        let q = list[i]
+        let place = if q.name.is_empty() { "parts[$i]" } else { "parts[$i] '${q.name}'" }
+        let kind = one_of("$place.shape", q.shape, OPT_SHAPE)?
+        let pts: Vec<V3> = []
+        if q.points is .Some(all) {
+            if all.len() > 48u64 { fail bad("$place.points: at most 48") }
+            for p in all {
+                if p.len() == 2u64 {
+                    pts.push(v3(measured(p[0], place)?, measured(p[1], place)?, 0.0))
+                } else if p.len() == 3u64 {
+                    pts.push(v3(measured(p[0], place)?, measured(p[1], place)?, measured(p[2], place)?))
+                } else {
+                    fail bad("$place.points: each point needs 3 numbers (2 for lathe and plate), not ${p.len()}")
+                }
+            }
+        }
+        if q.role == "detail" {
+            let need: u64 = if kind == "tube" || kind == "lathe" { 2u64 } else if kind == "plate" { 3u64 } else if kind == "sheet" { 4u64 } else { 0u64 }
+            if pts.len() < need { fail bad("$place: a $kind needs at least $need points, not ${pts.len()}") }
+        }
+        if kind == "sheet" && q.role == "detail" && pts.len() != 4u64 { fail bad("$place: a sheet needs its 4 corners") }
+        if q.count < 1 || q.count > MOST_COPIES { fail bad("$place.count must be from 1 to $MOST_COPIES") }
+        if q.sides != 0 && (q.sides < 3 || q.sides > 64) { fail bad("$place.sides must be from 3 to 64") }
+        if !(q.flat > 0.01 && q.flat <= 20.0) { fail bad("$place.flat must be from 0.01 to 20") }
+        if !(q.grow >= 0.2 && q.grow <= 3.0) { fail bad("$place.grow must be from 0.2 to 3") }
+        if !(q.jitter >= 0.0 && q.jitter <= 1.0) { fail bad("$place.jitter must be from 0 to 1") }
+        if !(q.swing >= 0.0 && q.swing <= 3.0) { fail bad("$place.swing must be from 0 to 3") }
+        let color = if is_in(q.color, SWATCHES) { q.color.clone() } else {
+            match try { parse_hex_rgb(q.color)? } {
+                .Ok(_) => q.color.clone()
+                .Err(_) => fail bad("$place.color '${q.color}' is no #RRGGBB and no name (${SWATCHES.replace("|", ", ")})")
+            }
+        }
+        let size = triple(q.size, v3(0.1, 0.1, 0.1), "$place.size")?
+        if size.x < 0.0 || size.y < 0.0 || size.z < 0.0 { fail bad("$place.size cannot be below 0") }
+        // a plate has only a thickness, so noughts may stand there
+        size = v3(std.f32.max(size.x, 0.001), std.f32.max(size.y, 0.001), std.f32.max(size.z, 0.001))
+        out.push(Shape {
+            role: q.role.clone(), name: q.name.clone(), on: q.on.clone(), kind, color
+            finish: finish_from(q, kind, place)?, physics: physics_from(q, kind, place)?
+            stuff: if q.stuff.is_empty() { "" } else { one_of("$place.stuff", q.stuff, OPT_STUFF)? }
+            radii: spread(q.radii ?? [], pts.len(), 0.05, "$place.radii")?, widths: if q.widths is .Some(w) { spread(w, pts.len(), 0.05, "$place.widths")? } else { [] }
+            points: pts, at: triple(q.at, v3_zero(), "$place.at")?, size
+            turn: v3_mul(triple(q.turn, v3_zero(), "$place.turn")?, PI / 180.0), flat: q.flat, sides: q.sides, smooth: q.smooth, mirror: q.mirror, count: q.count
+            around: measured(q.around, place)?, step: triple(q.step, v3_zero(), "$place.step")?, turn_step: v3_mul(triple(q.turn_step, v3_zero(), "$place.turn_step")?, PI / 180.0)
+            pivot: if q.pivot is .Some(_) { .Some(triple(q.pivot, v3_zero(), "$place.pivot")?) } else { .None }
+            scatter: triple(q.scatter, v3_zero(), "$place.scatter")?, jitter: q.jitter, open: v3_mul(triple(q.open, v3(0.0, 100.0, 0.0), "$place.open")?, PI / 180.0)
+            grow: q.grow, sag: measured(q.sag, place)?, face: q.face.clone(), foot: q.foot.clone(), swing: q.swing
+            slot: if q.slot.is_empty() { "" } else { one_of("$place.slot", q.slot, OPT_SLOT)? }
+        })
+    }
+    out
+}
+
+priv fn physics_from(q: ShapeInput, kind: str, place: str) -> u32 fails { SpecError } {
+    if q.physics.is_empty() { return 0u32 }
+    let name = one_of("$place.physics", q.physics, OPT_PHYSICS)?
+    if q.role != "detail" { fail bad("$place.physics: only a detail can hang loose; a tail or sway moves by itself") }
+    if kind != "tube" && kind != "sheet" && (q.count < 2 || q.step is .None) { fail bad("$place.physics needs a tube, a sheet, or a row of copies (count and step): a single $kind cannot hang loose. To hang it at the end of a chain, give the chain a name and put this one on that name") }
+    if name == "cloth" { LOOSE_CLOTH } else if name == "soft" { LOOSE_SOFT } else { LOOSE_CHAIN }
+}
+
+priv fn finish_from(q: ShapeInput, kind: str, place: str) -> Finish fails { SpecError } {
+    let f = Finish { crag: q.crag }
+    if !(q.crag >= 0.0 && q.crag <= 2.0) { fail bad("$place.crag must be from 0 to 2") }
+    if q.crack is .Some(c) { f.crack = linear_of(try { parse_hex_rgb(c)? } catch { _ => fail bad("$place.crack '$c' is no #RRGGBB") }) }
+    if q.crack_glow is .Some(g) {
+        if q.crack.is_none() { fail bad("$place.crack_glow needs crack: the colour that glows in the cracks") }
+        if !(g >= 0.0 && g <= 6.0) { fail bad("$place.crack_glow must be from 0 to 6") }
+    }
+    if q.crack.is_some() { f.crack_glow = q.crack_glow ?? 0.0 }
+    if q.color_end is .Some(c) {
+        if !is_in(kind, "tube|lathe|plate") { fail bad("$place.color_end is for a tube, a lathe or a plate: they have a root and a tip") }
+        f.end = linear_of(try { parse_hex_rgb(c)? } catch { _ => fail bad("$place.color_end '$c' is no #RRGGBB") })
+    }
+    if q.glow_end is .Some(g) {
+        if q.color_end.is_none() { fail bad("$place.glow_end needs color_end: the colour that glows at the tip") }
+        if !(g >= 0.0 && g <= 6.0) { fail bad("$place.glow_end must be from 0 to 6") }
+    }
+    if q.color_end.is_some() { f.end_glow = q.glow_end ?? 0.0 }
+    f
+}
+
+/// Refuses keys of a shape that nobody reads.
+pub fn check_part_keys(c: std.json.Cursor) fails { SpecError } {
+    let s: Option<std.json.Cursor> = try { c.get_field("parts")? } catch { e => fail SpecError { message: "parts: $e" } }
+    let .Some(list) = s else { return }
+    let i: u64 = 0
+    loop {
+        let next: Option<std.json.Cursor> = try { list.next_elem()? } catch { e => fail SpecError { message: "parts: $e" } }
+        let .Some(q) = next else { return }
+        known_keys(q, "parts[$i]", SHAPE_KEYS)?
+        i += 1
+    }
+}
+
+/// How sharp the edges of a shape are, in degrees.
+pub fn crease_of(q: Shape) -> f32 { if q.kind == "slab" { 8.0 } else if q.kind == "rock" || !q.smooth { 18.0 } else if q.kind == "plate" || q.kind == "box" { 32.0 } else { 55.0 } }
+
+/// The swatch a shape is painted with.
+pub fn swatch_of(mut m: CharMesh, q: Shape) -> u32 fails { SpecError } {
+    let names = SWATCHES.split("|")
+    let ids: [u32; 14] = [PAL_PRIMARY, PAL_SECONDARY, PAL_TRIM, PAL_CLOTH, PAL_LEATHER, PAL_SKIN, PAL_GLOW, PAL_METAL, PAL_HAIR, PAL_DARK, PAL_BONE, PAL_LIP, PAL_WHITE, PAL_WOOD]
+    let named: u32 = NOTHING
+    for i in 0u64..names.len() { if names[i] == q.color { named = ids[i] } }
+    if named != NOTHING && q.stuff.is_empty() && same_finish(q.finish, Finish {}) { return named }
+    let c = if named != NOTHING { m.palette[named.to_u64()] } else { parse_hex_rgb(q.color)? }
+    let kinds = OPT_STUFF.split("|")
+    let as_ids: [u32; 14] = [PAL_SKIN, PAL_CLOTH, PAL_LEATHER, PAL_SKIN, PAL_BONE, PAL_METAL, PAL_TRIM, PAL_GLOW, PAL_DARK, PAL_SKIN, PAL_SKIN, PAL_SKIN, PAL_WOOD, PAL_SKIN]
+    let of: [u32; 14] = [MADE_SMOOTH, MADE_CLOTH, MADE_LEATHER, m.hide, MADE_BONE, MADE_METAL, MADE_METAL, MADE_SMOOTH, MADE_SMOOTH, MADE_FUR, MADE_SCALES, MADE_STONE, MADE_WOOD, MADE_SLIME]
+    let stuff = PAL_SKIN
+    // on a creature with a hide, whatever says nothing else has that hide too
+    let made = if (q.stuff.is_empty() || q.stuff == "matte") && m.base_hide == m.base_coat { m.hide } else { MADE_SMOOTH }
+    for i in 0u64..kinds.len() {
+        if kinds[i] == q.stuff {
+            stuff = as_ids[i]
+            if q.stuff != "matte" { made = of[i] }
+        }
+    }
+    if named != NOTHING && q.stuff.is_empty() {
+        // a swatch by name stays what it is, with something on top
+        stuff = named
+        made = made_for(m, named)
+    }
+    own_made(mut m, c, stuff, made, q.finish) ?? fail bad("too many colours: a recipe can bring ${PAL_COUNT - PAL_OWN} of its own")
+}
+
+/// Where copy `i` stands, how it is turned and how big it is.
+pub fn copy_at(q: Shape, i: i32) -> Mat4 {
+    let n = i.to_f32()
+    let k = std.f32.pow(q.grow, n) * (1.0 + q.jitter * (chance(i, 11, 3) - 0.5) * 1.1)
+    let turn = v3_add(q.turn, v3_mul(q.turn_step, n))
+    if q.jitter > 0.0 { turn = v3_add(turn, v3(q.jitter * (chance(i, 5, 1) - 0.5) * 0.9, q.jitter * (chance(i, 7, 2) - 0.5) * TAU, q.jitter * (chance(i, 9, 4) - 0.5) * 0.9)) }
+    let to = v3_add(q.at, v3_mul(q.step, n))
+    let s = q.scatter
+    to = v3_add(to, v3(s.x * (chance(i, 1, 0) * 2.0 - 1.0), s.y * (chance(i, 2, 0) * 2.0 - 1.0), s.z * (chance(i, 3, 0) * 2.0 - 1.0)))
+    let own = m4_trs(if q.around != 0.0 { v3(0.0, 0.0, q.around) } else { to }, q_euler(turn.x, turn.y, turn.z), v3(k, k, k))
+    if q.around == 0.0 { return own }
+    // copies stand in a circle and look outward
+    m4_mul(m4_trs(to, q_euler(0.0, n / q.count.to_f32() * TAU, 0.0), v3(1.0, 1.0, 1.0)), own)
+}
+
+/// The shape alone, with its copies, before it goes to its bone.
+pub fn shape_part(q: Shape) -> Part {
+    let p = part()
+    for i in 0i32..q.count {
+        let from = p.p.len()
+        one_shape(mut p, q)
+        if q.finish.end_glow >= 0.0 { for k in from..p.p.len() { p.along.push(way_to_tip(q, p.p[k])) } }
+        let m = copy_at(q, i)
+        move_part(mut p, from, m)
+    }
+    p
+}
+
+/// How far `p` is from the root (0) to the tip (1): along the points of a tube, up for a lathe or a plate.
+priv fn way_to_tip(q: Shape, p: V3) -> f32 {
+    if q.kind != "tube" {
+        let lo: f32 = 1.0e9
+        let hi: f32 = -1.0e9
+        for e in q.points {
+            lo = std.f32.min(lo, e.y)
+            hi = std.f32.max(hi, e.y)
+        }
+        return clamp01((p.y - lo) / std.f32.max(1.0e-6, hi - lo))
+    }
+    let all: f32 = 0.0
+    for i in 1u64..q.points.len() { all += v3_len(v3_sub(q.points[i], q.points[i - 1u64])) }
+    let best: f32 = 1.0e9
+    let found: f32 = 0.0
+    let gone: f32 = 0.0
+    for i in 1u64..q.points.len() {
+        let a = q.points[i - 1u64]
+        let d = v3_sub(q.points[i], a)
+        let l = v3_len(d)
+        let u = clamp01(v3_dot(v3_sub(p, a), d) / std.f32.max(1.0e-9, l * l))
+        let away = v3_len(v3_sub(p, v3_add(a, v3_mul(d, u))))
+        if away < best {
+            best = away
+            found = gone + u * l
+        }
+        gone += l
+    }
+    clamp01(found / std.f32.max(1.0e-6, all))
+}
+
+/// By chance, but always the same: side `i` of a block at `salt`, its number `k`.
+priv fn chip(salt: V3, i: u64, k: f32) -> f32 { clamp01((spots(v3(salt.x + i.to_f32() * 2.37, salt.y + k * 5.13, salt.z + i.to_f32() * 1.71)) - 0.5) * 1.7 + 0.5) }
+
+/// A block of stone as it breaks: six sides that are not square to each other, with corners knocked off. Flat faces, sharp edges.
+priv fn add_slab(mut p: Part, size: V3, salt: V3) {
+    let sides: Vec<V3> = []
+    let far: Vec<f32> = []
+    for i in 0u64..6u64 {
+        let s: f32 = if i % 2u64 == 0u64 { 1.0 } else { -1.0 }
+        let a = chip(salt, i, 1.0) - 0.5
+        let b = chip(salt, i, 2.0) - 0.5
+        let n = if i < 2u64 { v3(s, a * 0.7, b * 0.7) } else if i < 4u64 { v3(a * 0.7, s, b * 0.7) } else { v3(a * 0.55, b * 0.55, s) }
+        sides.push(v3_norm(n))
+        far.push(0.78 + 0.16 * chip(salt, i, 3.0))
+    }
+    for i in 0u64..8u64 {
+        let n = v3(if i % 2u64 == 0u64 { 1.0 } else { -1.0 }, if i / 2u64 % 2u64 == 0u64 { 1.0 } else { -1.0 }, if i < 4u64 { 1.0 } else { -1.0 })
+        sides.push(v3_norm(v3(n.x * (0.45 + chip(salt, i + 9u64, 1.0)), n.y * (0.45 + chip(salt, i + 9u64, 2.0)), n.z * (0.35 + chip(salt, i + 9u64, 3.0)))))
+        far.push(0.78 + 0.26 * chip(salt, i + 9u64, 4.0))
+    }
+    for i in 0u64..sides.len() {
+        // a wide square on this side, cut by all the others
+        let n = sides[i]
+        let u = v3_norm(v3_cross(n, if std.f32.abs(n.y) < 0.8 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }))
+        let w = v3_cross(n, u)
+        let c = v3_mul(n, far[i])
+        let face: Vec<V3> = [v3_add(c, v3_add(v3_mul(u, 4.0), v3_mul(w, 4.0))), v3_add(c, v3_sub(v3_mul(w, 4.0), v3_mul(u, 4.0))), v3_sub(c, v3_add(v3_mul(u, 4.0), v3_mul(w, 4.0))), v3_add(c, v3_sub(v3_mul(u, 4.0), v3_mul(w, 4.0)))]
+        for j in 0u64..sides.len() {
+            if j == i { continue }
+            let kept: Vec<V3> = []
+            for k in 0u64..face.len() {
+                let a = face[k]
+                let b = face[(k + 1u64) % face.len()]
+                let da = v3_dot(sides[j], a) - far[j]
+                let db = v3_dot(sides[j], b) - far[j]
+                if da <= 0.0 { kept.push(a) }
+                if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) { kept.push(v3_lerp(a, b, da / (da - db))) }
+            }
+            face = kept
+            if face.len() < 3u64 { break }
+        }
+        if face.len() < 3u64 { continue }
+        let base = p.p.len().to_u32()
+        for q in face { p.p.push(v3(q.x * size.x, q.y * size.y, q.z * size.z)) }
+        for k in 1u32..face.len().to_u32() - 1u32 {
+            p.t.push(base)
+            p.t.push(base + k)
+            p.t.push(base + k + 1u32)
+        }
+    }
+}
+
+priv fn one_shape(mut p: Part, q: Shape) {
+    let s = q.size
+    let n = q.points.len()
+    if q.kind == "ball" {
+        let sides: i32 = if q.sides > 0 { q.sides } else { 18 }
+        add_ball(mut p, v3_zero(), s.x, s.y, s.z, sides, std.num.max(4, sides * 2 / 3))
+    } else if q.kind == "rock" {
+        // a ball knocked out of shape; copies lie differently, so few notice they are the same
+        let from = p.p.len()
+        add_ball(mut p, v3_zero(), 1.0, 1.0, 1.0, if q.sides > 0 { q.sides } else { 9 }, 6)
+        let salt = v3_add(v3_mul(q.at, 1.7), v3(7.0, 5.0, 9.0))
+        for i in from..p.p.len() {
+            let d = p.p[i]
+            let k = 0.70 + 0.52 * spots(v3_add(v3_mul(d, 1.35), salt))
+            p.p[i] = v3(d.x * k * s.x, d.y * k * s.y, d.z * k * s.z)
+        }
+    } else if q.kind == "slab" {
+        add_slab(mut p, s, v3_add(v3_mul(q.at, 1.7), v3_mul(s, 5.0)))
+    } else if q.kind == "box" {
+        add_box(mut p, v3_zero(), s.x, s.y, s.z, std.f32.min(s.x, std.f32.min(s.y, s.z)) * (if q.smooth { 0.22 } else { 0.06 }))
+    } else if q.kind == "ring" {
+        // size: radius, height of the bar, thickness of the bar
+        let sides: i32 = if q.sides > 0 { q.sides } else { 30 }
+        let bar: [V2; 8] = [v2(0.7, 0.7), v2(1.0, 0.0), v2(0.7, -0.7), v2(0.0, -1.0), v2(-0.7, -0.7), v2(-1.0, 0.0), v2(-0.7, 0.7), v2(0.0, 1.0)]
+        let base = p.p.len().to_u32()
+        let t0 = p.t.len()
+        let su = sides.to_u32()
+        for i in 0i32..sides {
+            let a = i.to_f32() / sides.to_f32() * TAU
+            for b in bar { p.p.push(v3(std.f32.sin(a) * (s.x + b.x * s.z), b.y * s.y, std.f32.cos(a) * (s.x + b.x * s.z))) }
+        }
+        for i in 0u32..su { for b in 0u32..8u32 { quad(mut p, base + i * 8u32 + b, base + (i + 1u32) % su * 8u32 + b, base + (i + 1u32) % su * 8u32 + (b + 1u32) % 8u32, base + i * 8u32 + (b + 1u32) % 8u32) } }
+        orient(mut p, t0)
+    } else if q.kind == "lathe" {
+        let rs = [ring(e.y, std.f32.max(e.x, 0.0005), std.f32.max(e.x, 0.0005) * q.flat, std.f32.max(e.x, 0.0005) * q.flat) for e in q.points]
+        add_loft(mut p, rs.view_of(), if q.sides > 0 { q.sides } else { 24 }, if q.smooth { 3 } else { 1 }, 2.0)
+    } else if q.kind == "plate" {
+        let pts = [v2(e.x, e.y) for e in q.points]
+        add_plate(mut p, pts.view_of(), s.z, s.z * 0.35, 0.86)
+    } else if q.kind == "sheet" {
+        let a = q.points[0]
+        let b = q.points[1]
+        let c = q.points[2]
+        let d = q.points[3]
+        let out = v3_norm(v3_cross(v3_sub(b, a), v3_sub(d, a)))
+        add_shell(mut p, 10, 10, false, std.f32.min(s.x, std.f32.min(s.y, s.z)) * 0.2, { u, v => v3_add(v3_lerp(v3_lerp(a, b, u), v3_lerp(d, c, u), v), v3_mul(out, q.sag * std.f32.sin(u * PI) * std.f32.sin(v * PI))) })
+    } else {
+        add_body(mut p, segs_of(q).view_of(), if q.sides > 0 { q.sides } else { 14 }, if q.smooth && n > 2u64 { 4 } else { 1 }, 2.15)
+    }
+}
+
+/// The points of a tube with their half widths and heights.
+pub fn segs_of(q: Shape) -> Vec<Seg> {
+    let rs: Vec<Seg> = []
+    for i in 0u64..q.points.len() {
+        let r = std.f32.max(q.radii[i], 0.0008)
+        rs.push(Seg { at: q.points[i], w: if q.widths.len() > 0u64 { std.f32.max(q.widths[i], 0.0008) } else { r }, h: r * q.flat })
+    }
+    rs
+}
+
+pub fn flip_part(mut p: Part) {
+    let m = Mat4 { c0: v3(-1.0, 0.0, 0.0), c1: v3(0.0, 1.0, 0.0), c2: v3(0.0, 0.0, 1.0), c3: v3_zero() }
+    for i in 0u64..p.flesh.len() { flesh_moved(mut p.flesh[i], m) }
+    for i in 0u64..p.p.len() { p.p[i] = v3(-p.p[i].x, p.p[i].y, p.p[i].z) }
+}
+
+@derive(Copy)
+priv struct Spot {
+    bone: u64
+    zone: Zone
+    /// the joint in the base
+    at: V3
+}
+
+priv fn spot_of(name: str, right: bool) -> Spot {
+    let x: f32 = if right { -1.0 } else { 1.0 }
+    let arm: Zone = if right { .ArmR } else { .ArmL }
+    let leg: Zone = if right { .LegR } else { .LegL }
+    if name == "hips" { return Spot { bone: B_HIPS, zone: .Torso, at: v3(0.0, BASE_HIPS_Y, 0.0) } }
+    if name == "spine" { return Spot { bone: B_SPINE, zone: .Torso, at: v3(0.0, 0.5976, 0.0) } }
+    if name == "head" { return Spot { bone: B_HEAD, zone: .Head, at: v3(0.0, BASE_HEAD_Y, 0.0) } }
+    if name == "upperarm" { return Spot { bone: if right { B_UPPERARM_R } else { B_UPPERARM_L }, zone: arm, at: v3(x * 0.2120, BASE_ARM_Y, 0.0) } }
+    if name == "lowerarm" { return Spot { bone: if right { B_LOWERARM_R } else { B_LOWERARM_L }, zone: arm, at: v3(x * 0.4539, BASE_ARM_Y, 0.0) } }
+    if name == "hand" { return Spot { bone: if right { B_HAND_R } else { B_HAND_L }, zone: arm, at: v3(x * 0.7860, BASE_ARM_Y, 0.0) } }
+    if name == "thigh" { return Spot { bone: if right { B_UPPERLEG_R } else { B_UPPERLEG_L }, zone: leg, at: v3(x * BASE_LEG_X, 0.5193, 0.0) } }
+    if name == "shin" { return Spot { bone: if right { B_LOWERLEG_R } else { B_LOWERLEG_L }, zone: leg, at: v3(x * BASE_LEG_X, 0.2923, 0.0) } }
+    if name == "foot" { return Spot { bone: if right { B_FOOT_R } else { B_FOOT_L }, zone: leg, at: v3(x * BASE_LEG_X, BASE_ANKLE_Y, 0.0) } }
+    Spot { bone: B_CHEST, zone: .Torso, at: v3(0.0, 0.9726, 0.0) }
+}
+
+/// Hangs the shapes of a recipe on a finished person or monster.
+pub fn put_shapes(mut c: Character, list: [Shape]) fails { SpecError } {
+    for i in 0u64..list.len() {
+        let q = list[i]
+        if q.role != "detail" { fail bad("parts[$i].role '${q.role}' is for a creature; here every part is a detail") }
+        let pal = swatch_of(mut c.mesh, q)?
+        let crease = crease_of(q)
+        let hangs = c.mesh.loose.view_of()
+        let on = q.on.clone()
+        for l in hangs { if !q.on.is_empty() && l.name == q.on { on = l.on.clone() } }
+        for job in 0i32..(if q.physics > 0u32 && (q.kind == "tube" || q.kind == "sheet") { q.count } else { 1 }) {
+        let p = if q.physics > 0u32 && (q.kind == "tube" || q.kind == "sheet") { skin_of_copy(q, job, 1.0) } else { shape_part(q) }
+        let rows = if q.physics > 0u32 { rows_of(q, job) } else { [] }
+        match c.being {
+            .Person { spec, .. } => {
+                let name = one_of("parts[$i].on", if on.is_empty() { "chest" } else { on }, PERSON_SPOTS)?
+                if name == "grip_r" || name == "grip_l" {
+                    let j = if name == "grip_r" { B_HANDSLOT_R } else { B_HANDSLOT_L }
+                    let xf = grip_of(spec, c.skel, j)
+                    let from = c.mesh.verts.len()
+                    emit_at(mut c.mesh, p, xf, pal, j, crease)
+                    hang_up(mut c.mesh, q, name, 0.0, j, from, [[m4_pt(xf, e) for e in r] for r in rows])
+                    if q.mirror ?? false {
+                        flip_part(mut p)
+                        emit_at(mut c.mesh, p, xf, pal, j, crease)
+                    }
+                    continue
+                }
+                let pair = is_in(name, "upperarm|lowerarm|hand|thigh|shin|foot")
+                let place = Place { body: spec.body, scale: c.skel.scale }
+                let two = q.mirror ?? pair
+                for right in [false, true] {
+                    if right && !two { continue }
+                    if right { flip_part(mut p) }
+                    let s = spot_of(name, right && pair)
+                    let w = Part { p: [v3_add(e, s.at) for e in p.p], t: p.t.clone(), along: p.along.clone() }
+                    let from = c.mesh.verts.len()
+                    emit(mut c.mesh, w, place, s.zone, pal, rigid(s.bone), crease)
+                    hang_up(mut c.mesh, q, name, if !two { 0.0 } else if right { -1.0 } else { 1.0 }, s.bone, from, [[v3_mul(warp(place.body, s.zone, v3_add(if right { v3(-e.x, e.y, e.z) } else { e }, s.at)), place.scale) for e in r] for r in rows])
+                }
+            }
+            .Monster(_) => {
+                let j = bone_named(c.skel, if on.is_empty() { "body" } else { on }) ?? fail bad("parts[$i].on '${q.on}' is no bone of this one (choose from: ${bone_names(c.skel)})")
+                let k = c.skel.scale
+                let o = c.skel.bind_world[j].c3
+                let from = c.mesh.verts.len()
+                emit_at(mut c.mesh, p, m4_trs(o, q_id(), v3(k, k, k)), pal, j, crease)
+                hang_up(mut c.mesh, q, on, if q.mirror ?? false { 1.0 } else { 0.0 }, j, from, [[v3_add(o, v3_mul(e, k)) for e in r] for r in rows])
+                if q.mirror ?? false {
+                    let r = bone_named(c.skel, on.replace(".l", ".r")) ?? j
+                    flip_part(mut p)
+                    let from = c.mesh.verts.len()
+                    emit_at(mut c.mesh, p, m4_trs(v3(-o.x, o.y, o.z), q_id(), v3(k, k, k)), pal, r, crease)
+                    hang_up(mut c.mesh, q, on, -1.0, r, from, [[v3(-o.x - e.x * k, o.y + e.y * k, o.z + e.z * k) for e in w] for w in rows])
+                }
+            }
+        }
+        }
+    }
+}
+
+/// Remembers that the points from `from` on hang loose, or that they hang at the end of what `q` is on.
+pub fn hang_up(mut m: CharMesh, q: Shape, on: str, side: f32, root: u64, from: u64, rows: Vec<Vec<V3>>) {
+    let tag: u16 = 0
+    if q.physics > 0u32 {
+        m.loose.push(Loose { name: if q.name.is_empty() { "loose${m.loose.len() + 1u64}" } else { q.name.clone() }, kind: q.physics, root, side, on: on.clone(), rows: rows.clone() })
+        tag = m.loose.len().to_u16()
+    } else if !q.on.is_empty() {
+        for i in 0u64..m.loose.len() { if tag == 0u16 && m.loose[i].name == q.on && (side == 0.0 || m.loose[i].side == 0.0 || m.loose[i].side == side) { tag = (i + 1u64).to_u16() + AT_THE_END } }
+    }
+    if tag > 0u16 { for i in from..m.verts.len() { m.verts[i].loose = tag } }
+}
+
+priv fn bone_named(s: Skeleton, name: str) -> Option<u64> {
+    for i in 0u64..s.bones.len() { if s.bones[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn bone_names(s: Skeleton) -> str {
+    let out = ""
+    for i in 1u64..s.bones.len() { out.push("${if i > 1u64 { ", " } else { "" }}${s.bones[i].name}") }
+    out
+}
+
+test "shapes: each kind is a closed body on every spot" {
+    provide { std.tasks.PoolTasks } {
+        for kind in OPT_SHAPE.split("|") {
+            let pts = if kind == "lathe" { "[[0.1,0],[0.2,0.1],[0.05,0.3]]" } else if kind == "sheet" { "[[0,0,0],[0.3,0,0],[0.3,-0.3,0],[0,-0.3,0]]" } else { "[[0,0,0],[0.1,0.2,0],[-0.1,0.3,0]]" }
+            for spot in PERSON_SPOTS.split("|") {
+                let c = make_character("{\"parts\": [{\"shape\": \"$kind\", \"on\": \"$spot\", \"points\": $pts, \"color\": \"#4080C0\", \"count\": 2, \"step\": [0, 0.1, 0], \"mirror\": true}]}")?
+                for v in c.mesh.verts { assert std.f32.is_finite(v.pos.x + v.pos.y + v.pos.z) && std.f32.abs(v3_len(v.norm) - 1.0) < 0.01 }
+            }
+        }
+    }
+}
+
+test "shapes: cracks, a colour at the tip, crag and slabs are all by choice" {
+    provide { std.tasks.PoolTasks } {
+        let bare = make_character("{\"parts\": [{\"on\": \"chest\", \"shape\": \"tube\", \"points\": [[0,0,0.4],[0,0.4,0.5]], \"color\": \"#806040\", \"stuff\": \"wood\"}]}")?
+        for i in 0u64..bare.mesh.palette.len() {
+            let f = finish_of(bare.mesh, i.to_u32())
+            assert f.crack_glow < 0.0 && f.end_glow < 0.0 && f.crag == 0.0
+        }
+        let full = make_character("{\"parts\": [{\"on\": \"chest\", \"shape\": \"tube\", \"points\": [[0,0,0.4],[0,0.4,0.5]], \"color\": \"#806040\", \"stuff\": \"wood\", \"color_end\": \"#FF0000\", \"glow_end\": 2, \"crag\": 0.5}]}")?
+        let tip: f32 = 0.0
+        for v in full.mesh.verts { tip = std.f32.max(tip, v.t) }
+        assert tip > 0.95
+        for wrong in ["\"crack_glow\": 2", "\"glow_end\": 2", "\"color_end\": \"#FF0000\"", "\"crag\": 9"] {
+            assert try { make_character("{\"parts\": [{\"on\": \"chest\", \"shape\": \"ball\", \"size\": [0.1,0.1,0.1], \"color\": \"#806040\", $wrong}]}")? } is .Err(_)
+        }
+    }
+}

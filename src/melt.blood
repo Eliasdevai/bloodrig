@@ -1,0 +1,769 @@
+/// One skin instead of pieces stuck into each other. Bodies and balls remember their outline while they are made (`Flesh`); what
+/// belongs to the same animal is melted together: a field of distances on a grid, joined softly where two pieces meet, and the
+/// surface taken from it. Every point hangs on the bones of all pieces near it.
+namespace bloodrig
+
+/// The outline of one body: slices with their half axes, or a ball when there is one slice and `fore`.
+pub struct Flesh {
+    /// the first point of the part that belongs to it, and how many
+    pub first: u64
+    pub count: u64
+    pub at: Vec<V3>
+    pub side: Vec<V3>
+    pub up: Vec<V3>
+    pub fore: V3
+    /// where one of its points was: when that point is elsewhere now, somebody bent the part and the outline is no longer true
+    pub probe: V3
+}
+
+/// A piece that waits for the end: melted with the others, or made as it is.
+pub struct Raw {
+    pub part: Part
+    pub pal: u32
+    pub bones: Vec<u64>
+    pub soft: f32
+    pub crease: f32
+    pub ground: bool
+    /// a sheet that lies on the skin: it follows when the skin grows
+    pub cover: bool = false
+}
+
+/// More bodies in one part than this are tufts, spots or scales: they stay what they are.
+priv const MOST_FLESH: u64 = 5u64
+priv const MELT_CELLS: f32 = 74.0
+
+pub fn is_flesh(p: Part) -> bool {
+    if p.flesh.len() == 0u64 || p.flesh.len() > MOST_FLESH { return false }
+    let n: u64 = 0
+    for f in p.flesh {
+        n += f.count
+        if v3_len(v3_sub(p.p[f.first + f.count / 3u64], f.probe)) > 1.0e-4 { return false }
+    }
+    n == p.p.len()
+}
+
+pub fn flesh_moved(mut f: Flesh, m: Mat4) {
+    for i in 0u64..f.at.len() {
+        f.at[i] = m4_pt(m, f.at[i])
+        f.side[i] = m4_vec(m, f.side[i])
+        f.up[i] = m4_vec(m, f.up[i])
+    }
+    f.fore = m4_vec(m, f.fore)
+    f.probe = m4_pt(m, f.probe)
+}
+
+/// Pieces in line for the field: a slanted tube between two slices.
+@derive(Copy)
+priv struct Pipe {
+    a: V3
+    b: V3
+    sa: V3
+    sb: V3
+    ua: V3
+    ub: V3
+    /// a ball has a third axis
+    fore: V3
+    ball: bool
+    /// caps only where the body really ends
+    lo: V3
+    hi: V3
+}
+
+priv struct Meat {
+    raw: u64
+    pipes: Vec<Pipe>
+    /// its usual thickness, the measure for how far it melts
+    thick: f32
+    lo: V3
+    hi: V3
+}
+
+priv fn low3(a: V3, b: V3) -> V3 { v3(std.f32.min(a.x, b.x), std.f32.min(a.y, b.y), std.f32.min(a.z, b.z)) }
+priv fn high3(a: V3, b: V3) -> V3 { v3(std.f32.max(a.x, b.x), std.f32.max(a.y, b.y), std.f32.max(a.z, b.z)) }
+
+/// Distance to one pipe, below 0 inside; near enough to true for the skin.
+@overflow(wrap)
+priv fn pipe_far(q: Pipe, p: V3) -> f32 {
+    if q.ball {
+        let d = v3_sub(p, q.a)
+        let x = v3_dot(d, q.sa) / v3_dot(q.sa, q.sa)
+        let y = v3_dot(d, q.ua) / v3_dot(q.ua, q.ua)
+        let z = v3_dot(d, q.fore) / v3_dot(q.fore, q.fore)
+        let r = std.f32.sqrt(x * x + y * y + z * z)
+        // the length of the way out, not the smallest axis, or flat balls swell
+        let l = v3_len(d)
+        return if r > 1.0e-4 { l * (1.0 - 1.0 / r) } else { -std.f32.min(v3_len(q.sa), v3_len(q.ua)) }
+    }
+    let ab = v3_sub(q.b, q.a)
+    let long = v3_dot(ab, ab)
+    let raw = if long > 1.0e-12 { v3_dot(v3_sub(p, q.a), ab) / long } else { 0.0 }
+    let t = clamp01(raw)
+    let s = v3_lerp(q.sa, q.sb, t)
+    let u = v3_lerp(q.ua, q.ub, t)
+    let d = v3_sub(p, v3_lerp(q.a, q.b, t))
+    let ss = v3_dot(s, s)
+    let uu = v3_dot(u, u)
+    let x = v3_dot(d, s) / ss
+    let y = v3_dot(d, u) / uu
+    let small = std.f32.sqrt(std.f32.min(ss, uu))
+    let past = if raw != t { (raw - t) * std.f32.sqrt(long) / (small * 0.34) } else { 0.0 }
+    let r = std.f32.sqrt(x * x + y * y + past * past)
+    let l = v3_len(d)
+    if r > 1.0e-4 { l * (1.0 - 1.0 / r) } else { -small }
+}
+
+/// How far `p` is outside a box, 0 inside: no pipe in it can be nearer.
+priv fn box_far(lo: V3, hi: V3, p: V3) -> f32 { std.f32.max(0.0, std.f32.max(std.f32.max(lo.x - p.x, p.x - hi.x), std.f32.max(std.f32.max(lo.y - p.y, p.y - hi.y), std.f32.max(lo.z - p.z, p.z - hi.z)))) }
+
+priv fn meat_far(m: Meat, p: V3) -> f32 {
+    let best: f32 = 1.0e9
+    for q in m.pipes { if box_far(q.lo, q.hi, p) < best { best = std.f32.min(best, pipe_far(q, p)) } }
+    best
+}
+
+/// The lower of two distances, with a soft fillet of width `k` where they meet.
+priv fn soft_min(a: f32, b: f32, k: f32) -> f32 {
+    let h = std.f32.max(0.0, k - std.f32.abs(a - b)) / k
+    std.f32.min(a, b) - h * h * h * k / 6.0
+}
+
+/// A sheet of paler skin, as a map of where to paint.
+priv struct Sheet {
+    pal: u32
+    bones: Vec<u64>
+    p: Vec<V3>
+    tris: Vec<u32>
+    /// the triangles round each point
+    near: Vec<Vec<u32>>
+    /// its border, two points a piece
+    rim: Vec<u32>
+    lo: V3
+    hi: V3
+}
+
+/// The outer half of a sheet made by `add_shell`.
+priv fn sheet_of(r: Raw) -> Sheet {
+    let half = r.part.p.len() / 2u64
+    let s = Sheet { pal: r.pal, bones: r.bones.clone(), p: [], tris: [], near: [], rim: [], lo: v3(1.0e9, 1.0e9, 1.0e9), hi: v3(-1.0e9, -1.0e9, -1.0e9) }
+    for i in 0u64..half {
+        s.p.push(r.part.p[i])
+        s.near.push([])
+        s.lo = low3(s.lo, r.part.p[i])
+        s.hi = high3(s.hi, r.part.p[i])
+    }
+    let sides: Map<u64, u32> = Map.new()
+    for t in 0u64..(r.part.t.len() / 3u64) {
+        let q: [u64; 3] = [r.part.t[t * 3u64].to_u64(), r.part.t[t * 3u64 + 1u64].to_u64(), r.part.t[t * 3u64 + 2u64].to_u64()]
+        if q[0] >= half || q[1] >= half || q[2] >= half { continue }
+        let id = (s.tris.len() / 3u64).to_u32()
+        for k in 0u64..3u64 {
+            s.tris.push(q[k].to_u32())
+            s.near[q[k]].push(id)
+            let a = std.num.min(q[k], q[(k + 1u64) % 3u64])
+            let b = std.num.max(q[k], q[(k + 1u64) % 3u64])
+            let key = a * 1048576u64 + b
+            sides.insert(key, (match sides.lookup(key) {
+                .Some(n) => n
+                .None => 0u32
+            }) + 1u32)
+        }
+    }
+    for t in 0u64..(s.tris.len() / 3u64) {
+        for k in 0u64..3u64 {
+            let x = s.tris[t * 3u64 + k].to_u64()
+            let y = s.tris[t * 3u64 + (k + 1u64) % 3u64].to_u64()
+            if sides.lookup(std.num.min(x, y) * 1048576u64 + std.num.max(x, y)) is .Some(n) && n == 1u32 {
+                s.rim.push(x.to_u32())
+                s.rim.push(y.to_u32())
+            }
+        }
+    }
+    s
+}
+
+/// How far `p` is inside the sheet as seen along its normal, below 0 outside; nothing when it is not near.
+priv fn on_sheet(s: Sheet, p: V3, reach: f32) -> Option<f32> {
+    if s.rim.len() == 0u64 || box_far(s.lo, s.hi, p) > reach { return .None }
+    let best: f32 = 1.0e9
+    let who: u64 = 0
+    for i in 0u64..s.p.len() {
+        let d = v3_sub(s.p[i], p)
+        let q = v3_dot(d, d)
+        if q < best {
+            best = q
+            who = i
+        }
+    }
+    let rim: f32 = 1.0e9
+    for i in 0u64..(s.rim.len() / 2u64) {
+        let a = s.p[s.rim[i * 2u64].to_u64()]
+        let ab = v3_sub(s.p[s.rim[i * 2u64 + 1u64].to_u64()], a)
+        let t = clamp01(v3_dot(v3_sub(p, a), ab) / std.f32.max(v3_dot(ab, ab), 1.0e-12))
+        rim = std.f32.min(rim, v3_len(v3_sub(p, v3_add(a, v3_mul(ab, t)))))
+    }
+    for t in s.near[who] {
+        let a = s.p[s.tris[t.to_u64() * 3u64].to_u64()]
+        let e1 = v3_sub(s.p[s.tris[t.to_u64() * 3u64 + 1u64].to_u64()], a)
+        let e2 = v3_sub(s.p[s.tris[t.to_u64() * 3u64 + 2u64].to_u64()], a)
+        let n = v3_cross(e1, e2)
+        let nn = v3_dot(n, n)
+        if nn < 1.0e-14 { continue }
+        let d = v3_sub(p, a)
+        let u = v3_dot(v3_cross(d, e2), n) / nn
+        let v = v3_dot(v3_cross(e1, d), n) / nn
+        if u < -0.02 || v < -0.02 || u + v > 1.02 { continue }
+        let high = std.f32.abs(v3_dot(d, n)) / std.f32.sqrt(nn)
+        // measured in the sheet, not through the air; what stands far off from it is less and less of it
+        return .Some(std.f32.sqrt(std.f32.max(0.0, rim * rim - high * high)) - std.f32.max(0.0, high - reach * 0.45) * 1.3)
+    }
+    // over an edge between its triangles, or beside it
+    let inner = true
+    for r in s.rim { if r.to_u64() == who { inner = false } }
+    if !inner { return .Some(-rim) }
+    .Some(std.f32.min(rim * 0.8, reach * 0.5) - std.f32.max(0.0, std.f32.sqrt(best) - reach * 0.45) * 1.3)
+}
+
+/// What a point of the skin needs to know.
+priv struct Owned {
+    who: u32
+    pal: u32
+    border: f32
+    /// how far it is inside a painted patch, below 0 outside, and the colour of that patch
+    mark: f32
+    tint: u32
+    pulls: [Pull; 4]
+}
+
+priv fn own_point(raws: [Raw], hot: [Meat], sheets: [Sheet], bones_at: [Vec<V3>], p: V3, cell: f32) -> Owned {
+    let far: Vec<(u64, f32)> = []
+    let best: f32 = 1.0e9
+    let who: u64 = 0
+    for k in 0u64..hot.len() {
+        let m = hot[k]
+        if box_far(m.lo, m.hi, p) > m.thick * 1.6 + cell * 2.0 { continue }
+        let d = meat_far(m, p)
+        far.push((k, d))
+        if d < best {
+            best = d
+            who = k
+        }
+    }
+    let boss = raws[hot[who].raw]
+    // the distance to the nearest piece of another colour
+    let other: f32 = 1.0e9
+    let got: Vec<Pull> = []
+    for (k, d) in far {
+        let m = hot[k]
+        if raws[m.raw].pal != boss.pal { other = std.f32.min(other, d) }
+        let wide = std.f32.max(cell, 0.42 * std.f32.min(m.thick, hot[who].thick))
+        let w = std.f32.exp(-(d - best) / wide * 1.6)
+        if w < 0.03 { continue }
+        let r = raws[m.raw]
+        let b = chain_bind(r.bones.view_of(), bones_at[m.raw].view_of(), p, r.soft)
+        add_pull(mut got, b.j0, w * b.w0)
+        if b.j1 != b.j0 { add_pull(mut got, b.j1, w * (1.0 - b.w0)) }
+    }
+    let pal = boss.pal
+    let border = other - best
+    let mark: f32 = -cell * 6.0
+    let tint = pal
+    for s in sheets {
+        let .Some(d) = on_sheet(s, p, cell * 5.0) else { continue }
+        // legs and head belong to another piece: the patch only just reaches onto them
+        let kin = false
+        for b in boss.bones { if s.bones.contains(b) { kin = true } }
+        if !kin { d -= cell * 3.2 }
+        if d > mark {
+            mark = d
+            tint = s.pal
+        }
+    }
+    Owned { who: who.to_u32(), pal, border, mark, tint, pulls: best_four(mut got) }
+}
+
+/// One joint with its weight, while they are being added up.
+@derive(Copy)
+priv struct Pull {
+    joint: u64
+    w: f32
+}
+
+/// Melts what can melt and puts it, with everything that cannot, into the mesh of `c`. `blend` 0..1 is how round the joins are.
+pub fn melt(mut c: Clay, blend: f32) needs { std.tasks.Tasks } {
+    let raws = std.mem.take(mut c.raws)
+    if raws.len() == 0u64 { return }
+    let jaws: Vec<u64> = c.plan.jaws.clone()
+    for n in c.plan.necks { if n.jaw != n.head { jaws.push(n.jaw) } }
+    let meats: Vec<Meat> = []
+    let lo = v3(1.0e9, 1.0e9, 1.0e9)
+    let hi = v3(-1.0e9, -1.0e9, -1.0e9)
+    let stays: Vec<u64> = []
+    for i in 0u64..raws.len() {
+        let r = raws[i]
+        // a mouth that is one with the jaw could not open
+        if r.cover { continue }
+        if blend <= 0.0 || r.bones.len() == 1u64 && jaws.contains(r.bones[0]) {
+            stays.push(i)
+            continue
+        }
+        for f in r.part.flesh {
+            let m = meat_of(f, i)
+            lo = low3(lo, m.lo)
+            hi = high3(hi, m.hi)
+            meats.push(m)
+        }
+    }
+    let size = v3_sub(hi, lo)
+    let cell = std.f32.max(size.x, std.f32.max(size.y, size.z)) / MELT_CELLS
+    // what is thinner than the grid can hold stays a piece of its own
+    let whole: Vec<Meat> = []
+    for m in meats { if m.thick >= cell * 1.25 { whole.push(m.clone()) } }
+    let kept = Vec.filled<bool>(raws.len(), false)
+    for m in meats { if m.thick < cell * 1.25 { kept[m.raw] = true } }
+    let hot: Vec<Meat> = []
+    for m in whole { if !kept[m.raw] { hot.push(m.clone()) } }
+    for i in 0u64..raws.len() { if kept[i] { stays.push(i) } }
+
+    let old = std.mem.replace(mut c.m, CharMesh { verts: [], tris: [], palette: c.m.palette.clone(), stuff: c.m.stuff.clone(), made: c.m.made.clone(), finish: c.m.finish.clone(), all_over: c.m.all_over, hide: c.m.hide, coat: c.m.coat, base_hide: c.m.base_hide, base_coat: c.m.base_coat, body_verts: 0u64, detail: c.m.detail, facets: c.m.facets, runes: c.m.runes, loose: c.m.loose.clone() })
+    let n0 = if c.body_done { old.body_verts } else { old.verts.len() }
+    // order: what stood on the floor, the new skin that stands on it, the other skin, the rest
+    let ground = CharMesh { verts: [], tris: [], palette: [], body_verts: 0u64, detail: c.m.detail, facets: c.m.facets }
+    let above = CharMesh { verts: [], tris: [], palette: [], body_verts: 0u64, detail: c.m.detail, facets: c.m.facets }
+    for i in stays {
+        let r = raws[i]
+        let at = [c.at[b] for b in r.bones]
+        let binds = [chain_bind(r.bones.view_of(), at.view_of(), p, r.soft) for p in r.part.p]
+        if r.ground { emit_world(mut ground, r.part, r.part.p.view_of(), binds.view_of(), r.pal, r.crease) } else { emit_world(mut above, r.part, r.part.p.view_of(), binds.view_of(), r.pal, r.crease) }
+    }
+    let sheets: Vec<Sheet> = []
+    for i in 0u64..raws.len() { if raws[i].cover { sheets.push(sheet_of(raws[i])) } }
+    if hot.len() > 0u64 { melt_skin(c, raws.view_of(), hot.view_of(), lo, cell, blend, sheets.view_of(), mut ground, mut above) }
+
+    let g = ground.verts.len()
+    let a = above.verts.len()
+    for i in 0u64..n0 { c.m.verts.push(old.verts[i]) }
+    for v in ground.verts { c.m.verts.push(v) }
+    c.m.body_verts = n0 + g
+    for v in above.verts { c.m.verts.push(v) }
+    for i in n0..old.verts.len() { c.m.verts.push(old.verts[i]) }
+    for t in old.tris { c.m.tris.push(if t.to_u64() < n0 { t } else { t + (g + a).to_u32() }) }
+    for t in ground.tris { c.m.tris.push(t + n0.to_u32()) }
+    // a triangle between both halves names points of the ground from the end backwards
+    for t in above.tris { c.m.tris.push(if t >= ACROSS { t - ACROSS + n0.to_u32() } else { t + (n0 + g).to_u32() }) }
+    c.body_done = true
+}
+
+/// Triangles of the upper skin that borrow a point of the ground name it from here on.
+priv const ACROSS: u32 = 2000000000u32
+
+priv fn meat_of(f: Flesh, raw: u64) -> Meat {
+    let m = Meat { raw, pipes: [], thick: 0.0, lo: v3(1.0e9, 1.0e9, 1.0e9), hi: v3(-1.0e9, -1.0e9, -1.0e9) }
+    let n = f.at.len()
+    if n == 1u64 {
+        let r = v3(std.f32.abs(f.side[0].x) + std.f32.abs(f.up[0].x) + std.f32.abs(f.fore.x), std.f32.abs(f.side[0].y) + std.f32.abs(f.up[0].y) + std.f32.abs(f.fore.y), std.f32.abs(f.side[0].z) + std.f32.abs(f.up[0].z) + std.f32.abs(f.fore.z))
+        m.lo = v3_sub(f.at[0], r)
+        m.hi = v3_add(f.at[0], r)
+        m.thick = std.f32.min(v3_len(f.side[0]), std.f32.min(v3_len(f.up[0]), v3_len(f.fore)))
+        m.pipes.push(Pipe { a: f.at[0], b: f.at[0], sa: f.side[0], sb: f.side[0], ua: f.up[0], ub: f.up[0], fore: f.fore, ball: true, lo: m.lo, hi: m.hi })
+        return m
+    }
+    let sum: f32 = 0.0
+    let long: f32 = 0.0
+    for i in 0u64..(n - 1u64) {
+        let r0 = std.f32.max(v3_len(f.side[i]), v3_len(f.up[i]))
+        let r1 = std.f32.max(v3_len(f.side[i + 1u64]), v3_len(f.up[i + 1u64]))
+        let r = std.f32.max(r0, r1)
+        let q = Pipe {
+            a: f.at[i], b: f.at[i + 1u64], sa: f.side[i], sb: f.side[i + 1u64], ua: f.up[i], ub: f.up[i + 1u64], fore: v3_zero(), ball: false
+            lo: v3_sub(low3(f.at[i], f.at[i + 1u64]), v3(r, r, r)), hi: v3_add(high3(f.at[i], f.at[i + 1u64]), v3(r, r, r))
+        }
+        let l = v3_len(v3_sub(q.b, q.a))
+        sum += l * std.f32.min(v3_len(f.side[i]) + v3_len(f.side[i + 1u64]), v3_len(f.up[i]) + v3_len(f.up[i + 1u64])) * 0.5
+        long += l
+        m.lo = low3(m.lo, q.lo)
+        m.hi = high3(m.hi, q.hi)
+        m.pipes.push(q)
+    }
+    m.thick = if long > 0.0 { sum / long } else { 0.0 }
+    m
+}
+
+priv const FAR: f32 = 1.0e6
+
+/// The field in four layers from `bz` on. Blocks of four cells first: only where the skin can be is looked at closely, and only
+/// with the pieces near it.
+priv fn field_slab(hot: [Meat], lo: V3, cell: f32, blend: f32, nx: u64, ny: u64, nz: u64, bz: u64) -> Vec<f32> {
+    let sy = nx
+    let sz = nx * ny
+    let field = Vec.filled<f32>((std.num.min(bz + 4u64, nz) - bz) * sz, FAR)
+    let half_block = cell * 2.6
+    {
+        let by: u64 = 0
+        while by < ny {
+            let bx: u64 = 0
+            while bx < nx {
+                let mid = v3(lo.x + (bx.to_f32() + 1.5) * cell, lo.y + (by.to_f32() + 1.5) * cell, lo.z + (bz.to_f32() + 1.5) * cell)
+                let near: Vec<(u64, f32)> = []
+                let best: f32 = 1.0e9
+                let who: u64 = 0
+                for k in 0u64..hot.len() {
+                    let room = half_block + blend * hot[k].thick * 1.2
+                    if box_far(hot[k].lo, hot[k].hi, mid) > room { continue }
+                    let d = meat_far(hot[k], mid)
+                    near.push((k, d))
+                    if d < best {
+                        best = d
+                        who = k
+                    }
+                }
+                let ex = std.num.min(bx + 4u64, nx)
+                let ey = std.num.min(by + 4u64, ny)
+                let ez = std.num.min(bz + 4u64, nz)
+                let slack = half_block + cell * 2.0
+                if near.len() > 0u64 && best * 0.6 < slack {
+                    if best * 0.6 < -slack {
+                        // all of it lies inside
+                        for z in bz..ez { for y in by..ey { for x in bx..ex { field[(z - bz) * sz + y * sy + x] = -cell * 3.0 } } }
+                    } else {
+                        let some: Vec<Pipe> = []
+                        let ends: Vec<(u64, f32)> = []
+                        for (k, d) in near {
+                            let m = hot[k]
+                            if d - best > half_block * 2.0 + blend * 1.6 * std.f32.min(m.thick, hot[who].thick) { continue }
+                            let limit = std.f32.max(d, 0.0) + half_block * 2.0
+                            for q in m.pipes { if box_far(q.lo, q.hi, mid) < limit { some.push(q) } }
+                            ends.push((some.len(), m.thick))
+                        }
+                        for z in bz..ez {
+                            for y in by..ey {
+                                for x in bx..ex {
+                                    let p = v3(lo.x + x.to_f32() * cell, lo.y + y.to_f32() * cell, lo.z + z.to_f32() * cell)
+                                    let f: f32 = FAR
+                                    let t: f32 = 0.0
+                                    let i: u64 = 0
+                                    for (end, thick) in ends {
+                                        let d: f32 = FAR
+                                        while i < end {
+                                            if box_far(some[i].lo, some[i].hi, p) < d { d = std.f32.min(d, pipe_far(some[i], p)) }
+                                            i += 1u64
+                                        }
+                                        if d >= FAR { continue }
+                                        if f >= FAR {
+                                            f = d
+                                            t = thick
+                                            continue
+                                        }
+                                        // a thin piece on a thick one only gets a small fillet
+                                        let was = f
+                                        f = soft_min(f, d, std.f32.max(cell * 0.5, blend * 1.6 * std.f32.min(t, thick)))
+                                        if d < was { t = thick }
+                                    }
+                                    field[(z - bz) * sz + y * sy + x] = f
+                                }
+                            }
+                        }
+                    }
+                }
+                bx += 4u64
+            }
+            by += 4u64
+        }
+    }
+    field
+}
+
+priv fn melt_skin(c: Clay, raws: [Raw], hot: [Meat], lo0: V3, cell: f32, blend: f32, sheets: [Sheet], mut ground: CharMesh, mut above: CharMesh) needs { std.tasks.Tasks } {
+    let hi = v3(-1.0e9, -1.0e9, -1.0e9)
+    let lo = v3(1.0e9, 1.0e9, 1.0e9)
+    for m in hot {
+        lo = low3(lo, m.lo)
+        hi = high3(hi, m.hi)
+    }
+    let _ = lo0
+    let pad = cell * 3.0
+    lo = v3_sub(lo, v3(pad, pad, pad))
+    // the middle of the body is a middle of cells, so left and right come out the same
+    lo.x = -(std.f32.ceil(std.f32.max(-lo.x, hi.x + pad) / cell) + 0.5) * cell
+    let nx = ((-lo.x * 2.0) / cell + 1.5).to_u64() + 1u64
+    let ny = ((hi.y + pad - lo.y) / cell).to_u64() + 2u64
+    let nz = ((hi.z + pad - lo.z) / cell).to_u64() + 2u64
+    let sy = nx
+    let sz = nx * ny
+    // four layers at a time, on all cores
+    let slabs = [i * 4u64 for i in 0u64..((nz + 3u64) / 4u64)]
+    let layers = std.tasks.par_map(slabs.view_of(), { bz => field_slab(hot, lo, cell, blend, nx, ny, nz, bz) })
+    let field: Vec<f32> = Vec.with_capacity<f32>(nx * ny * nz)
+    for l in layers { for f in l { field.push(f) } }
+
+    // surface nets: a point in every cell the surface goes through, in the middle of its crossings
+    let id = Vec.filled<u32>(nx * ny * nz, NOTHING)
+    let pts: Vec<V3> = []
+    let cells: Vec<u64> = []
+    let corner: [u64; 8] = [0u64, 1u64, sy, sy + 1u64, sz, sz + 1u64, sz + sy, sz + sy + 1u64]
+    let edges: [(u64, u64); 12] = [(0u64, 1u64), (2u64, 3u64), (4u64, 5u64), (6u64, 7u64), (0u64, 2u64), (1u64, 3u64), (4u64, 6u64), (5u64, 7u64), (0u64, 4u64), (1u64, 5u64), (2u64, 6u64), (3u64, 7u64)]
+    for z in 0u64..(nz - 1u64) {
+        for y in 0u64..(ny - 1u64) {
+            for x in 0u64..(nx - 1u64) {
+                let i = z * sz + y * sy + x
+                let inside: u32 = 0u32
+                for k in 0u64..8u64 { if field[i + corner[k]] < 0.0 { inside += 1u32 } }
+                if inside == 0u32 || inside == 8u32 { continue }
+                let sum = v3_zero()
+                let n: f32 = 0.0
+                for e in edges {
+                    let (a, b) = e
+                    let fa = field[i + corner[a]]
+                    let fb = field[i + corner[b]]
+                    if (fa < 0.0) == (fb < 0.0) { continue }
+                    let t = fa / (fa - fb)
+                    sum = v3_add(sum, v3_lerp(corner_at(a), corner_at(b), t))
+                    n += 1.0
+                }
+                let q = v3_mul(sum, 1.0 / n)
+                id[i] = pts.len().to_u32()
+                pts.push(v3(lo.x + (x.to_f32() + q.x) * cell, lo.y + (y.to_f32() + q.y) * cell, lo.z + (z.to_f32() + q.z) * cell))
+                cells.push(i)
+            }
+        }
+    }
+    let tris: Vec<u32> = []
+    for z in 1u64..(nz - 1u64) {
+        for y in 1u64..(ny - 1u64) {
+            for x in 1u64..(nx - 1u64) {
+                let i = z * sz + y * sy + x
+                let here = field[i] < 0.0
+                // each grid edge that is crossed gets the four cells round it
+                if here != (field[i + 1u64] < 0.0) { net_quad(mut tris, id, i - sy - sz, i - sz, i, i - sy, here) }
+                if here != (field[i + sy] < 0.0) { net_quad(mut tris, id, i - sz - 1u64, i - 1u64, i, i - sz, here) }
+                if here != (field[i + sz] < 0.0) { net_quad(mut tris, id, i - sy - 1u64, i - sy, i, i - 1u64, here) }
+            }
+        }
+    }
+
+    // two rounds of evening out take the steps of the grid away
+    for _r in 0i32..2i32 {
+        let sum = Vec.filled<V3>(pts.len(), v3_zero())
+        let n = Vec.filled<f32>(pts.len(), 0.0)
+        for t in 0u64..(tris.len() / 3u64) {
+            for k in 0u64..3u64 {
+                let a = tris[t * 3u64 + k].to_u64()
+                let b = tris[t * 3u64 + (k + 1u64) % 3u64].to_u64()
+                sum[a] = v3_add(sum[a], pts[b])
+                n[a] += 1.0
+            }
+        }
+        for i in 0u64..pts.len() { if n[i] > 0.0 { pts[i] = v3_lerp(pts[i], v3_mul(sum[i], 1.0 / n[i]), 0.40) } }
+    }
+
+    // who owns a point, and which bones pull at it
+    let bones_at: Vec<Vec<V3>> = []
+    for r in raws { bones_at.push([c.at[b] for b in r.bones]) }
+    let parts = [i for i in 0u64..24u64]
+    let n = pts.len()
+    let found = std.tasks.par_map(parts.view_of(), { k => [own_point(raws, hot, sheets, bones_at.view_of(), pts[i], cell) for i in (n * k / 24u64)..(n * (k + 1u64) / 24u64)] })
+    let owner: Vec<u32> = Vec.with_capacity<u32>(n)
+    let paint: Vec<u32> = Vec.with_capacity<u32>(n)
+    let edge_far: Vec<f32> = Vec.with_capacity<f32>(n)
+    let pulls: Vec<[Pull; 4]> = Vec.with_capacity<[Pull; 4]>(n)
+    let mark: Vec<f32> = Vec.with_capacity<f32>(n)
+    let tint: Vec<u32> = Vec.with_capacity<u32>(n)
+    for part in found {
+        for q in part {
+            owner.push(q.who)
+            paint.push(q.pal)
+            edge_far.push(q.border)
+            pulls.push(q.pulls)
+            mark.push(q.mark)
+            tint.push(q.tint)
+        }
+    }
+    if sheets.len() > 0u64 {
+        // even the patch out over its neighbours, then see who is inside
+        for _r in 0i32..5i32 {
+            let sum = [q for q in mark]
+            let count = Vec.filled<f32>(n, 1.0)
+            let hue = tint.clone()
+            for t in 0u64..(tris.len() / 3u64) {
+                for k in 0u64..3u64 {
+                    let a = tris[t * 3u64 + k].to_u64()
+                    let b = tris[t * 3u64 + (k + 1u64) % 3u64].to_u64()
+                    sum[a] += mark[b]
+                    count[a] += 1.0
+                    if mark[b] > mark[a] { hue[a] = tint[b] }
+                }
+            }
+            for i in 0u64..n { mark[i] = sum[i] / count[i] }
+            tint = hue
+        }
+        for i in 0u64..n {
+            if mark[i] > 0.0 { paint[i] = tint[i] }
+            edge_far[i] = std.f32.min(edge_far[i], std.f32.abs(mark[i]))
+        }
+    }
+
+    // points beside a border of colours move onto it, so it runs smoothly and not along the grid
+    let moved = Vec.filled<bool>(pts.len(), false)
+    for t in 0u64..(tris.len() / 3u64) {
+        for k in 0u64..3u64 {
+            let a = tris[t * 3u64 + k].to_u64()
+            let b = tris[t * 3u64 + (k + 1u64) % 3u64].to_u64()
+            if paint[a] == paint[b] { continue }
+            let s = edge_far[a] + edge_far[b]
+            if s <= 0.0 || s > 1.0e6 { continue }
+            let x = edge_far[a] / s
+            if x < 0.5 && !moved[a] {
+                pts[a] = v3_lerp(pts[a], pts[b], x)
+                moved[a] = true
+            } else if x >= 0.5 && !moved[b] {
+                pts[b] = v3_lerp(pts[b], pts[a], 1.0 - x)
+                moved[b] = true
+            }
+        }
+    }
+
+    let slim = if c.m.detail < 0.999 { thin(pts.view_of(), tris.view_of(), c.m.detail) } else { tris.clone() }
+    skin_out(c, raws, hot, pts.view_of(), slim.view_of(), owner.view_of(), paint.view_of(), moved.view_of(), edge_far.view_of(), pulls.view_of(), mut ground, mut above)
+}
+
+priv fn corner_at(k: u64) -> V3 { v3((k % 2u64).to_f32(), (k / 2u64 % 2u64).to_f32(), (k / 4u64).to_f32()) }
+
+priv fn net_quad(mut tris: Vec<u32>, id: Vec<u32>, a: u64, b: u64, d: u64, e: u64, here: bool) {
+    let q: [u32; 4] = [id[a], id[b], id[d], id[e]]
+    for k in q { if k == NOTHING { return } }
+    let order: [u64; 6] = if here { [0u64, 1u64, 2u64, 0u64, 2u64, 3u64] } else { [0u64, 2u64, 1u64, 0u64, 3u64, 2u64] }
+    for o in order { tris.push(q[o]) }
+}
+
+priv fn add_pull(mut got: Vec<Pull>, joint: u64, w: f32) {
+    if w <= 0.0 { return }
+    for i in 0u64..got.len() {
+        if got[i].joint == joint {
+            got[i].w += w
+            return
+        }
+    }
+    got.push(Pull { joint, w })
+}
+
+/// The four strongest, adding up to one.
+priv fn best_four(mut got: Vec<Pull>) -> [Pull; 4] {
+    let out: [Pull; 4] = [Pull { joint: 0u64, w: 0.0 }, Pull { joint: 0u64, w: 0.0 }, Pull { joint: 0u64, w: 0.0 }, Pull { joint: 0u64, w: 0.0 }]
+    let sum: f32 = 0.0
+    for k in 0u64..4u64 {
+        let best: f32 = 0.0
+        let who: u64 = 0
+        for i in 0u64..got.len() {
+            if got[i].w > best {
+                best = got[i].w
+                who = i
+            }
+        }
+        if best <= 0.0 || k > 0u64 && best < 0.02 * out[0].w { break }
+        out[k] = got[who]
+        sum += best
+        got[who].w = 0.0
+    }
+    if sum > 0.0 { for k in 0u64..4u64 { out[k].w = out[k].w / sum } } else { out[0].w = 1.0 }
+    out
+}
+
+/// Normals, colours and the two halves: what stands on the floor, and what does not.
+priv fn skin_out(c: Clay, raws: [Raw], hot: [Meat], pts: [V3], tris: [u32], owner: [u32], paint: [u32], moved: [bool], edge_far: [f32], pulls: [[Pull; 4]], mut ground: CharMesh, mut above: CharMesh) {
+    let norm = Vec.filled<V3>(pts.len(), v3_zero())
+    for t in 0u64..(tris.len() / 3u64) {
+        let a = tris[t * 3u64].to_u64()
+        let b = tris[t * 3u64 + 1u64].to_u64()
+        let d = tris[t * 3u64 + 2u64].to_u64()
+        let n = v3_cross(v3_sub(pts[b], pts[a]), v3_sub(pts[d], pts[a]))
+        for q in [a, b, d] { norm[q] = v3_add(norm[q], n) }
+    }
+    // a point is made once for each colour that uses it
+    let made: Map<u64, u32> = Map.new()
+    for t in 0u64..(tris.len() / 3u64) {
+        let q: [u64; 3] = [tris[t * 3u64].to_u64(), tris[t * 3u64 + 1u64].to_u64(), tris[t * 3u64 + 2u64].to_u64()]
+        let face = v3_cross(v3_sub(pts[q[1]], pts[q[0]]), v3_sub(pts[q[2]], pts[q[0]]))
+        if v3_len(face) < 1.0e-12 { continue }
+        // the corner that is farthest from any border decides
+        let who = q[0]
+        let best: f32 = -1.0
+        for k in q {
+            let sure = if moved[k] { 0.0 } else { std.f32.max(edge_far[k], 1.0e-6) }
+            if sure > best {
+                best = sure
+                who = k
+            }
+        }
+        let pal = paint[who]
+        let idx: [u32; 3] = [0u32, 0u32, 0u32]
+        let grounds: [bool; 3] = [false, false, false]
+        let all_ground = true
+        for k in 0u64..3u64 {
+            grounds[k] = raws[hot[owner[q[k]].to_u64()].raw].ground
+            if !grounds[k] { all_ground = false }
+        }
+        for k in 0u64..3u64 {
+            let i = q[k]
+            let key = if c.m.facets { t * 3u64 + k + 4294967296u64 } else { i * 64u64 + pal.to_u64() }
+            match made.lookup(key) {
+                .Some(v) => { idx[k] = v }
+                .None => {
+                    let own = hot[owner[i].to_u64()]
+                    let span = std.f32.max(own.hi.y - own.lo.y, 0.12)
+                    let n = if c.m.facets { v3_norm(face) } else if v3_len(norm[i]) > 1.0e-12 { v3_norm(norm[i]) } else { v3_norm(face) }
+                    let w = pulls[i]
+                    let v = Vertex {
+                        pos: pts[i], norm: n, u: pal_u(pal), v: clamp01(0.5 - (pts[i].y - (own.hi.y + own.lo.y) * 0.5) / span), ao: 1.0
+                        j0: w[0].joint.to_u16(), j1: w[1].joint.to_u16(), w0: w[0].w, w1: w[1].w, j2: w[2].joint.to_u16(), j3: w[3].joint.to_u16(), w2: w[2].w, w3: w[3].w
+                    }
+                    let at = if grounds[k] {
+                        ground.verts.push(v)
+                        ground.verts.len().to_u32() - 1u32 + ACROSS
+                    } else {
+                        above.verts.push(v)
+                        above.verts.len().to_u32() - 1u32
+                    }
+                    made.insert(key, at)
+                    idx[k] = at
+                }
+            }
+        }
+        for k in idx { if all_ground { ground.tris.push(k - ACROSS) } else { above.tris.push(k) } }
+    }
+}
+
+test "melt: two bodies become one closed skin" {
+    let look = MonsterLook { eyes: "dark", crown: false, horns: "none", wings: "none", spikes: false, palette: Vec.filled<Rgb>(16u64, rgb(90u8, 90u8, 90u8)), style: Style { blend: 0.6 } }
+    let c = clay(.Stand, 1.0, v3(0.0, 1.0, 0.0), look)
+    let arm = bone(mut c, "arm", 1, v3(0.5, 1.0, 0.0))
+    let p = part()
+    add_ball(mut p, v3(0.0, 1.0, 0.0), 0.6, 0.6, 0.6, 18, 12)
+    on(mut c, p, PAL_PRIMARY, 1u64, 60.0)
+    p = part()
+    add_limb(mut p, [v3(0.3, 1.0, 0.0), v3(0.9, 1.0, 0.0), v3(1.5, 1.0, 0.0)], [0.2, 0.2, 0.15], 12, 3)
+    on(mut c, p, PAL_PRIMARY, arm, 60.0)
+    let q = provide { std.tasks.PoolTasks } { finish_clay("two", move c, 1.2) }
+    // every edge is shared by two triangles that run it in opposite ways
+    let seen: Map<u64, u32> = Map.new()
+    let n = q.mesh.tris.len() / 3u64
+    assert n > 500u64
+    for t in 0u64..n {
+        for k in 0u64..3u64 {
+            let key = q.mesh.tris[t * 3u64 + k].to_u64() * 4294967296u64 + q.mesh.tris[t * 3u64 + (k + 1u64) % 3u64].to_u64()
+            assert seen.lookup(key) is .None
+            seen.insert(key, 1u32)
+        }
+    }
+    let both: u64 = 0
+    for t in 0u64..n {
+        for k in 0u64..3u64 {
+            let key = q.mesh.tris[t * 3u64 + (k + 1u64) % 3u64].to_u64() * 4294967296u64 + q.mesh.tris[t * 3u64 + k].to_u64()
+            assert seen.lookup(key) is .Some(_)
+        }
+    }
+    for v in q.mesh.verts {
+        assert std.f32.abs(v.w0 + v.w1 + v.w2 + v.w3 - 1.0) < 0.001
+        if v.w0 > 0.2 && v.w1 > 0.2 { both += 1 }
+    }
+    // the join hangs on both bones
+    assert both > 10u64
+}

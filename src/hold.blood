@@ -1,0 +1,286 @@
+/// How weapons and shields are held. The movements come from somebody with a sword, so a spear would stick out sideways and a
+/// second hand would hang in the air. Here the arm looks for a natural place for what it holds: the hand goes to a point near
+/// the shoulder, the weapon points where that weapon points, the wrist stays easy, and two hands really meet on one shaft.
+namespace bloodrig
+
+pub const OPT_HOLD: str = "usual|ready|low|shoulder|raised|free"
+pub const OPT_HOLD_L: str = "usual|shield|upright|tray|free"
+
+/// The space in which things are made for a hand. In the fist: +Y along the shaft, +Z ahead. On a palm (tray): +Y up from it, +Z
+/// towards its owner.
+pub fn grip_of(spec: CharacterSpec, skel: Skeleton, j: u64) -> Mat4 {
+    let w = skel.bind_world[j]
+    let s = skel.scale * std.f32.sqrt(spec.body.hand_scale) * spec.body.gear
+    if j != B_HANDSLOT_L || spec.look.hold_l != "tray" { return slot(w, s) }
+    Mat4 { c0: v3_mul(w.c1, -s), c1: v3_mul(w.c2, -s), c2: v3_mul(w.c0, s), c3: v3_add(w.c3, v3_mul(w.c2, 0.012 * s)) }
+}
+
+/// Where the hand is, seen from the shoulder in lengths of the arm, and where the weapon points: outward, up, forward.
+@derive(Copy)
+priv struct Way {
+    at: V3
+    points: V3
+}
+
+priv fn way(a: f32, b: f32, c: f32, x: f32, y: f32, z: f32) -> Way { Way { at: v3(a, b, c), points: v3_norm(v3(x, y, z)) } }
+
+priv fn way_of(weapon: str, hold: str) -> Way {
+    if weapon == "spear" || weapon == "staff" {
+        if hold == "shoulder" { return way(0.10, -0.46, 0.52, 0.16, 0.52, -0.84) }
+        if hold == "raised" { return way(0.55, 0.10, 0.45, 0.05, 1.0, 0.10) }
+        // it stands on the floor beside its owner
+        return way(0.46, -0.40, 0.50, 0.04, 1.0, 0.06)
+    }
+    if weapon == "bow" { return if hold == "raised" { way(0.45, -0.05, 0.80, 0.0, 1.0, 0.0) } else { way(0.42, -0.62, 0.46, 0.16, 0.95, 0.26) } }
+    if hold == "low" { return way(0.36, -0.88, 0.24, 0.22, -0.42, 0.88) }
+    if hold == "shoulder" { return way(0.14, -0.44, 0.52, 0.24, 0.50, -0.83) }
+    if hold == "raised" { return way(0.58, 0.24, 0.34, 0.26, 0.93, 0.26) }
+    if weapon == "greatsword" { return way(0.02, -0.60, 0.66, 0.24, 0.86, 0.44) }
+    if weapon == "battleaxe" { return way(0.10, -0.46, 0.64, 0.34, 0.90, 0.26) }
+    if weapon == "warhammer" { return way(0.34, -0.60, 0.46, 0.16, 0.95, 0.28) }
+    way(0.32, -0.58, 0.50, 0.12, 0.62, 0.78)
+}
+
+/// How far the shaft goes on under the hand, in base units; only for what is long there.
+priv fn foot_of(weapon: str) -> f32 { if weapon == "spear" { 0.90 } else if weapon == "staff" { 0.80 } else if weapon == "bow" { 0.96 } else { 0.0 } }
+
+/// Where the second hand is on the shaft, in base units.
+priv fn second_hand(weapon: str) -> f32 { if weapon == "greatsword" { -0.21 } else if weapon == "battleaxe" { -0.36 } else { 0.0 } }
+
+/// How much of the natural hold there is in a clip: all of it while standing, and at both ends of a blow.
+priv fn share(clip: str, u: f32, both: bool, hold: str) -> f32 {
+    if clip == "idle" { return 1.0 }
+    if clip == "walk" || clip == "run" { return if both || !is_in(hold, "usual|ready") { 1.0 } else { 0.0 } }
+    if clip == "die" { return 1.0 - smoothstep(u / 0.25) }
+    1.0 - smoothstep(u / 0.20) + smoothstep((u - 0.82) / 0.18)
+}
+
+/// Bone turns in the world, and where the bones are.
+priv struct Body {
+    q: Vec<Quat>
+    at: Vec<V3>
+}
+
+priv fn body_of(skel: Skeleton, pose: PoseFrame) -> Body {
+    let b = Body { q: [], at: [] }
+    for i in 0u64..CORE_BONE_COUNT {
+        let t = if i == B_HIPS { pose.hips } else { skel.bones[i].rest_t }
+        if skel.bones[i].parent < 0 {
+            b.q.push(pose.rots[i])
+            b.at.push(t)
+        } else {
+            let p = skel.bones[i].parent.to_u64()
+            b.q.push(q_norm(q_mul(b.q[p], pose.rots[i])))
+            b.at.push(v3_add(b.at[p], q_rot(b.q[p], t)))
+        }
+    }
+    b
+}
+
+/// The turn whose Y points along `y` and whose X comes as near to `x` as it can.
+priv fn turn_to(y: V3, x: V3) -> Quat {
+    let q = q_arc(v3(0.0, 1.0, 0.0), y)
+    let want = v3_sub(x, v3_mul(y, v3_dot(x, y)))
+    if v3_len(want) < 1.0e-4 { return q }
+    let has = q_rot(q, v3(1.0, 0.0, 0.0))
+    if v3_dot(v3_norm(want), has) < -0.9995 { return q_norm(q_mul(q_axis_angle(y, PI), q)) }
+    q_norm(q_mul(q_arc(has, want), q))
+}
+
+/// Brings one hand to `grip` with the slot turned by `slot`, or by `y` alone when only the direction of a shaft matters.
+priv fn reach_for(skel: Skeleton, b: Body, left: bool, grip: V3, y: V3, face: Option<V3>, w: f32, as_moved: bool, mut pose: PoseFrame) {
+    if w <= 0.001 { return }
+    let up = if left { B_UPPERARM_L } else { B_UPPERARM_R }
+    let low = up + 1u64
+    let wrist = up + 2u64
+    let hand = up + 3u64
+    let slot = up + 4u64
+    let side: f32 = if left { 1.0 } else { -1.0 }
+    let shoulder = b.at[up]
+    let l1 = v3_len(skel.bones[low].rest_t)
+    let l2 = v3_len(skel.bones[wrist].rest_t)
+    // from the wrist to the middle of the fist, in the space of the hand
+    let palm = v3_add(skel.bones[hand].rest_t, skel.bones[slot].rest_t)
+    let along = v3_norm(v3_sub(grip, b.at[low]))
+    let turned = q_id()
+    let elbow = b.at[low]
+    let joint = b.at[wrist]
+    for _i in 0i32..8i32 {
+        // the slot of a hand has X along the arm: to the fingers on the right, to the elbow on the left
+        let s = match face {
+            .Some(z) => {
+                let x = v3_norm(v3_cross(y, z))
+                turn_to(v3_norm(v3_cross(z, x)), x)
+            }
+            .None => turn_to(y, v3_mul(along, -side))
+        }
+        turned = q_norm(q_mul(s, q_inv(skel.bones[slot].rest_r)))
+        joint = v3_sub(grip, q_rot(turned, palm))
+        let d = v3_sub(joint, shoulder)
+        let far = std.f32.min(v3_len(d), (l1 + l2) * 0.985)
+        far = std.f32.max(far, std.f32.abs(l1 - l2) * 1.05 + 0.02 * l1)
+        let n = v3_norm(d)
+        joint = v3_add(shoulder, v3_mul(n, far))
+        // the elbow hangs down, a little out and back
+        // or, in a blow, stays on the side where the movement has it: a raised arm must not flip
+        let pole = if as_moved { v3_norm(v3_sub(b.at[low], shoulder)) } else { v3(side * 0.55, -0.72, -0.42) }
+        let p = v3_sub(pole, v3_mul(n, v3_dot(pole, n)))
+        let a = (l1 * l1 - l2 * l2 + far * far) / (2.0 * far)
+        let h = std.f32.sqrt(std.f32.max(0.0, l1 * l1 - a * a))
+        elbow = v3_add(shoulder, v3_add(v3_mul(n, a), v3_mul(v3_norm(p), h)))
+        // half way each time, or it swings between two answers
+        along = v3_norm(v3_add(along, v3_norm(v3_sub(joint, elbow))))
+    }
+    along = v3_norm(v3_sub(joint, elbow))
+    let q1 = q_norm(q_mul(q_arc(v3_sub(b.at[low], shoulder), v3_sub(elbow, shoulder)), b.q[up]))
+    let q2 = q_mul(q1, skel.bones[low].rest_r)
+    q2 = q_norm(q_mul(q_arc(q_rot(q2, skel.bones[wrist].rest_t), along), q2))
+    // the forearm turns along with the hand, so the wrist need not
+    let easy = q_mul(q2, q_mul(skel.bones[wrist].rest_r, skel.bones[hand].rest_r))
+    let rest = q_norm(q_mul(turned, q_inv(easy)))
+    if rest.w < 0.0 { rest = Quat { x: -rest.x, y: -rest.y, z: -rest.z, w: -rest.w } }
+    let k = rest.x * along.x + rest.y * along.y + rest.z * along.z
+    let twist = q_norm(Quat { x: along.x * k, y: along.y * k, z: along.z * k, w: std.f32.max(rest.w, 1.0e-4) })
+    // near half a turn it could go either way, so there it goes none
+    q2 = q_norm(q_mul(q_nlerp(q_id(), twist, 0.6 * smoothstep(rest.w / 0.4)), q2))
+    // no wrist bends further than this: what is too much, the weapon gives in
+    let straight = q_norm(q_mul(q2, q_mul(skel.bones[wrist].rest_r, skel.bones[hand].rest_r)))
+    turned = q_align(straight, turned)
+    let bend = q_dot(straight, turned)
+    if bend < 0.72 { turned = q_nlerp(straight, turned, clamp01(0.30 + 0.70 * bend / 0.72)) }
+    let q3 = q_mul(q2, skel.bones[wrist].rest_r)
+    q3 = q_nlerp(q3, q_align(q3, turned), 0.5)
+    let to = [q_mul(q_inv(b.q[skel.bones[up].parent.to_u64()]), q1), q_mul(q_inv(q1), q2), q_mul(q_inv(q2), q3), q_mul(q_inv(q3), turned)]
+    for i in 0u64..4u64 {
+        let was = pose.rots[up + i]
+        pose.rots[up + i] = q_norm(q_nlerp(was, q_align(was, to[i]), w))
+    }
+}
+
+priv fn near(s: V3, long: f32, out: f32, up: f32, ahead: f32) -> V3 { v3(s.x + out * long, s.y + up * long, s.z + ahead * long) }
+
+/// Puts the arms of a person where they belong with what they hold.
+pub fn hold_well(spec: CharacterSpec, extra: Plan, skel: Skeleton, clip: str, u: f32, left: bool, right: bool, mut pose: PoseFrame) {
+    let look = spec.look
+    let long = v3_len(skel.bones[B_LOWERARM_R].rest_t) + v3_len(skel.bones[B_WRIST_R].rest_t) + v3_len(skel.bones[B_HAND_R].rest_t) + v3_len(skel.bones[B_HANDSLOT_R].rest_t)
+    // so much of a base unit is a weapon in this hand
+    let size = skel.scale * std.f32.sqrt(spec.body.hand_scale) * spec.body.gear
+    let front = (0.34 * spec.body.chest_depth + 0.10) * skel.scale
+    let busy = look.weapon_l != "none" || spec.own_l
+    let both = two_handed(look.weapon_r) && look.weapon_r != "bow" && !busy
+    // a weapon for two hands in one: carried like a hammer
+    let kind = if busy && is_in(look.weapon_r, "greatsword|battleaxe") { "warhammer" } else { look.weapon_r }
+    if look.weapon_r != "none" && look.hold != "free" && right {
+        let w = share(clip, u, both, look.hold)
+        let walks = clip == "walk" || clip == "run"
+        let hold = if look.hold == "usual" { if both && walks { "shoulder" } else { "ready" } } else { look.hold }
+        let g = way_of(kind, hold)
+        let b = body_of(skel, pose)
+        let s = b.at[B_UPPERARM_R]
+        let at = v3(s.x - g.at.x * long, s.y + g.at.y * long, s.z + g.at.z * long)
+        // short arms still have to get round a belly
+        if both && hold == "ready" { at.z = std.f32.max(at.z, std.f32.min(front, s.z + 0.94 * long)) }
+        let d = v3(-g.points.x, g.points.y, g.points.z)
+        let foot = (if look.under > 0.0 && foot_of(look.weapon_r) > 0.0 { look.under } else { foot_of(look.weapon_r) }) * size
+        // a broad one keeps away from the head
+        if look.wide > 0.26 && hold != "low" && hold != "shoulder" { d = v3_norm(v3(d.x - std.f32.min(0.55, (look.wide - 0.26) * 1.3), d.y, d.z + std.f32.min(0.25, (look.wide - 0.26) * 0.6))) }
+        if hold == "low" {
+            // its tip rests on the floor at most, however long it is
+            let tip = (if look.above > 0.0 { look.above } else if is_in(look.weapon_r, "greatsword|battleaxe") { 1.86 } else { 1.3 }) * size
+            let room = at.y - look.wide * size
+            let down = std.f32.max(-0.95, std.f32.min(0.6, -room / std.f32.max(tip, 1.0e-3)))
+            if d.y < down {
+                let flat = v3_norm(v3(d.x, 0.0, d.z))
+                d = v3_add(v3_mul(flat, std.f32.sqrt(1.0 - down * down)), v3(0.0, down, 0.0))
+            }
+        }
+        if foot > 0.0 && hold != "shoulder" && hold != "raised" {
+            at.y = std.f32.max(at.y, std.f32.min(foot, s.y + 0.10 * long))
+            if at.y < foot {
+                // too long to stand upright: it leans, foot on the floor
+                let c = at.y / foot
+                let lean = std.f32.sqrt(std.f32.max(0.0, 1.0 - c * c))
+                d = v3_norm(v3(-0.45 * lean, c, 0.89 * lean))
+            }
+        }
+        if both && hold == "ready" {
+            // short arms: the weapon comes to where both can hold it
+            let o = b.at[B_UPPERARM_L]
+            for _i in 0i32..6i32 {
+                let gap = v3_sub(v3_add(at, v3_mul(d, second_hand(look.weapon_r) * size)), o)
+                let over = v3_len(gap) - 0.90 * long
+                if over > 0.0 { at = v3_sub(at, v3_mul(v3_norm(gap), over)) }
+                let mine = v3_sub(at, s)
+                if v3_len(mine) > 0.94 * long { at = v3_add(s, v3_mul(v3_norm(mine), 0.94 * long)) }
+                // not into the belly
+                at.z = std.f32.max(at.z, std.f32.min(front, s.z + 0.80 * long))
+            }
+            // and its head away from his own
+            d = v3_norm(v3(d.x - 0.16, d.y, d.z + 0.10))
+        }
+        reach_for(skel, b, false, at, d, .None, w, false, mut pose)
+        let second = second_hand(look.weapon_r) * size
+        let lock = if hold == "ready" { std.f32.max(w, if clip == "attack" { 1.0 } else { 0.0 }) } else if clip == "attack" { 1.0 } else { 0.0 }
+        if both && left && lock > 0.0 {
+            let b = body_of(skel, pose)
+            let shaft = q_rot(b.q[B_HANDSLOT_R], v3(0.0, 1.0, 0.0))
+            let spot = v3_add(b.at[B_HANDSLOT_R], v3_mul(shaft, second))
+            // only when the arm is long enough to get there
+            let far = v3_len(v3_sub(spot, b.at[B_UPPERARM_L])) / long
+            reach_for(skel, b, true, spot, shaft, .None, lock * (1.0 - smoothstep((far - (if clip == "attack" { 0.80 } else { 1.0 })) / 0.55)), clip == "attack", mut pose)
+        }
+    }
+    let l = look.weapon_l
+    if !busy || !left || look.hold_l == "free" { return }
+    // what stands on a palm would fall off in a walk
+    let tray = look.hold_l == "tray"
+    let w: f32 = if tray && clip != "die" { 1.0 } else { share(clip, u, tray, "usual") }
+    if w <= 0.0 { return }
+    if tray { for f in extra.fists { if f.side > 0.0 { set_fist(f, 0.06, mut pose.rots) } } }
+    let b = body_of(skel, pose)
+    let s = b.at[B_UPPERARM_L]
+    if tray {
+        // the forearm level in front of the belly, palm up
+        let arm = v3_norm(v3(-0.30, 0.0, 0.95))
+        reach_for(skel, b, true, near(s, long, 0.10, -0.50, 0.70), v3_norm(v3_cross(v3(0.0, -1.0, 0.0), v3_mul(arm, -1.0))), .Some(v3(0.0, -1.0, 0.0)), w, false, mut pose)
+    } else if look.hold_l == "shield" || look.hold_l == "usual" && is_in(l, "kite_shield|round_shield|buckler") {
+        reach_for(skel, b, true, near(s, long, 0.30, -0.58, 0.60), v3(0.0, 1.0, 0.0), .Some(v3_norm(v3(0.60, 0.04, 0.80))), w, false, mut pose)
+    } else if look.hold_l == "upright" || l == "none" {
+        // its front ahead
+        reach_for(skel, b, true, near(s, long, 0.32, -0.52, 0.60), v3(0.0, 1.0, 0.0), .Some(v3_norm(v3(0.25, 0.0, 0.97))), w, false, mut pose)
+    } else if l == "lantern" {
+        reach_for(skel, b, true, near(s, long, 0.36, -0.34, 0.66), v3(0.0, 1.0, 0.0), .None, w, false, mut pose)
+    } else if l == "spellbook" {
+        reach_for(skel, b, true, near(s, long, 0.10, -0.46, 0.68), v3_norm(v3(0.0, 0.94, 0.34)), .None, w, false, mut pose)
+    } else {
+        reach_for(skel, b, true, near(s, long, 0.32, -0.60, 0.48), v3_norm(v3(0.16, 0.50, 0.85)), .None, w, false, mut pose)
+    }
+}
+
+test "hold: a spear stands, a sword points ahead, and two hands meet on one shaft" {
+    provide { std.tasks.PoolTasks } {
+        for body in ["{}", "{\"head_scale\": 0.45, \"leg_length\": 2.3, \"torso_length\": 1.3, \"arm_length\": 1.45, \"shoulder_width\": 1.2}"] {
+            for w in ["spear", "staff", "sword", "greatsword", "battleaxe", "bow"] {
+                let c = make_character("{\"body\": $body, \"look\": {\"weapon_r\": \"$w\", \"weapon_l\": \"none\"}}")?
+                let m = world_of(c.skel, pose_of(c, "idle", 0.3))
+                let d = v3_norm(m4_vec(m[B_HANDSLOT_R], v3(0.0, 1.0, 0.0)))
+                assert d.y > 0.45 && (w != "sword" || d.z > 0.5)
+                if w == "greatsword" || w == "battleaxe" {
+                    // the left fist is on the line of the shaft
+                    let o = v3_sub(m[B_HANDSLOT_L].c3, m[B_HANDSLOT_R].c3)
+                    assert v3_len(v3_sub(o, v3_mul(d, v3_dot(o, d)))) < 0.05
+                }
+                assert faultless(c)
+            }
+        }
+        assert try { make_character("{\"look\": {\"hold\": \"sideways\"}}")? } is .Err(_)
+        // what lies on a palm stays level, whatever the other hand does
+        let c = make_character("{\"look\": {\"weapon_r\": \"battleaxe\", \"weapon_l\": \"none\", \"hold_l\": \"tray\"}, \"parts\": [{\"on\": \"grip_l\", \"shape\": \"box\", \"size\": [0.2, 0.02, 0.2]}]}")?
+        for clip in ["idle", "walk", "attack", "cast"] {
+            for k in 0i32..5i32 {
+                let m = world_of(c.skel, pose_of(c, clip, k.to_f32() / 4.0))
+                assert v3_norm(m4_vec(m[B_HANDSLOT_L], v3(0.0, 0.0, 1.0))).y < -0.9
+            }
+        }
+    }
+}

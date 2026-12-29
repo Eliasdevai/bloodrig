@@ -1,0 +1,666 @@
+/// Bodies nobody made before (`"kind": "creature"`) and things without life (`"kind": "thing"`): the recipe names the parts and
+/// where they are, this works out the bones, hangs the skin on them and says how each one moves.
+namespace bloodrig
+
+pub const OPT_GAIT: str = "walk|hop|float|fly|slither|stand"
+pub const OPT_STRIKE: str = "bite|claw|charge|sting|slam|kick"
+pub const CREATURE_ROLES: str = "detail|body|neck|head|jaw|eye|leg|arm|tail|wing|spin|hinge|sway"
+pub const OPT_FOOT: str = "none|paw|claw|hoof|web|talon"
+pub const FREE_KEYS: str = "spec|kind|name|height|hide|gait|strike|hover|soft|topple|eyes|style|parts|moves|worn"
+/// Head scale over height in base units, for a hero of real proportions.
+priv const HERO_HEAD: f32 = 0.18
+priv const MOST_BONES: u64 = 110u64
+priv const MOST_TRIANGLES: u64 = 150000u64
+
+/// How a thing is held or worn: `hold` is the point of it that comes to the joint, `moves` the weapon whose movements fit.
+@derive(std.Json)
+pub struct WornInput {
+    pub on: str = "grip_r"
+    pub hold: Option<Vec<f32>> = .None
+    pub turn: Option<Vec<f32>> = .None
+    pub scale: f32 = 1.0
+    pub moves: str = ""
+    pub covers: bool = false
+    pub mirror: bool = false
+}
+
+pub struct Worn {
+    pub on: str
+    pub hold: V3
+    pub turn: V3
+    pub scale: f32
+    pub moves: str
+    /// it takes the place of hair and helmet
+    pub covers: bool
+    pub mirror: bool
+}
+
+pub struct Item {
+    pub model: Character
+    pub worn: Worn
+}
+
+pub const WORN_KEYS: str = "on|hold|turn|scale|moves|covers|mirror"
+
+/// A thing that can be worn, from its recipe.
+pub fn make_item(text: str) -> Item needs { std.tasks.Tasks } fails { SpecError } {
+    if !is_free(text) { fail bad("only a recipe with kind thing can be worn") }
+    let r = try { std.json.decode<FreeInput>(text)? } catch { e => fail bad("JSON decode failed: $e") }
+    let w = r.worn ?? fail bad("this thing does not say how it is worn: it needs a worn with on and hold")
+    let on = one_of("worn.on", w.on, PERSON_SPOTS)?
+    let moves = if w.moves.is_empty() { "" } else { one_of("worn.moves", w.moves, OPT_WEAPON_R)? }
+    let model = make_free(text)?
+    Item { model, worn: Worn { on, hold: triple(w.hold, v3_zero(), "worn.hold")?, turn: v3_mul(triple(w.turn, v3_zero(), "worn.turn")?, PI / 180.0), scale: dial("worn.scale", w.scale, 0.05, 20.0)?, moves, covers: w.covers, mirror: w.mirror } }
+}
+
+/// The recipe of somebody who gets these things: what was in that place goes.
+pub fn dressed(spec: CharacterSpec, items: [Item]) -> CharacterSpec {
+    let s = spec.clone()
+    for i in items {
+        if i.worn.on == "grip_r" {
+            s.own_r = true
+            if !i.worn.moves.is_empty() { s.look.weapon_r = i.worn.moves.clone() }
+            if two_handed(s.look.weapon_r) { s.look.weapon_l = "none" }
+        }
+        if i.worn.on == "grip_l" { s.own_l = true }
+        if i.worn.on == "head" && i.worn.covers {
+            s.look.helmet = "bare"
+            s.look.hair_style = "none"
+        }
+    }
+    s
+}
+
+/// Hangs a thing on a finished person: stiff, on one bone, in its own size.
+pub fn wear(mut c: Character, i: Item) {
+    let .Person { spec, .. } = c.being else { return }
+    let w = i.worn
+    let pair = is_in(w.on, "upperarm|lowerarm|hand|thigh|shin|foot")
+    let grip = w.on == "grip_r" || w.on == "grip_l"
+    // free units of the thing to metres, for somebody of any height
+    let k = i.model.skel.scale * w.scale * c.skel.total_h / 1.75
+    // what goes on a head is made for a grown hero; a bigger head gets a bigger one
+    if w.on == "head" { k *= spec.body.head_scale * c.skel.scale / c.skel.total_h / HERO_HEAD }
+    let swatches: Vec<u32> = []
+    for q in 0u64..i.model.mesh.palette.len() { swatches.push(NOTHING) }
+    for right in [false, true] {
+        if right && !(pair || w.mirror) { continue }
+        let bone = if grip { if w.on == "grip_r" { B_HANDSLOT_R } else { B_HANDSLOT_L } } else { spot_of(w.on, right && pair).bone }
+        let bw = c.skel.bind_world[bone]
+        // hands turn with the slot, everything else stands as it is in the T-pose
+        let to = if grip { if bone == B_HANDSLOT_L && spec.look.hold_l == "tray" { Mat4 { c0: v3_mul(bw.c1, -1.0), c1: v3_mul(bw.c2, -1.0), c2: bw.c0, c3: bw.c3 } } else { bw } } else { m4_trs(bw.c3, q_id(), v3(1.0, 1.0, 1.0)) }
+        let lift = i.model.skel.lift
+        let m = m4_mul(to, m4_mul(m4_trs(v3_zero(), q_euler(w.turn.x, w.turn.y, w.turn.z), v3(1.0, 1.0, 1.0)), m4_trs(v3_mul(v3(w.hold.x, w.hold.y, w.hold.z), -k), q_id(), v3(k / i.model.skel.scale, k / i.model.skel.scale, k / i.model.skel.scale))))
+        let from = c.mesh.verts.len().to_u32()
+        let loose = c.mesh.loose.len().to_u16()
+        for l in i.model.mesh.loose {
+            c.mesh.loose.push(Loose { name: l.name.clone(), kind: l.kind, root: bone, side: l.side, on: w.on.clone(), rows: [[m4_pt(m, v3(if right { -p.x } else { p.x }, p.y + lift * i.model.skel.scale, p.z)) for p in r] for r in l.rows] })
+        }
+        for v in i.model.mesh.verts {
+            let idx = (v.u * PAL_COUNT.to_f32()).to_u64()
+            if swatches[idx] == NOTHING { swatches[idx] = nearest_swatch(mut c.mesh, i.model.mesh.palette[idx], stuff_of(i.model.mesh, idx.to_u32()), made_of(i.model.mesh, idx.to_u32()), finish_of(i.model.mesh, idx.to_u32())) }
+            let p = v3(v.pos.x, v.pos.y + lift * i.model.skel.scale, v.pos.z)
+            let n = v.norm
+            if right {
+                p.x = -p.x
+                n.x = -n.x
+            }
+            let q = v
+            q.pos = m4_pt(m, p)
+            q.norm = v3_norm(m4_vec(m, n))
+            q.u = pal_u(swatches[idx])
+            q.j0 = bone.to_u16()
+            q.j1 = 0u16
+            q.w0 = 1.0
+            q.w1 = 0.0
+            q.w2 = 0.0
+            q.w3 = 0.0
+            if q.loose > 0u16 { q.loose += loose }
+            c.mesh.verts.push(q)
+        }
+        for t in 0u64..(i.model.mesh.tris.len() / 3u64) {
+            let a = i.model.mesh.tris[t * 3u64]
+            let b = i.model.mesh.tris[t * 3u64 + 1u64]
+            let d = i.model.mesh.tris[t * 3u64 + 2u64]
+            c.mesh.tris.push(from + a)
+            c.mesh.tris.push(from + (if right { d } else { b }))
+            c.mesh.tris.push(from + (if right { b } else { d }))
+        }
+    }
+}
+
+/// A swatch of its own, or when all are taken the nearest colour there is.
+priv fn nearest_swatch(mut m: CharMesh, c: Rgb, stuff: u32, made: u32, finish: Finish) -> u32 {
+    if own_made(mut m, c, stuff, made, finish) is .Some(i) { return i }
+    let best: f32 = 1.0e9
+    let found: u32 = 0u32
+    for i in 0u64..m.palette.len() {
+        let q = m.palette[i]
+        let d = v3_len(v3(q.r.to_f32() - c.r.to_f32(), q.g.to_f32() - c.g.to_f32(), q.b.to_f32() - c.b.to_f32())) + (if stuff_of(m, i.to_u32()) == stuff { 0.0 } else { 60.0 })
+        if d < best {
+            best = d
+            found = i.to_u32()
+        }
+    }
+    found
+}
+
+@derive(std.Json)
+pub struct FreeInput {
+    pub spec: Option<u32> = .None
+    pub kind: str = "creature"
+    pub name: str = "creature"
+    pub height: f32 = 1.5
+    pub gait: str = "walk"
+    pub strike: str = "bite"
+    pub hover: f32 = 0.0
+    /// what the body is made of
+    pub hide: str = "smooth"
+    pub soft: f32 = 0.0
+    pub topple: Option<f32> = .None
+    pub eyes: str = "dark"
+    pub style: Option<StyleInput> = .None
+    pub parts: Option<Vec<ShapeInput>> = .None
+    pub moves: Option<Vec<MoveInput>> = .None
+    pub worn: Option<WornInput> = .None
+    pub primary: str = "8A7A6A"
+    pub secondary: str = "C8B498"
+    pub trim: str = "D8A84A"
+    pub cloth: str = "A83A32"
+    pub leather: str = "6A4630"
+    pub metal: str = "8E98A8"
+    pub glow: str = "FFC84A"
+    pub wood: str = "7A5438"
+}
+
+pub const FREE_COLORS: str = "primary|secondary|trim|cloth|leather|metal|glow|wood"
+
+/// A finished part of the body: whoever hangs on it looks for its nearest bone.
+struct Made {
+    name: str
+    /// 1 left, -1 right, 0 in the middle
+    side: f32
+    bones: Vec<u64>
+}
+
+/// The bone of `name` nearest to `p`, on its own side of the body when there are two.
+priv fn nearest(c: Clay, made: [Made], name: str, side: f32, p: V3) -> Option<u64> {
+    let best: f32 = 1.0e9
+    let found: Option<u64> = .None
+    for m in made {
+        if m.name != name { continue }
+        for b in m.bones {
+            let far = v3_len(v3_sub(c.at[b], p)) + (if m.side != 0.0 && side != 0.0 && m.side != side { 1000.0 } else { 0.0 })
+            if far < best {
+                best = far
+                found = .Some(b)
+            }
+        }
+    }
+    found
+}
+
+priv fn made_names(made: [Made]) -> str {
+    let out: Vec<str> = []
+    for m in made { if !out.contains(m.name) { out.push(m.name.clone()) } }
+    let s = ""
+    for i in 0u64..out.len() { s.push("${if i > 0u64 { ", " } else { "" }}${out[i]}") }
+    s
+}
+
+/// A row of points thinned or filled to `n`, evenly along its length.
+priv fn resample(pts: [V3], n: u64) -> Vec<V3> {
+    let total: f32 = 0.0
+    for i in 1u64..pts.len() { total += v3_len(v3_sub(pts[i], pts[i - 1u64])) }
+    let out: Vec<V3> = []
+    for k in 0u64..n {
+        let want = total * k.to_f32() / std.num.max(n - 1u64, 1u64).to_f32()
+        let i: u64 = 1
+        while i + 1u64 < pts.len() {
+            let l = v3_len(v3_sub(pts[i], pts[i - 1u64]))
+            if want <= l { break }
+            want -= l
+            i += 1
+        }
+        let l = v3_len(v3_sub(pts[i], pts[i - 1u64]))
+        out.push(v3_lerp(pts[i - 1u64], pts[i], if l > 1.0e-6 { clamp01(want / l) } else { 0.0 }))
+    }
+    out
+}
+
+priv fn row_length(pts: [V3]) -> f32 {
+    let total: f32 = 0.0
+    for i in 1u64..pts.len() { total += v3_len(v3_sub(pts[i], pts[i - 1u64])) }
+    total
+}
+
+/// Its points with the copy and the side worked in.
+priv fn placed(q: Shape, copy: i32, side: f32) -> Vec<V3> {
+    let m = copy_at(q, copy)
+    let out: Vec<V3> = []
+    for p in q.points {
+        let w = m4_pt(m, p)
+        out.push(if side < 0.0 { v3(-w.x, w.y, w.z) } else { w })
+    }
+    if out.len() == 0u64 { out.push(if side < 0.0 { v3(-m.c3.x, m.c3.y, m.c3.z) } else { m.c3 }) }
+    out
+}
+
+/// The skin of one copy on one side.
+pub fn skin_of_copy(q: Shape, copy: i32, side: f32) -> Part {
+    let one = part()
+    one_shape(mut one, q)
+    move_part(mut one, 0u64, copy_at(q, copy))
+    if side < 0.0 { flip_part(mut one) }
+    one
+}
+
+pub fn is_free(text: str) -> bool {
+    let k: Option<Option<str>> = try { std.json.Cursor.new(text).opt_str("kind")? }
+    k is .Some(q) && q is .Some(s) && (s == "creature" || s == "thing")
+}
+
+pub fn make_free(text: str) -> Character needs { std.tasks.Tasks } fails { SpecError } {
+    let r = try { std.json.decode<FreeInput>(text)? } catch { e => fail SpecError { message: "JSON decode failed: $e" } }
+    let cur = std.json.Cursor.new(text)
+    known_keys(cur, "the ${r.kind}", "$FREE_KEYS|$FREE_COLORS")?
+    check_style_keys(cur)?
+    check_part_keys(cur)?
+    check_move_keys(cur)?
+    let worn: Option<std.json.Cursor> = try { cur.get_field("worn")? } catch { e => fail bad("worn: $e") }
+    if worn is .Some(q) { known_keys(q, "worn", WORN_KEYS)? }
+    if r.spec is .Some(v) { if v != SPEC_VERSION { fail bad("unsupported spec version $v (this bloodrig reads spec $SPEC_VERSION)") } }
+    if r.name.is_empty() { fail bad("name is empty") }
+    let thing = r.kind == "thing"
+    let height = dial("height", r.height, 0.01, 60.0)?
+    let list = shapes_of(r.parts)?
+    if list.len() == 0u64 { fail bad("parts is empty: a ${r.kind} is made of parts") }
+    let style = style_of(r.style)?
+    if thing { style.blend = 0.0 } else if style.blend < 0.0 { style.blend = 0.5 }
+    let primary = parse_hex_rgb(r.primary)?
+    let secondary = parse_hex_rgb(r.secondary)?
+    let look = MonsterLook {
+        made: made_named(one_of("hide", r.hide, OPT_MADE)?)
+        style, eyes: one_of("eyes", if r.eyes == "default" { "dark" } else { r.eyes }, "dark|glow")?, crown: false, spikes: false, horns: "none", wings: "none"
+        palette: [
+            primary, secondary, parse_hex_rgb(r.trim)?, parse_hex_rgb(r.cloth)?, parse_hex_rgb(r.leather)?, primary, parse_hex_rgb(r.glow)?, parse_hex_rgb(r.metal)?, secondary,
+            rgb(34u8, 34u8, 42u8), rgb(236u8, 224u8, 200u8), rgb(196u8, 78u8, 84u8), rgb(246u8, 242u8, 234u8), parse_hex_rgb(r.wood)?, mix(primary, rgb(236u8, 140u8, 130u8), 0.55), rgb(255u8, 255u8, 255u8),
+        ]
+    }
+    let gaits: [Gait; 6] = [.Walk, .Hop, .Float, .Fly, .Slither, .Stand]
+    let strikes: [Strike; 6] = [.Bite, .Claw, .Charge, .Sting, .Slam, .Kick]
+    let gait: Gait = .Stand
+    let gait_name = one_of("gait", if thing { "stand" } else { r.gait }, OPT_GAIT)?
+    let strike_name = one_of("strike", r.strike, OPT_STRIKE)?
+    for i in 0u64..6u64 { if OPT_GAIT.split("|")[i] == gait_name { gait = gaits[i] } }
+
+    // the first body, or whatever comes first, carries all the rest
+    let trunk: u64 = 0
+    for i in 0u64..list.len() {
+        if list[i].role == "body" {
+            trunk = i
+            break
+        }
+    }
+    if !thing && list[trunk].role != "body" { fail bad("a creature needs a part with role body") }
+    let t = list[trunk]
+    let line = placed(t, 0, 0.0)
+    let mid = if line.len() > 1u64 { resample(line.view_of(), 3u64)[1] } else { line[0] }
+    if thing { mid = v3_zero() }
+    let long = if line.len() > 1u64 { row_length(line.view_of()) } else { std.f32.max(t.size.x, std.f32.max(t.size.y, t.size.z)) * 2.0 }
+    let c = clay(gait, std.f32.max(long + 0.25 * long, 0.05), mid, look)
+    c.plan.thing = thing
+    c.plan.hover = dial("hover", r.hover, 0.0, 20.0)?
+    if gait == .Fly || gait == .Float { if c.plan.hover == 0.0 { c.plan.hover = 0.30 * long } }
+    c.plan.soft = dial("soft", r.soft, 0.0, 1.0)?
+    for i in 0u64..6u64 { if OPT_STRIKE.split("|")[i] == strike_name { c.plan.strike = strikes[i] } }
+
+    let made: Vec<Made> = []
+    let base: Vec<u64> = [1u64]
+    if !thing && list[trunk].role == "body" {
+        if gait == .Slither && line.len() > 2u64 {
+            // a snake is one row of bones, front end first
+            let n = std.num.min(line.len(), 10u64)
+            c.at[1] = line[0]
+            let rest = resample(line.view_of(), n)
+            let first = bone_row(mut c, "spine", 1u64, [rest[i] for i in 1u64..n].view_of())
+            for b in row_ids(first, n - 1u64) { base.push(b) }
+            c.plan.chains.push(Chain { first, count: n - 1u64, side: 0.16 * t.swing, lift: 0.0, lag: 0.8, phase: 0.0, strike: 0.0 })
+        } else if line.len() > 2u64 {
+            // the end that looks forward or up gets a chest of its own
+            let a = line[0]
+            let b = line[line.len() - 1u64]
+            let front = if b.z + b.y * 0.5 >= a.z + a.y * 0.5 { b } else { a }
+            let chest = bone(mut c, "chest", 1, v3_lerp(mid, front, 0.55))
+            c.chest = chest
+            c.plan.chains.push(Chain { first: chest, count: 1u64, side: 0.035 * t.swing, lift: 0.015 * t.swing, lag: 0.0, phase: 0.2, strike: 0.08 })
+            base.push(chest)
+        }
+    }
+    made.push(Made { name: if t.name.is_empty() { "body" } else { t.name.clone() }, side: 0.0, bones: base.clone() })
+    if made[0].name != "body" { made.push(Made { name: "body", side: 0.0, bones: base.clone() }) }
+
+    // parts wait until what they hang on is there, so any order in the recipe will do
+    let done = Vec.filled<bool>(list.len(), false)
+    let legs: Vec<V3> = []
+    let left = list.len()
+    while left > 0u64 {
+        let before = left
+        for i in 0u64..list.len() {
+            if done[i] { continue }
+            let q = list[i]
+            let on_name = if q.on.is_empty() { "body" } else { q.on.clone() }
+            if i != trunk && !made.view_of().is_empty() && nearest(c, made.view_of(), on_name, 0.0, v3_zero()).is_none() { continue }
+            add_free(mut c, mut made, mut legs, q, i, i == trunk, on_name, thing)?
+            done[i] = true
+            left -= 1
+            if c.at.len() > MOST_BONES { fail bad("this one would have more than $MOST_BONES bones: use fewer copies of legs, arms, tails and wings, or make small ones details") }
+            if c.m.tris.len() / 3u64 > MOST_TRIANGLES { fail bad("more than $MOST_TRIANGLES triangles: use fewer copies or fewer sides") }
+        }
+        if left == before {
+            for i in 0u64..list.len() { if !done[i] { fail bad("parts[$i].on '${list[i].on}' is no part of this one (there is: ${made_names(made.view_of())})") } }
+        }
+    }
+    walk_order(mut c, legs.view_of())
+    if gait == .Walk && c.plan.legs.len() == 0u64 { fail bad("gait walk needs parts with role leg; without legs use hop, float, fly, slither or stand") }
+    c.plan.topple = if r.topple is .Some(v) { dial("topple", v, 0.0, 2.0)? } else if c.plan.wings.len() > 0u64 || c.plan.legs.len() != 4u64 || c.plan.soft > 0.3 { 0.0 } else { 1.0 }
+    if c.m.verts.len() == 0u64 && c.raws.len() == 0u64 { fail bad("nothing to see: every part is empty") }
+    let done_one = finish_clay(r.name, move c, height)
+    give_moves(mut done_one, moves_of(r.moves)?)?
+    done_one
+}
+
+/// Left and right by turns, and each pair the other way round from the one before it.
+priv fn walk_order(mut c: Clay, hips: [V3]) {
+    let rows: Vec<f32> = []
+    for h in hips {
+        let known = false
+        for z in rows { if std.f32.abs(z - h.z) < 0.02 * c.plan.reach { known = true } }
+        if !known { rows.push(h.z) }
+    }
+    for i in 0u64..hips.len() {
+        let ahead: i32 = 0
+        for z in rows { if z > hips[i].z + 0.02 * c.plan.reach { ahead += 1 } }
+        let odd = (ahead % 2 == 1) != (hips[i].x < 0.0)
+        c.plan.legs[i].phase = (if odd { 0.5 } else { 0.0 }) + (if rows.len() > 2u64 { 0.06 * ahead.to_f32() } else { 0.0 })
+        c.plan.legs[i].front = ahead == 0 && rows.len() > 1u64
+    }
+}
+
+priv fn add_free(mut c: Clay, mut made: Vec<Made>, mut legs: Vec<V3>, q: Shape, index: u64, is_trunk: bool, on_name: str, thing: bool) fails { SpecError } {
+    let place = if q.name.is_empty() { "parts[$index]" } else { "parts[$index] '${q.name}'" }
+    let role = one_of("$place.role", q.role, CREATURE_ROLES)?
+    if thing && !is_in(role, "detail|body|spin|hinge|sway") { fail bad("$place.role '$role' is for a creature; a thing has detail, spin, hinge and sway") }
+    let need: u64 = if role == "leg" || role == "neck" || role == "arm" || role == "tail" || role == "sway" && q.kind == "tube" { 2u64 } else if q.kind == "tube" || q.kind == "lathe" { 2u64 } else if q.kind == "plate" { 3u64 } else if q.kind == "sheet" { 4u64 } else { 0u64 }
+    let own_head = role == "head" && !q.face.is_empty()
+    let ready_wing = role == "wing" && is_in(q.face, "bat|feather")
+    if !own_head && !ready_wing && role != "eye" && q.points.len() < need { fail bad("$place: this needs at least $need points, not ${q.points.len()}") }
+    if q.kind == "sheet" && q.points.len() != 4u64 && !ready_wing { fail bad("$place: a sheet needs its 4 corners") }
+    let pal = swatch_of(mut c.m, q)?
+    let crease = crease_of(q)
+    let name = if q.name.is_empty() { role.clone() } else { q.name.clone() }
+    let off = if q.points.len() > 0u64 { std.f32.abs(m4_pt(copy_at(q, 0), q.points[0]).x) } else { std.f32.abs(q.at.x) }
+    let two = q.mirror ?? (is_in(role, "leg|arm|wing|eye") && off > 0.0001 && q.count == 1)
+
+    if role == "detail" || role == "body" {
+        if role == "detail" { body_done_if(mut c, thing) }
+        let hung = false
+        for l in c.m.loose { if l.name == on_name { hung = true } }
+        if q.physics > 0u32 || hung {
+            for side in SIDES {
+                if side < 0.0 && !two { continue }
+                let one = q.physics > 0u32 && (q.kind == "tube" || q.kind == "sheet")
+                for job in 0i32..(if one { q.count } else { 1 }) {
+                    let p = if one { skin_of_copy(q, job, 1.0) } else { shape_part(q) }
+                    if side < 0.0 { flip_part(mut p) }
+                    let rows: Vec<Vec<V3>> = if q.physics > 0u32 { rows_of(q, job) } else { [] }
+                    if side < 0.0 { for r in 0u64..rows.len() { for i in 0u64..rows[r].len() { rows[r][i].x = -rows[r][i].x } } }
+                    let at = if rows.len() > 0u64 { rows[0][0] } else { placed(q, 0, side)[0] }
+                    let j = nearest(c, made.view_of(), on_name, if two { side } else { 0.0 }, at) ?? 1u64
+                    let from = c.m.verts.len()
+                    emit_at(mut c.m, p, m4_id(), pal, j, crease)
+                    hang_up(mut c.m, q, on_name, if two { side } else { 0.0 }, j, from, rows)
+                    if !q.name.is_empty() && job == 0 { made.push(Made { name: name.clone(), side: if two { side } else { 0.0 }, bones: [j] }) }
+                }
+            }
+            return
+        }
+        for side in SIDES {
+            if side < 0.0 && !two { continue }
+            let p = shape_part(q)
+            if side < 0.0 { flip_part(mut p) }
+            let at = placed(q, 0, side)
+            if is_trunk && !thing {
+                along(mut c, p, pal, trunk_bones(made.view_of()).view_of(), 0.22 * c.plan.reach, crease)
+            } else {
+                let j = nearest(c, made.view_of(), on_name, if two { side } else { 0.0 }, at[0]) ?? 1u64
+                if role == "body" {
+                    // a second body part gets a joint of its own
+                    let b = bone(mut c, name, j.to_i64(), at[0])
+                    c.plan.chains.push(Chain { first: b, count: 1u64, side: 0.05 * q.swing, lift: 0.05 * q.swing, lag: 0.0, phase: 0.25, strike: -0.10 })
+                    made.push(Made { name: name.clone(), side: if two { side } else { 0.0 }, bones: [b] })
+                    j = b
+                }
+                on(mut c, p, pal, j, crease)
+                if role == "detail" && !q.name.is_empty() { made.push(Made { name: name.clone(), side: if two { side } else { 0.0 }, bones: [j] }) }
+            }
+        }
+        return
+    }
+    if role == "sway" && q.count > 10 {
+        // much grass on few bones: neighbours in the row bend together
+        let groups: i32 = 10
+        for g in 0i32..groups {
+            let from = q.count * g / groups
+            let to = q.count * (g + 1) / groups
+            let mid = v3_zero()
+            let p = part()
+            for i in from..to {
+                mid = v3_add(mid, v3_mul(placed(q, i, 1.0)[0], 1.0 / (to - from).to_f32()))
+                let one = skin_of_copy(q, i, 1.0)
+                let shift = p.p.len().to_u32()
+                for e in one.p { p.p.push(e) }
+                for e in one.along { p.along.push(e) }
+                for e in one.t { p.t.push(e + shift) }
+            }
+            let j = nearest(c, made.view_of(), on_name, 0.0, mid) ?? 1u64
+            let b = bone(mut c, "$name.${g + 1}", j.to_i64(), mid)
+            c.plan.chains.push(Chain { first: b, count: 1u64, side: 0.0, lift: 0.055 * q.swing, lag: 0.0, phase: g.to_f32() * 0.17, strike: 0.0 })
+            on(mut c, p, pal, b, crease)
+        }
+        return
+    }
+    for copy in 0i32..q.count {
+        for side in SIDES {
+            if side < 0.0 && !two { continue }
+            let pts = placed(q, copy, side)
+            let sd: f32 = if two { side } else { 0.0 }
+            let tag = "$name${if q.count > 1 { ".${copy + 1}" } else { "" }}${if two { if side > 0.0 { ".l" } else { ".r" } } else { "" }}"
+            // the joint may be somewhere else than where the shape begins
+            if q.pivot is .Some(o) && !is_in(role, "leg|arm|neck|tail") { pts[0] = v3(o.x * side, o.y, o.z) }
+            let up = nearest(c, made.view_of(), on_name, sd, pts[0]) ?? 1u64
+            let ids: Vec<u64> = []
+            let k = copy_at(q, copy)
+            let size = v3_len(k.c0)
+            if role == "leg" {
+                ids = free_leg(mut c, q, tag, up, pts.view_of(), size, pal, crease)
+                legs.push(pts[0])
+            } else if role == "arm" {
+                let n = pts.len()
+                let elbow = if n > 2u64 { pts[n / 2u64] } else { v3_lerp(pts[0], pts[1], 0.5) }
+                let a = bone(mut c, "$tag.1", up.to_i64(), pts[0])
+                let b = bone(mut c, "$tag.2", a.to_i64(), elbow)
+                ids = [a, b]
+                c.plan.limbs.push(Limb { root: a, elbow: b, side: if pts[n - 1u64].x < 0.0 { -1.0 } else { 1.0 }, phase: if side < 0.0 { 0.5 } else { 0.0 }, raise: 0.0, swing: q.swing })
+                c.hand = b
+                body_done_if(mut c, false)
+                along(mut c, skin_of_copy(q, copy, side), pal, ids.view_of(), 0.16 * row_length(pts.view_of()), crease)
+            } else if role == "neck" {
+                let n = pts.len()
+                let a = bone(mut c, tag, up.to_i64(), pts[0])
+                let h = bone(mut c, "$tag.end", a.to_i64(), pts[n - 1u64])
+                ids = [a, h]
+                c.plan.necks.push(Neck { base: a, head: h, jaw: h, phase: 0.31 * copy.to_f32() + (if side < 0.0 { 0.4 } else { 0.0 }) })
+                let row = [up, a, h]
+                along(mut c, skin_of_copy(q, copy, side), pal, row, 0.18 * row_length(pts.view_of()), crease)
+            } else if role == "head" {
+                let at = if q.points.len() > 0u64 || own_head { pts[0] } else { v3(pts[0].x, pts[0].y - q.size.y * 0.6, pts[0].z - q.size.z * 0.5) }
+                let h = bone(mut c, tag, up.to_i64(), at)
+                ids = [h]
+                let neck: Option<u64> = .None
+                for i in 0u64..c.plan.necks.len() { if c.plan.necks[i].head == up && c.plan.necks[i].jaw == up { neck = .Some(i) } }
+                if own_head {
+                    let kind = one_of("$place.face", q.face, OPT_HEAD.replace("human|cyclops|", ""))?
+                    let j = bone(mut c, "$tag.jaw", h.to_i64(), v3(at.x, at.y - 0.02 * q.size.x, at.z + 0.16 * q.size.x))
+                    if neck is .Some(i) { c.plan.necks[i].jaw = j } else { c.plan.necks.push(Neck { base: h, head: h, jaw: j, phase: 0.2 * copy.to_f32() }) }
+                    c.hand = j
+                    put_head(mut c, kind, h, j, at, q.size.x * size)
+                } else {
+                    if neck.is_none() { c.plan.necks.push(Neck { base: h, head: h, jaw: h, phase: 0.2 * copy.to_f32() }) }
+                    on(mut c, skin_of_copy(q, copy, side), pal, h, crease)
+                }
+            } else if role == "jaw" {
+                let j = bone(mut c, tag, up.to_i64(), pts[0])
+                ids = [j]
+                c.plan.jaws.push(j)
+                c.hand = j
+                on(mut c, skin_of_copy(q, copy, side), pal, j, crease)
+            } else if role == "tail" || role == "sway" {
+                let n = std.num.min(std.num.max(q.points.len(), 1u64), 7u64)
+                let row: Vec<V3> = if pts.len() > 1u64 { resample(pts.view_of(), std.num.max(n, 3u64)) } else { [pts[0]] }
+                // the last joint stands before the tip, or it would move nothing
+                let joints: Vec<V3> = if row.len() > 2u64 { [row[i] for i in 0u64..(row.len() - 1u64)] } else { row.clone() }
+                let j = bone_row(mut c, tag, up, joints.view_of())
+                ids = row_ids(j, joints.len())
+                let calm: f32 = if role == "sway" { 0.35 } else { 1.0 }
+                let hit: f32 = if role == "tail" && c.plan.strike == .Sting { -0.30 } else { 0.03 }
+                c.plan.chains.push(Chain { first: j, count: joints.len(), side: 0.15 * q.swing * calm, lift: 0.07 * q.swing * calm, lag: 0.75, phase: 0.23 * copy.to_f32() + (if side < 0.0 { 0.15 } else { 0.0 }), strike: hit * q.swing })
+                body_done_if(mut c, thing)
+                along(mut c, skin_of_copy(q, copy, side), pal, ids.view_of(), 0.5 * row_length(pts.view_of()) / joints.len().to_f32(), crease)
+            } else if role == "eye" {
+                free_eye(mut c, q, pts[0], up, pal, size)
+            } else if role == "wing" {
+                body_done(mut c)
+                if ready_wing {
+                    // both sides come at once
+                    if side < 0.0 { continue }
+                    put_wings(mut c, up, q.face, pts[0], q.size.x, clamp01(q.swing) * (if c.plan.gait == .Fly { 0.0 } else { 0.28 }))
+                } else {
+                    let at = pts[0]
+                    let far = pts[0]
+                    for p in pts { if v3_len(v3_sub(p, at)) > v3_len(v3_sub(far, at)) { far = p } }
+                    let a = bone(mut c, "$tag.1", up.to_i64(), at)
+                    let b = bone(mut c, "$tag.2", a.to_i64(), v3_lerp(at, far, 0.5))
+                    ids = [a, b]
+                    c.plan.wings.push(Wing { root: a, tip: b, side, fold: if c.plan.gait == .Fly { 0.0 } else { 0.28 * clamp01(q.swing) } })
+                    along(mut c, skin_of_copy(q, copy, side), pal, ids.view_of(), 0.30 * v3_len(v3_sub(far, at)), crease)
+                }
+            } else if role == "spin" {
+                body_done_if(mut c, thing)
+                let mid = k.c3
+                if q.pivot is .Some(_) {
+                    mid = pts[0]
+                } else if q.points.len() > 0u64 && q.around == 0.0 {
+                    mid = v3_zero()
+                    for p in pts { mid = v3_add(mid, v3_mul(p, 1.0 / pts.len().to_f32())) }
+                }
+                let b = bone(mut c, tag, up.to_i64(), mid)
+                ids = [b]
+                c.plan.spins.push(b)
+                on(mut c, skin_of_copy(q, copy, side), pal, b, crease)
+            } else {
+                // hinge: it turns round its first point, or its place
+                let b = bone(mut c, tag, up.to_i64(), pts[0])
+                ids = [b]
+                c.plan.hinges.push(Hinge { bone: b, turn: v3(q.open.x, q.open.y * side, q.open.z * side) })
+                on(mut c, skin_of_copy(q, copy, side), pal, b, crease)
+            }
+            made.push(Made { name: name.clone(), side: sd, bones: ids.clone() })
+        }
+    }
+}
+
+priv fn body_done_if(mut c: Clay, thing: bool) { if !thing && c.plan.legs.len() > 0u64 { body_done(mut c) } }
+
+priv fn trunk_bones(made: [Made]) -> Vec<u64> { made[0].bones.clone() }
+
+/// Hip, knee and foot from two points or more; the knee bends the way it already does.
+priv fn free_leg(mut c: Clay, q: Shape, tag: str, up: u64, pts: [V3], size: f32, pal: u32, crease: f32) -> Vec<u64> {
+    let n = pts.len()
+    let hip = pts[0]
+    // a fourth point is a toe: the foot stays the joint
+    let end: u64 = if n > 3u64 { n - 2u64 } else { n - 1u64 }
+    let foot = pts[end]
+    let knee = if end > 1u64 { pts[(end + 1u64) / 2u64] } else { v3_add(v3_lerp(hip, foot, 0.5), v3(0.0, 0.0, 0.04 * v3_len(v3_sub(foot, hip)))) }
+    let dir = v3_norm(v3_sub(foot, hip))
+    let off = v3_sub(v3_sub(knee, hip), v3_mul(dir, v3_dot(v3_sub(knee, hip), dir)))
+    let bend = if v3_len(off) > 0.01 * v3_len(v3_sub(foot, hip)) { v3_norm(off) } else { v3(0.0, 0.0, 1.0) }
+    let a = bone(mut c, "$tag.1", up.to_i64(), hip)
+    let b = bone(mut c, "$tag.2", a.to_i64(), knee)
+    let d = bone(mut c, "$tag.3", b.to_i64(), foot)
+    c.plan.legs.push(Leg { hip: a, knee: b, foot: d, phase: 0.0, front: false, bend })
+    let ids = [a, b, d]
+    let rs: Vec<Seg> = []
+    for i in 0u64..n { rs.push(Seg { at: pts[i], w: (if q.widths.len() > 0u64 { q.widths[i] } else { q.radii[i] }) * size, h: std.f32.max(q.radii[i] * q.flat, 0.001) * size }) }
+    let p = part()
+    add_body(mut p, rs.view_of(), if q.sides > 0 { q.sides } else { 12 }, if q.smooth { 4 } else { 1 }, 2.15)
+    along(mut c, p, pal, ids, 0.12 * v3_len(v3_sub(foot, hip)), crease)
+    if q.foot != "none" && is_in(q.foot, OPT_FOOT) {
+        let f = beast_of("wolf")
+        f.foot = q.foot.clone()
+        f.lr = q.radii[end] * size * 1.05
+        let from = c.m.verts.len()
+        let raw_from = c.raws.len()
+        beast_foot(mut c, f, v3(foot.x, foot.y, foot.z), d)
+        // feet are made for legs as thick as a wolf's: bring them to size round the ankle
+        let k = f.lr / 0.105
+        let floor = foot.y - 0.095 * k
+        for i in raw_from..c.raws.len() {
+            move_part(mut c.raws[i].part, 0u64, Mat4 { c0: v3(1.0, 0.0, 0.0), c1: v3(0.0, k, 0.0), c2: v3(0.0, 0.0, 1.0), c3: v3(0.0, floor, 0.0) })
+            if c.raws[i].pal == PAL_PRIMARY { c.raws[i].pal = pal }
+        }
+        for i in from..c.m.verts.len() {
+            let v = c.m.verts[i].pos
+            c.m.verts[i].pos = v3(v.x, floor + v.y * k, v.z)
+            if c.m.verts[i].u == pal_u(PAL_PRIMARY) { c.m.verts[i].u = pal_u(pal) }
+        }
+    }
+    [a, b, d]
+}
+
+/// An eye that closes: lit, or a coloured ball with a pupil and a light in it.
+priv fn free_eye(mut c: Clay, q: Shape, at: V3, up: u64, pal: u32, size: f32) {
+    let r = v3_mul(q.size, size)
+    let lid = eye_bone(mut c, up, at)
+    let p = part()
+    add_ball(mut p, at, r.x, r.y, r.z, 16, 10)
+    on(mut c, p, pal, lid, 60.0)
+    let stuff = stuff_of(c.m, pal)
+    if stuff == PAL_GLOW { return }
+    // it looks ahead, a little to its own side
+    let n = v3_norm(v3(at.x * 0.35 / (std.f32.abs(at.x) + r.x), 0.0, 1.0))
+    let front = v3_add(at, v3(n.x * r.x, 0.0, n.z * r.z))
+    if stuff != PAL_DARK {
+        p = part()
+        add_ball(mut p, v3(front.x - n.x * r.x * 0.16, front.y, front.z - r.z * 0.16), r.x * 0.46, r.y * 0.60, r.z * 0.26, 12, 8)
+        on(mut c, p, PAL_DARK, lid, 60.0)
+    }
+    p = part()
+    add_ball(mut p, v3(front.x + r.x * 0.24, front.y + r.y * 0.34, front.z - r.z * 0.10), r.x * 0.18, r.y * 0.20, r.z * 0.18, 8, 5)
+    on(mut c, p, PAL_WHITE, lid, 60.0)
+}
+
+test "free: bones come by themselves and everything moves without faults" {
+    provide { std.tasks.PoolTasks } {
+        let ox = "{\"kind\":\"creature\",\"name\":\"ox\",\"height\":1.4,\"parts\":[{\"role\":\"body\",\"points\":[[0,0.8,-0.6],[0,0.8,-0.2],[0,0.85,0.3],[0,0.9,0.6]],\"radii\":[0.15,0.3,0.34,0.2]},{\"role\":\"leg\",\"name\":\"fore\",\"points\":[[0.2,0.7,0.35],[0.22,0.4,0.4],[0.22,0.08,0.35]],\"radii\":[0.12,0.08,0.07],\"foot\":\"hoof\"},{\"role\":\"leg\",\"name\":\"hind\",\"points\":[[0.2,0.7,-0.4],[0.22,0.4,-0.5],[0.22,0.08,-0.42]],\"radii\":[0.13,0.08,0.07],\"foot\":\"hoof\"},{\"role\":\"neck\",\"points\":[[0,0.9,0.5],[0,1.15,0.8]],\"radii\":[0.2,0.15]},{\"role\":\"head\",\"on\":\"neck\",\"face\":\"bull\",\"at\":[0,1.15,0.8],\"size\":[0.5]},{\"role\":\"tail\",\"points\":[[0,0.9,-0.65],[0,0.6,-0.85],[0,0.3,-0.9]],\"radii\":[0.04,0.03,0.05]}]}"
+        let six = "{\"kind\":\"creature\",\"gait\":\"walk\",\"strike\":\"slam\",\"parts\":[{\"role\":\"body\",\"shape\":\"ball\",\"at\":[0,0.6,0],\"size\":[0.3,0.25,0.4]},{\"role\":\"leg\",\"points\":[[0,0,0.2],[0,0.25,0.5],[0,-0.55,0.7]],\"radii\":[0.05,0.04,0.02],\"count\":6,\"around\":0.05,\"at\":[0,0.6,0]},{\"role\":\"eye\",\"on\":\"body\",\"at\":[0.1,0.7,0.36],\"size\":[0.06],\"color\":\"white\"}]}"
+        let blob = "{\"kind\":\"creature\",\"gait\":\"hop\",\"soft\":0.5,\"parts\":[{\"role\":\"body\",\"shape\":\"ball\",\"at\":[0,0.4,0],\"size\":[0.5,0.4,0.5]},{\"role\":\"arm\",\"points\":[[0.45,0.5,0],[0.7,0.4,0.1],[0.8,0.2,0.2]]}]}"
+        let bird = "{\"kind\":\"creature\",\"gait\":\"fly\",\"parts\":[{\"role\":\"body\",\"points\":[[0,1,-0.4],[0,1,0],[0,1.1,0.4]],\"radii\":[0.05,0.2,0.1]},{\"role\":\"wing\",\"shape\":\"sheet\",\"points\":[[0.15,1.1,0.2],[1.2,1.3,0],[1.1,1.2,-0.4],[0.15,1.0,-0.3]],\"sag\":0.1}]}"
+        let gate = "{\"kind\":\"thing\",\"name\":\"gate\",\"height\":3,\"parts\":[{\"shape\":\"box\",\"at\":[1.1,1.5,0],\"size\":[0.2,1.5,0.2],\"mirror\":true},{\"role\":\"hinge\",\"shape\":\"box\",\"pivot\":[0.9,1.2,0],\"at\":[0.45,1.2,0],\"size\":[0.44,1.2,0.05],\"mirror\":true},{\"role\":\"sway\",\"points\":[[0,0,0],[0,0.2,0.03]],\"radii\":[0.02,0],\"count\":40,\"scatter\":[1.5,0,0.5],\"jitter\":0.6}]}"
+        for t in [ox, six, blob, bird, gate] {
+            let c = make_character(t)?
+            for v in c.mesh.verts { assert std.f32.is_finite(v.pos.x + v.pos.y + v.pos.z) }
+            assert faultless(c)
+        }
+    }
+}

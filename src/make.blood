@@ -1,0 +1,131 @@
+/// `bloodrig make "a vampire with a spear"`: an AI reads the guide and writes the recipe, this checks it and builds it. What is
+/// wrong goes back to the AI until it is right. Any program will do that reads a question on stdin and writes its answer to stdout.
+namespace bloodrig
+
+/// Claude Code without tools or project files; `BLOODRIG_AI` or `--ai` names another one, such as "ollama run qwen3".
+priv const USUAL_AI: str = "claude -p --tools '' --setting-sources '' --strict-mcp-config --no-session-persistence --system-prompt 'You are a senior game artist who writes bloodrig recipes. You answer with one JSON object and nothing else.'"
+/// The same, but it may open the picture it is shown.
+priv const USUAL_EYES: str = "claude -p --tools Read --allowedTools Read --setting-sources '' --strict-mcp-config --no-session-persistence --system-prompt 'You are a senior game artist who writes bloodrig recipes. You look at the picture you are pointed to and answer with one JSON object and nothing else.'"
+priv const MOST_TRIES: i32 = 4
+
+pub struct Wish {
+    pub text: str
+    /// a recipe to change instead of beginning from nothing
+    pub before: str
+    pub ai: str
+    /// how often it looks at its own work and makes it better
+    pub looks: i32
+    /// a picture it should look like
+    pub like: str = ""
+}
+
+/// The JSON object in an answer that may have words or a code fence round it.
+priv fn object_in(answer: str) -> Option<str> {
+    let from = answer.find("{") ?? return .None
+    let to = answer.rfind("}") ?? return .None
+    if to <= from { return .None }
+    .Some(answer[from..(to + 1u64)].clone())
+}
+
+/// What is wrong with a recipe of any kind, or nothing.
+pub fn fault_of(text: str) -> Option<str> needs { std.tasks.Tasks } {
+    if is_skill(text) {
+        return match try { parse_skill(text)? } {
+            .Ok(_) => .None
+            .Err(e) => .Some(e.message)
+        }
+    }
+    match try { make_character(text)? } {
+        .Ok(_) => .None
+        .Err(e) => .Some(e.message)
+    }
+}
+
+/// Programs complain at length; the reason stands at the end.
+priv fn last_line(text: str) -> str {
+    let out = "no reason given"
+    for l in text.split("\n") { if !l.trim().is_empty() { out = l.trim().clone() } }
+    out
+}
+
+priv fn ask(ai: str, question: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Refusal } {
+    let path = "${std.sys.temp_dir()}/bloodrig_${std.sys.Process.pid()}.txt"
+    save(path, std.bytes.of_str(question))?
+    let answer = io_shell("$ai < '$path'")
+    io_remove(path)
+    match answer {
+        .Ok(t) => t
+        .Err(e) => fail Refusal { code: 1u8, message: "the AI did not answer: ${last_line(e)}\nTried: $ai\nName another program with --ai or BLOODRIG_AI: it gets the question on stdin and must write its answer to stdout." }
+    }
+}
+
+/// Asks until the recipe is right.
+pub fn recipe_for(w: Wish) -> str needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Refusal } {
+    let ai = if !w.ai.is_empty() { w.ai } else if w.like.is_empty() { USUAL_AI } else { USUAL_EYES }
+    let like = if w.like.is_empty() { "" } else { "Open the picture ${w.like} first: that is what it must look like. Look in this order: the outline and the proportions (how many heads high, how wide the shoulders, how long the arms), the stance, the three or four largest shapes, then colours, and last what each surface is made of and what glows. Leave the ground and the background out. A likeness asks for much more than ready options: 50 to 120 parts, a weapon and a shield of your own (own_weapon true, parts on grip_r and grip_l) when they are special, a helmet of your own when its shape matters, signs and emblems built from small tubes and plates, and a move called idle that takes the stance of the picture. Spend your parts where the eye goes first.\n" }
+    let question = "${guide()}\n# The request\n$like${if w.before.is_empty() { "" } else { "Here is a recipe:\n${w.before}\n\nChange it as asked and keep the rest as it is.\n" }}${w.text}\n\nThink about what makes it recognisable from afar, then answer with the whole recipe as one JSON object, nothing else."
+    let last = ""
+    // how often it may mend what is right by the rules and still silly
+    let mends: i32 = 2
+    for round in 1i32..=MOST_TRIES + 2 {
+        let answer = ask(ai, question)?
+        let found = object_in(answer)
+        let fault: Option<str> = match found {
+            .Some(t) => fault_of(t)
+            .None => .Some("there is no JSON object in your answer")
+        }
+        if fault is .None {
+            let good = found ?? ""
+            let odd = if mends > 0 { remarks(good) } else { "" }
+            if odd.is_empty() { return good }
+            mends -= 1
+            say("mending: ${odd.split("\n")[1]}\n")
+            question = "${guide()}\n# The request\n$like${w.text}\n\nYou wrote:\n$good\n\nIt can be built, but something is wrong with it. $odd\nMend that and keep the rest. Answer with the whole recipe as one JSON object, nothing else."
+            continue
+        }
+        last = fault ?? ""
+        say("try $round: $last\n")
+        question = "${guide()}\n# The request\n${w.text}\n\nYou wrote:\n${found ?? answer}\n\n${if w.like.is_empty() { "" } else { "It must look like the picture ${w.like}.\n" }}bloodrig refused it: $last\nAnswer with the whole corrected recipe as one JSON object, nothing else."
+    }
+    fail Refusal { code: 1u8, message: "no good recipe after $MOST_TRIES tries; the last fault: $last" }
+}
+
+/// What can be measured and an eye may miss.
+pub fn remarks(recipe: str) -> str needs { std.tasks.Tasks } {
+    if is_skill(recipe) { return "" }
+    let made: Option<Character> = try { make_character(recipe)? }
+    let .Some(c) = made else { return "" }
+    let all = sense_of(c)
+    if all.is_empty() { return "" }
+    let out = "Measured on the model:\n"
+    for q in all { out.push("- $q.\n") }
+    out
+}
+
+/// Shows the AI a picture of what came out and lets it do better. A worse answer changes nothing.
+pub fn second_look(w: Wish, recipe: str, picture: str) -> str needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let ai = if w.ai.is_empty() { USUAL_EYES } else { w.ai }
+    let answer = match try { ask(ai, "${guide()}\n# The request\n${w.text}\n\nThis recipe was made for it:\n$recipe\n\n${if w.like.is_empty() { "Open the picture $picture to see what came out (four views; a skill: twelve moments). Judge it like an art director: does it read at a glance, are parts loose, buried or in the wrong place, are proportions and colours right, what is missing?" } else { "Open two pictures: ${w.like} is what it must look like, $picture is what came out (four views). Compare them like an art director, largest things first: outline, proportions and stance; the size and place of the main shapes; colours and light; surfaces; small things. Name to yourself the five largest differences and mend those, and keep what is already right. Add parts freely: a likeness has 50 to 120 of them." }} ${remarks(recipe)}Then answer with the whole improved recipe as one JSON object, nothing else.")? } {
+        .Ok(t) => t
+        .Err(e) => {
+            // what is there stays, whatever happens to the second opinion
+            say("second look: none, the first one stays (${e.message.split("\n")[0]})\n")
+            return recipe.clone()
+        }
+    }
+    let .Some(t) = object_in(answer) else { return recipe.clone() }
+    if fault_of(t) is .Some(e) {
+        say("second look: refused ($e), the first one stays\n")
+        return recipe.clone()
+    }
+    t
+}
+
+test "make: finds the recipe in a talkative answer" {
+    provide { std.tasks.PoolTasks } {
+        assert object_in("Sure!\n```json\n{\"a\": {\"b\": 1}}\n```\nEnjoy") is .Some(t) && t == "{\"a\": {\"b\": 1}}"
+        assert object_in("no") is .None && object_in("} {") is .None
+        assert remarks("{\"preset\": \"orc\"}") == "" && remarks("{\"parts\": [{\"on\": \"hips\", \"points\": [[0,0,0.5],[0,-2,0.5]], \"radii\": [0.1]}]}").contains("floor")
+        assert fault_of("{\"preset\": \"vampire\"}") is .None && fault_of("{\"preset\": \"vampyre\"}") is .Some(_)
+    }
+}

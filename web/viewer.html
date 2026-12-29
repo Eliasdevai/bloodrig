@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>@@NAME@@</title>
+<style>
+:root{color-scheme:dark;--ink:#f2efe9;--dim:#b9b4ab;--bar:#17161ae6;--edge:#ffffff24;--on:#e8b04b;--on-ink:#1b1405}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#24262d;color:var(--ink);font:16px/1.35 system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+header{position:fixed;top:max(12px,env(safe-area-inset-top));left:16px;right:16px;pointer-events:none}
+h1{margin:0;font-size:1.15rem;font-weight:650;overflow-wrap:anywhere}
+header p{margin:2px 0 0;color:var(--dim);font-size:.875rem}
+footer{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:var(--bar);border-top:1px solid var(--edge)}
+.row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;max-width:960px;margin:0 auto}
+.row+.row{margin-top:8px}
+#clips{max-height:34vh;overflow-y:auto}
+button{min-height:44px;min-width:44px;padding:0 14px;border-radius:8px;border:1px solid var(--edge);background:#2b2a31;color:var(--ink);font:inherit;cursor:pointer}
+button:hover{background:#37353e}
+button[aria-pressed=true]{background:var(--on);color:var(--on-ink);border-color:var(--on);font-weight:600}
+button:focus-visible,input:focus-visible{outline:2px solid var(--on);outline-offset:2px}
+label{display:flex;align-items:center;gap:8px;min-height:44px;color:var(--dim)}
+input[type=range]{width:min(150px,30vw);height:44px;accent-color:var(--on)}
+#oops{position:fixed;inset:0;display:grid;place-items:center;padding:24px;text-align:center}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="3D model, drag to turn"></canvas>
+<header><h1 id="name"></h1><p id="facts"></p></header>
+<p id="oops" hidden></p>
+<footer>
+<div class="row" id="clips" role="group" aria-label="Movements"></div>
+<div class="row">
+<button id="play" aria-pressed="true">Pause</button>
+<label>Speed <input id="speed" type="range" min="0.1" max="2" step="0.1" value="1"></label>
+<button id="turn" aria-pressed="false">Spin</button>
+<button id="ground" aria-pressed="false">Light</button>
+<button id="home">Reset view</button>
+</div>
+</footer>
+<script id="model" type="application/octet-stream">@@DATA@@</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const oops = t => { $("oops").textContent = t; $("oops").hidden = false; };
+const bytes = Uint8Array.from(atob($("model").textContent.trim()), c => c.charCodeAt(0));
+const head = new DataView(bytes.buffer);
+const jsonLen = head.getUint32(12, true);
+const G = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLen)));
+const BIN = 20 + jsonLen + 8;
+const KIND = {5121: Uint8Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array};
+const WIDE = {SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16};
+const read = i => {
+  const a = G.accessors[i], v = G.bufferViews[a.bufferView];
+  return new KIND[a.componentType](bytes.buffer, BIN + (v.byteOffset || 0) + (a.byteOffset || 0), a.count * WIDE[a.type]);
+};
+
+const gl = $("view").getContext("webgl2", {antialias: true, alpha: false});
+if (!gl) oops("This browser cannot show 3D (WebGL 2 is off).");
+
+// ---- small matrices, column by column
+const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3]; return o; };
+const trs = (t, q, s) => {
+  const [x, y, z, w] = q;
+  return new Float32Array([(1-2*(y*y+z*z))*s[0], 2*(x*y+z*w)*s[0], 2*(x*z-y*w)*s[0], 0, 2*(x*y-z*w)*s[1], (1-2*(x*x+z*z))*s[1], 2*(y*z+x*w)*s[1], 0, 2*(x*z+y*w)*s[2], 2*(y*z-x*w)*s[2], (1-2*(x*x+y*y))*s[2], 0, t[0], t[1], t[2], 1]);
+};
+const at = (m, p) => [0, 1, 2].map(r => m[r]*p[0] + m[4+r]*p[1] + m[8+r]*p[2] + m[12+r]);
+const sub = (a, b) => a.map((v, i) => v - b[i]);
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const unit = a => { const l = Math.hypot(...a) || 1; return a.map(v => v / l); };
+const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+
+// ---- the parts of the file
+const nodes = G.nodes.map(n => ({t: n.translation || [0,0,0], r: n.rotation || [0,0,0,1], s: n.scale || [1,1,1], kids: n.children || [], mesh: n.mesh, skin: n.skin, world: null}));
+const roots = G.scenes[G.scene || 0].nodes;
+const skins = (G.skins || []).map(s => ({joints: s.joints, inv: read(s.inverseBindMatrices)}));
+const clips = (G.animations || []).map(a => {
+  const ch = a.channels.map(c => { const s = a.samplers[c.sampler]; return {node: c.target.node, path: c.target.path, time: read(s.input), out: read(s.output)}; });
+  return {name: a.name, ch, long: Math.max(...ch.map(c => c.time[c.time.length - 1]))};
+});
+
+const place = () => {
+  const go = (i, up) => { const n = nodes[i]; n.world = up ? mul(up, trs(n.t, n.r, n.s)) : trs(n.t, n.r, n.s); n.kids.forEach(k => go(k, n.world)); };
+  roots.forEach(i => go(i, null));
+};
+const rest = nodes.map(n => ({t: n.t, r: n.r, s: n.s}));
+const pose = (clip, time) => {
+  nodes.forEach((n, i) => { n.t = rest[i].t; n.r = rest[i].r; n.s = rest[i].s; });
+  if (clip) for (const c of clip.ch) {
+    const T = c.time, w = c.path === "rotation" ? 4 : 3;
+    let a = 0, b = T.length - 1;
+    while (b - a > 1) { const m = (a + b) >> 1; if (T[m] <= time) a = m; else b = m; }
+    const k = T[b] > T[a] ? Math.min(1, Math.max(0, (time - T[a]) / (T[b] - T[a]))) : 0;
+    const p = Array.from(c.out.subarray(a*w, a*w+w)), q = Array.from(c.out.subarray(b*w, b*w+w));
+    if (w === 4 && dot(p, q) < 0) q.forEach((v, i) => q[i] = -v);
+    let v = p.map((x, i) => x + (q[i] - x) * k);
+    if (w === 4) v = unit(v);
+    nodes[c.node][{translation: "t", rotation: "r", scale: "s"}[c.path]] = v;
+  }
+  place();
+};
+
+// ---- drawing
+const VS = `#version 300 es
+in vec3 pos; in vec3 nrm; in vec2 uv; in vec4 col; in uvec4 jnt; in vec4 wgt;
+uniform mat4 vp, model; uniform bool skinned; uniform sampler2D bones;
+out vec3 n; out vec3 w; out vec2 t; out float ao; out vec3 h;
+mat4 bone(uint i){ int y=int(i); return mat4(texelFetch(bones,ivec2(0,y),0),texelFetch(bones,ivec2(1,y),0),texelFetch(bones,ivec2(2,y),0),texelFetch(bones,ivec2(3,y),0)); }
+void main(){
+  mat4 m = skinned ? bone(jnt.x)*wgt.x + bone(jnt.y)*wgt.y + bone(jnt.z)*wgt.z + bone(jnt.w)*wgt.w : model;
+  vec4 p = m*vec4(pos,1.);
+  w = p.xyz; n = transpose(inverse(mat3(m)))*nrm; t = uv; ao = col.r; h = pos; gl_Position = vp*p;
+}`;
+const FS = `#version 300 es
+precision highp float;
+in vec3 n; in vec3 w; in vec2 t; in float ao; in vec3 h; out vec4 o;
+uniform float rough, licks, time; uniform vec3 seed;
+uniform vec3 eye; uniform sampler2D base, mr, em; uniform bool textured, light, soft; uniform vec4 flat_color; uniform vec3 emissive;
+float rnd(vec3 p){ return fract(sin(dot(p, vec3(127.1,311.7,74.7)))*43758.5453); }
+float spot(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(mix(rnd(i),rnd(i+vec3(1,0,0)),f.x),mix(rnd(i+vec3(0,1,0)),rnd(i+vec3(1,1,0)),f.x),f.y),mix(mix(rnd(i+vec3(0,0,1)),rnd(i+vec3(1,0,1)),f.x),mix(rnd(i+vec3(0,1,1)),rnd(i+vec3(1,1,1)),f.x),f.y),f.z); }
+float spots(vec3 p){ return spot(p)*.52 + spot(p*2.13)*.30 + spot(p*4.71)*.18; }
+float torn(float f, float body){
+  if (rough <= 0.) return body;
+  if (licks > .5) { float s = spots(vec3(h.x*4.6, h.y*2.3 - time*3.4, h.z*4.6) + seed); return mix(body, clamp(f*1.7-.25,0.,1.)*smoothstep(-.10,.12,h.y)*smoothstep(0.,.26, s + f*.55 - .34 - .62*clamp(h.y,0.,1.)), min(1., rough*1.4)); }
+  return mix(body, clamp(f*1.5-.1,0.,1.)*smoothstep(0.,.30, spots(h*2.6 + seed - vec3(0.,time*.9,0.)) + f*.42 - .42), rough);
+}
+vec3 lin(vec3 c){ return pow(c, vec3(2.2)); }
+vec3 env(vec3 r){ float up = r.y; vec3 c = mix(vec3(.10,.09,.09), vec3(.42,.47,.56), smoothstep(-.15,.25,up)); c = mix(c, vec3(.20,.24,.32), smoothstep(.35,.9,up)); return c + vec3(1.9,1.75,1.5)*smoothstep(.72,.97,dot(r, normalize(vec3(-.45,.72,.55)))); }
+void main(){
+  vec3 N = normalize(n), V = normalize(eye - w);
+  float f = abs(dot(N, V));
+  if (light) { float b = torn(f, .10 + .90*f*f)*flat_color.a; vec3 c = emissive*b; o = vec4(pow(c, vec3(1./1.7))*.62, 1.); return; }
+  if (!gl_FrontFacing) N = -N;
+  vec3 c = flat_color.rgb, e = vec3(0.); vec2 q = vec2(.8, 0.);
+  if (textured) { c = lin(texture(base, t).rgb); q = texture(mr, t).gb; e = lin(texture(em, t).rgb); }
+  vec3 K = normalize(vec3(-.45,.72,.55)), R = normalize(vec3(.55,.42,-.75));
+  float k = max(dot(N,K),0.), r = max(dot(N,R),0.);
+  vec3 sky = mix(vec3(.20,.19,.20), vec3(.44,.48,.58), N.y*.5+.5)*ao;
+  vec3 lit = c*(vec3(1.02,.97,.88)*k*mix(.55,1.,ao) + vec3(.38,.44,.56)*r + sky);
+  float g = pow(max(dot(N, normalize(K+V)),0.), mix(90.,12.,q.x))*(1.-q.x)*.8 + pow(1.-f,4.)*.10;
+  vec3 metal = env(reflect(-V,N))*c*1.7*mix(.4,1.,ao);
+  lit = mix(lit + g, metal + lit*.30 + g*c, q.y);
+  lit += e*(1.15 + .8*f*f);
+  o = vec4(pow(lit/(1.+max(vec3(0.),lit-.8)*.55), vec3(1./2.2)), soft ? flat_color.a*torn(f, f*f) : 1.);
+}`;
+const FLOOR = `#version 300 es
+precision highp float; in vec3 w; out vec4 o; uniform vec3 mid; uniform float wide; uniform vec3 ground;
+void main(){ float d = length(w.xz - mid.xz)/wide; float ring = 1.-smoothstep(.0,.02,abs(d-1.)-.012); float shade = exp(-d*d*7.)*.55;
+  vec2 g = abs(fract(w.xz/wide*4.-.5)-.5)/fwidth(w.xz/wide*4.); float line = (1.-min(min(g.x,g.y),1.))*.10*(1.-smoothstep(.2,1.3,d));
+  vec3 c = mix(ground, ground*.35, shade); c = mix(c, vec3(1.)-ground, line + ring*.22); o = vec4(c, 1.-smoothstep(1.0,2.4,d)); }`;
+const program = (v, f) => {
+  const p = gl.createProgram();
+  for (const [k, s] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) { const h = gl.createShader(k); gl.shaderSource(h, s); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(h)); gl.attachShader(p, h); }
+  ["pos", "nrm", "uv", "col", "jnt", "wgt"].forEach((n, i) => gl.bindAttribLocation(p, i, n));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+  const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+  return {p, u};
+};
+// what has no bones still names none: a whole number, or nothing is drawn
+gl.vertexAttribI4ui(4, 0, 0, 0, 0);
+const main = program(VS, FS), floor = program(VS, FLOOR);
+const attrib = (i, data, n, whole, norm) => {
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.enableVertexAttribArray(i);
+  const k = data instanceof Float32Array ? gl.FLOAT : data instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE;
+  if (whole) gl.vertexAttribIPointer(i, n, k, 0, 0); else gl.vertexAttribPointer(i, n, k, !!norm, 0, 0);
+};
+const meshes = G.meshes.map(m => m.primitives.map(p => {
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const A = p.attributes, pos = read(A.POSITION);
+  attrib(0, pos, 3); attrib(1, read(A.NORMAL), 3);
+  if (A.TEXCOORD_0 !== undefined) attrib(2, read(A.TEXCOORD_0), 2);
+  if (A.COLOR_0 !== undefined) attrib(3, read(A.COLOR_0), 4, false, true); else gl.vertexAttrib4f(3, 1, 1, 1, 1);
+  if (A.JOINTS_0 !== undefined) { attrib(4, read(A.JOINTS_0), 4, true); attrib(5, read(A.WEIGHTS_0), 4); }
+  const idx = read(p.indices); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  return {vao, pos, J: A.JOINTS_0 !== undefined && read(A.JOINTS_0), W: A.WEIGHTS_0 !== undefined && read(A.WEIGHTS_0), n: idx.length, mat: G.materials[p.material]};
+}));
+const textures = [];
+const loadTextures = Promise.all((G.images || []).map(async (im, i) => {
+  const v = G.bufferViews[im.bufferView];
+  const pic = await createImageBitmap(new Blob([bytes.subarray(BIN + v.byteOffset, BIN + v.byteOffset + v.byteLength)], {type: im.mimeType}), {colorSpaceConversion: "none", premultiplyAlpha: "none"});
+  const t = textures[i] = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pic);
+  for (const [k, x] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, x);
+}));
+const boneTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, boneTex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+const floorVao = gl.createVertexArray(); gl.bindVertexArray(floorVao); attrib(0, new Float32Array([-1,0,-1, -1,0,1, 1,0,1, -1,0,-1, 1,0,1, 1,0,-1]), 3);
+
+const palette = s => { const o = new Float32Array(s.joints.length * 16); s.joints.forEach((j, i) => o.set(mul(nodes[j].world, s.inv.subarray(i*16, i*16+16)), i*16)); return o; };
+
+// ---- how big it is, over a few moments of every movement
+const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+const measure = () => nodes.forEach(n => {
+  if (n.mesh === undefined || Math.max(...n.world.slice(0, 3).map(Math.abs)) < .004 && n.skin === undefined) return;
+  const B = n.skin !== undefined && palette(skins[n.skin]);
+  for (const m of meshes[n.mesh]) for (let i = 0; i < m.pos.length / 3; i += Math.max(1, m.pos.length / 3 / 400 | 0)) {
+    const p = m.pos.subarray(i*3, i*3+3);
+    let q = [0, 0, 0];
+    if (B) for (let k = 0; k < 4; k++) { const w = m.W[i*4+k]; if (w) { const j = m.J[i*4+k]*16, r = at(B.subarray(j, j+16), p); q = q.map((v, a) => v + r[a]*w); } }
+    else q = at(n.world, p);
+    q.forEach((v, a) => { lo[a] = Math.min(lo[a], v); hi[a] = Math.max(hi[a], v); });
+  }
+});
+const first = clips.find(c => c.name === "idle") || clips[0];
+for (const k of clips.length > 1 ? [0] : [.1, .35, .5, .65, .9]) { pose(first, first ? first.long * k : 0); measure(); }
+const mid = lo.map((v, i) => (v + hi[i]) / 2), reach = Math.hypot(...sub(hi, lo)) / 2 || 1;
+
+// ---- hands on
+const start = {yaw: .55, pitch: .20, far: 1};
+let cam = {...start}, clip = first, time = 0, last = 0, playing = true, turning = false, bright = false;
+const touches = new Map(); let pinch = 0;
+const V = $("view");
+V.addEventListener("pointerdown", e => { V.setPointerCapture(e.pointerId); touches.set(e.pointerId, [e.clientX, e.clientY]); });
+V.addEventListener("pointermove", e => {
+  const was = touches.get(e.pointerId); if (!was) return;
+  touches.set(e.pointerId, [e.clientX, e.clientY]);
+  if (touches.size === 1) { cam.yaw -= (e.clientX - was[0]) * .009; cam.pitch = Math.min(1.45, Math.max(-.25, cam.pitch + (e.clientY - was[1]) * .007)); }
+  else { const [a, b] = [...touches.values()], d = Math.hypot(a[0]-b[0], a[1]-b[1]); if (pinch) zoom(pinch / d); pinch = d; }
+});
+const up = e => { touches.delete(e.pointerId); pinch = 0; };
+V.addEventListener("pointerup", up); V.addEventListener("pointercancel", up);
+const zoom = k => cam.far = Math.min(4, Math.max(.25, cam.far * k));
+V.addEventListener("wheel", e => { e.preventDefault(); zoom(Math.exp(e.deltaY * .001)); }, {passive: false});
+const press = (b, on) => b.setAttribute("aria-pressed", on);
+const choose = c => { clip = c; time = 0; playing = true; $("play").textContent = "Pause"; press($("play"), true); [...$("clips").children].forEach(b => press(b, b.dataset.clip === c.name)); };
+clips.forEach(c => { const b = document.createElement("button"); b.textContent = c.name.replace(/_/g, " "); b.dataset.clip = c.name; b.onclick = () => choose(c); $("clips").append(b); });
+if (clips.length < 2) $("clips").hidden = true;
+if (first) choose(first);
+$("play").onclick = () => { playing = !playing; press($("play"), playing); $("play").textContent = playing ? "Pause" : "Play"; };
+$("turn").onclick = () => press($("turn"), turning = !turning);
+$("ground").onclick = () => press($("ground"), bright = !bright);
+$("home").onclick = () => { cam = {...start}; };
+$("name").textContent = G.scenes[G.scene || 0].name || "@@NAME@@";
+$("facts").textContent = `${Math.round(meshes.flat().reduce((s, m) => s + m.n / 3, 0)).toLocaleString("en")} triangles` + (skins[0] ? `, ${skins[0].joints.length} bones` : "") + (clips.length > 1 ? `, ${clips.length} movements` : "");
+
+const frame = now => {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.1, (now - last) / 1000); last = now;
+  if (playing && clip) time = (time + dt * +$("speed").value) % (clip.long + (clips.length > 1 ? 0 : .5));
+  if (turning) cam.yaw += dt * .6;
+  const W = V.clientWidth, H = V.clientHeight, px = Math.min(2, devicePixelRatio || 1);
+  if (V.width !== W*px || V.height !== H*px) { V.width = W*px; V.height = H*px; }
+  const bar = document.querySelector("footer").offsetHeight, free = Math.max(.3, (H - bar - 60) / H);
+  pose(clip, clip ? Math.min(time, clip.long) : 0);
+  const ground = bright ? [.80, .82, .84] : [.142, .150, .178];
+  gl.viewport(0, 0, V.width, V.height); gl.clearColor(...ground, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const half = Math.tan(.30), aspect = W / H, dist = reach / half / Math.min(aspect, free) * .98 * cam.far;
+  const back = [Math.sin(cam.yaw)*Math.cos(cam.pitch), Math.sin(cam.pitch), Math.cos(cam.yaw)*Math.cos(cam.pitch)];
+  const right = unit(cross([0,1,0], back)), upv = cross(back, right);
+  const shift = (bar - 60) / H * half * dist, look = mid.map((v, i) => v - upv[i]*shift), eye = look.map((v, i) => v + back[i]*dist);
+  const near = dist*.05, farp = dist*4 + reach*4;
+  const view = new Float32Array([right[0], upv[0], back[0], 0, right[1], upv[1], back[1], 0, right[2], upv[2], back[2], 0, -dot(right, eye), -dot(upv, eye), -dot(back, eye), 1]);
+  const proj = new Float32Array([1/half/aspect,0,0,0, 0,1/half,0,0, 0,0,-(farp+near)/(farp-near),-1, 0,0,-2*farp*near/(farp-near),0]);
+  const vp = mul(proj, view);
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  if (eye[1] > 0) {
+    const wide = Math.max(hi[0]-lo[0], hi[2]-lo[2], reach*.8) * .62;
+    gl.useProgram(floor.p); gl.depthMask(false); gl.uniformMatrix4fv(floor.u.vp, false, vp); gl.uniformMatrix4fv(floor.u.model, false, trs([mid[0], -.002*reach, mid[2]], [0,0,0,1], [wide*2.5, 1, wide*2.5])); gl.uniform1i(floor.u.skinned, 0);
+    gl.uniform3fv(floor.u.mid, mid); gl.uniform1f(floor.u.wide, wide); gl.uniform3fv(floor.u.ground, ground); gl.bindVertexArray(floorVao); gl.drawArrays(gl.TRIANGLES, 0, 6); gl.depthMask(true);
+  }
+  gl.useProgram(main.p); gl.uniformMatrix4fv(main.u.vp, false, vp); gl.uniform3fv(main.u.eye, eye);
+  ["base", "mr", "em"].forEach((n, i) => gl.uniform1i(main.u[n], i)); gl.uniform1i(main.u.bones, 3);
+  // solid things first, then smoke, then light
+  for (let pass = 0; pass < 3; pass++) nodes.forEach((n, i) => {
+    if (n.mesh === undefined) return;
+    if (n.skin === undefined && Math.abs(n.world[0])+Math.abs(n.world[1])+Math.abs(n.world[2]) < .003) return;
+    for (const m of meshes[n.mesh]) {
+      const add = m.mat.extras && m.mat.extras.blend === "additive", soft = !add && m.mat.alphaMode === "BLEND", b = m.mat.pbrMetallicRoughness || {};
+      if (pass !== (add ? 2 : soft ? 1 : 0)) continue;
+      gl.depthMask(pass === 0); gl.blendFunc(add ? gl.ONE : gl.SRC_ALPHA, add ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform1i(main.u.light, add ? 1 : 0); gl.uniform1i(main.u.soft, soft ? 1 : 0); gl.uniform1i(main.u.textured, b.baseColorTexture ? 1 : 0);
+      gl.uniform4fv(main.u.flat_color, b.baseColorFactor || [1,1,1,1]); gl.uniform3fv(main.u.emissive, m.mat.emissiveFactor || [0,0,0]);
+      if (b.baseColorTexture) [b.baseColorTexture, b.metallicRoughnessTexture, m.mat.emissiveTexture].forEach((t, k) => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, textures[G.textures[t.index].source]); });
+      gl.uniform1i(main.u.skinned, n.skin !== undefined ? 1 : 0);
+      const x = m.mat.extras || {}; gl.uniform1f(main.u.rough, x.rough || 0); gl.uniform1f(main.u.licks, x.licks ? 1 : 0); gl.uniform1f(main.u.time, time); gl.uniform3f(main.u.seed, i*1.7 % 97, 0, i*.9 % 89);
+      if (n.skin !== undefined) { const s = skins[n.skin]; gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, boneTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4, s.joints.length, 0, gl.RGBA, gl.FLOAT, palette(s)); }
+      gl.uniformMatrix4fv(main.u.model, false, n.world);
+      gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0);
+    }
+  });
+  gl.depthMask(true);
+};
+loadTextures.then(() => { if (matchMedia("(prefers-reduced-motion: reduce)").matches) $("play").click(); requestAnimationFrame(frame); }).catch(e => oops("The model could not be read: " + e.message));
+</script>
+</body>
+</html>

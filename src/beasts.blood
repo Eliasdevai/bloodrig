@@ -1,0 +1,515 @@
+/// Animals and monsters with a back and legs under it, from rat to dragon: a table of measures and one builder.
+namespace bloodrig
+
+struct Beast {
+    head: str
+    /// size of the head, and how many
+    hk: f32
+    heads: i32
+    /// height of the hips, thickness of a leg, what it stands on, two or four legs
+    leg: f32
+    lr: f32
+    foot: str
+    two: bool
+    /// how far the legs stand out to the side
+    splay: f32
+    /// half length; half width and height of chest, belly and rump
+    len: f32
+    chest: V2
+    belly: V2
+    rump: V2
+    /// neck: up, forward, thickness
+    neck: V3
+    tail: str
+    mane: str
+    back: str
+    wings: str
+    wing: f32
+    horns: str
+    /// paler underside
+    under: bool
+    gait: Gait
+    strike: Strike
+    metres: f32
+}
+
+priv fn beast_of(kind: str) -> Beast {
+    let b = Beast {
+        head: "wolf", hk: 0.72, heads: 1, leg: 0.62, lr: 0.105, foot: "paw", two: false, splay: 1.0, len: 0.52
+        chest: v2(0.30, 0.33), belly: v2(0.24, 0.25), rump: v2(0.26, 0.28), neck: v3(0.24, 0.24, 0.23)
+        tail: "bush", mane: "none", back: "none", wings: "none", wing: 0.8, horns: "none", under: true, gait: .Walk, strike: .Bite, metres: 1.05
+    }
+    if kind == "wolf" { b.mane = "ruff" }
+    if kind == "hellhound" { b.mane = "flame"; b.tail = "flame"; b.back = "flame"; b.horns = "swept"; b.under = false; b.metres = 1.25 }
+    if kind == "cerberus" { b.heads = 3; b.hk = 0.62; b.chest = v2(0.40, 0.38); b.rump = v2(0.30, 0.30); b.lr = 0.13; b.mane = "ruff"; b.tail = "snake"; b.metres = 1.7 }
+    if kind == "rat" { b.head = "rat"; b.hk = 0.78; b.leg = 0.30; b.lr = 0.075; b.len = 0.46; b.chest = v2(0.26, 0.25); b.belly = v2(0.33, 0.31); b.rump = v2(0.32, 0.31); b.neck = v3(0.08, 0.20, 0.21); b.tail = "rat"; b.metres = 0.6 }
+    if kind == "lion" || kind == "manticore" || kind == "chimera" || kind == "griffin" {
+        b.head = "cat"; b.hk = 0.74; b.lr = 0.118; b.chest = v2(0.32, 0.34); b.belly = v2(0.25, 0.25); b.mane = "lion"; b.tail = "tuft"; b.metres = 1.25
+    }
+    if kind == "manticore" { b.wings = "bat"; b.wing = 0.72; b.tail = "scorpion"; b.horns = "swept"; b.metres = 1.6 }
+    if kind == "chimera" { b.heads = 2; b.tail = "snake"; b.wings = "bat"; b.wing = 0.70; b.metres = 1.7 }
+    if kind == "griffin" { b.head = "eagle"; b.hk = 0.76; b.mane = "feather"; b.wings = "feather"; b.wing = 0.86; b.foot = "claw"; b.neck = v3(0.32, 0.20, 0.23); b.metres = 1.75 }
+    if kind == "bear" { b.head = "bear"; b.hk = 0.76; b.leg = 0.54; b.lr = 0.155; b.len = 0.56; b.chest = v2(0.42, 0.42); b.belly = v2(0.43, 0.42); b.rump = v2(0.40, 0.40); b.neck = v3(0.14, 0.26, 0.31); b.tail = "stub"; b.metres = 1.5 }
+    if kind == "owlbear" { b.head = "owl"; b.hk = 0.86; b.leg = 0.54; b.lr = 0.155; b.len = 0.54; b.chest = v2(0.44, 0.44); b.belly = v2(0.42, 0.41); b.rump = v2(0.40, 0.40); b.neck = v3(0.20, 0.22, 0.33); b.tail = "stub"; b.mane = "feather"; b.metres = 1.7 }
+    if kind == "boar" { b.head = "boar"; b.hk = 0.80; b.leg = 0.42; b.lr = 0.095; b.foot = "hoof"; b.chest = v2(0.36, 0.40); b.belly = v2(0.34, 0.35); b.rump = v2(0.28, 0.30); b.neck = v3(0.06, 0.26, 0.31); b.tail = "tuft"; b.mane = "bristle"; b.under = false; b.metres = 1.05 }
+    if kind == "bull" { b.head = "bull"; b.hk = 0.76; b.leg = 0.58; b.lr = 0.115; b.foot = "hoof"; b.len = 0.58; b.chest = v2(0.40, 0.45); b.belly = v2(0.33, 0.33); b.rump = v2(0.30, 0.31); b.neck = v3(0.12, 0.28, 0.32); b.tail = "tuft"; b.horns = "bull"; b.under = false; b.metres = 1.6 }
+    if kind == "goat" { b.head = "goat"; b.hk = 0.72; b.leg = 0.60; b.lr = 0.078; b.foot = "hoof"; b.len = 0.44; b.chest = v2(0.27, 0.30); b.belly = v2(0.27, 0.28); b.rump = v2(0.24, 0.25); b.neck = v3(0.34, 0.16, 0.17); b.tail = "stub"; b.horns = "ram"; b.metres = 1.1 }
+    if kind == "stag" { b.head = "goat"; b.hk = 0.68; b.leg = 0.80; b.lr = 0.072; b.foot = "hoof"; b.len = 0.48; b.chest = v2(0.27, 0.31); b.belly = v2(0.23, 0.24); b.rump = v2(0.24, 0.26); b.neck = v3(0.44, 0.18, 0.16); b.tail = "stub"; b.mane = "ruff"; b.horns = "antlers"; b.metres = 1.9 }
+    if kind == "horse" || kind == "unicorn" || kind == "pegasus" || kind == "nightmare" {
+        b.head = "horse"; b.hk = 0.76; b.leg = 0.80; b.lr = 0.088; b.foot = "hoof"; b.len = 0.56; b.chest = v2(0.28, 0.33); b.belly = v2(0.26, 0.27); b.rump = v2(0.29, 0.31); b.neck = v3(0.52, 0.24, 0.18); b.tail = "horse"; b.mane = "horse"; b.under = false; b.metres = 1.8
+    }
+    if kind == "unicorn" { b.horns = "unicorn" }
+    if kind == "pegasus" { b.wings = "feather"; b.wing = 0.90 }
+    if kind == "nightmare" { b.mane = "flame"; b.tail = "flame" }
+    if kind == "dragon" { b.head = "dragon"; b.hk = 0.80; b.leg = 0.56; b.lr = 0.150; b.foot = "claw"; b.len = 0.60; b.chest = v2(0.37, 0.39); b.belly = v2(0.38, 0.38); b.rump = v2(0.34, 0.34); b.neck = v3(0.62, 0.28, 0.185); b.tail = "lizard"; b.back = "spikes"; b.wings = "bat"; b.wing = 1.02; b.horns = "swept"; b.metres = 2.6 }
+    if kind == "wyvern" { b.head = "dragon"; b.hk = 0.76; b.leg = 0.66; b.lr = 0.135; b.foot = "claw"; b.two = true; b.len = 0.42; b.chest = v2(0.31, 0.33); b.belly = v2(0.30, 0.31); b.rump = v2(0.27, 0.27); b.neck = v3(0.58, 0.26, 0.165); b.tail = "scorpion"; b.back = "spikes"; b.wings = "bat"; b.wing = 1.05; b.horns = "swept"; b.metres = 2.1 }
+    if kind == "hydra" { b.head = "snake"; b.hk = 0.56; b.heads = 5; b.leg = 0.46; b.lr = 0.155; b.foot = "claw"; b.len = 0.60; b.chest = v2(0.46, 0.40); b.belly = v2(0.44, 0.40); b.rump = v2(0.38, 0.35); b.neck = v3(0.78, 0.36, 0.125); b.tail = "lizard"; b.back = "spikes"; b.metres = 2.5 }
+    if kind == "basilisk" { b.head = "lizard"; b.hk = 0.80; b.leg = 0.34; b.lr = 0.105; b.foot = "claw"; b.splay = 1.7; b.len = 0.62; b.chest = v2(0.32, 0.25); b.belly = v2(0.36, 0.27); b.rump = v2(0.29, 0.24); b.neck = v3(0.10, 0.24, 0.21); b.tail = "lizard"; b.back = "spikes"; b.horns = "swept"; b.metres = 0.95 }
+    if kind == "crocodile" { b.head = "crocodile"; b.hk = 0.80; b.leg = 0.28; b.lr = 0.110; b.foot = "claw"; b.splay = 1.7; b.len = 0.66; b.chest = v2(0.32, 0.23); b.belly = v2(0.38, 0.26); b.rump = v2(0.31, 0.23); b.neck = v3(0.03, 0.20, 0.23); b.tail = "lizard"; b.back = "spikes"; b.metres = 0.75 }
+    if kind == "turtle" { b.head = "turtle"; b.hk = 0.66; b.leg = 0.28; b.lr = 0.130; b.foot = "claw"; b.splay = 1.75; b.len = 0.44; b.chest = v2(0.36, 0.20); b.belly = v2(0.42, 0.22); b.rump = v2(0.34, 0.20); b.neck = v3(0.14, 0.30, 0.155); b.tail = "stub"; b.back = "shell"; b.metres = 0.95 }
+    if kind == "toad" { b.head = "toad"; b.hk = 0.92; b.leg = 0.26; b.lr = 0.115; b.foot = "web"; b.splay = 1.75; b.len = 0.36; b.chest = v2(0.40, 0.34); b.belly = v2(0.47, 0.36); b.rump = v2(0.40, 0.28); b.neck = v3(0.08, 0.06, 0.34); b.tail = "none"; b.back = "warts"; b.metres = 0.85 }
+    if kind == "raven" || kind == "phoenix" || kind == "cockatrice" {
+        b.head = "eagle"; b.hk = 0.72; b.two = true; b.leg = 0.44; b.lr = 0.052; b.foot = "talon"; b.len = 0.36; b.chest = v2(0.30, 0.33); b.belly = v2(0.29, 0.31); b.rump = v2(0.19, 0.18); b.neck = v3(0.30, 0.10, 0.21); b.tail = "fan"; b.wings = "feather"; b.wing = 0.78; b.metres = 0.95
+    }
+    if kind == "phoenix" { b.tail = "plumes"; b.mane = "crest"; b.wing = 0.98; b.metres = 1.6 }
+    if kind == "cockatrice" { b.head = "rooster"; b.hk = 0.78; b.wings = "bat"; b.wing = 0.62; b.tail = "lizard"; b.lr = 0.066; b.back = "spikes"; b.metres = 1.3 }
+    if is_in(kind, "lion|chimera|griffin|bear|owlbear|dragon") { b.strike = .Claw }
+    if is_in(kind, "boar|bull|goat|stag|unicorn") { b.strike = .Charge }
+    if is_in(kind, "horse|pegasus|nightmare") { b.strike = .Kick }
+    if is_in(kind, "manticore|wyvern") { b.strike = .Sting }
+    b
+}
+
+pub fn build_beast(kind: str, name: str, look: MonsterLook, d: Dials) -> Character needs { std.tasks.Tasks } {
+    let b = beast_of(kind)
+    if look.horns != "default" { b.horns = look.horns.clone() }
+    if look.wings != "default" { b.wings = look.wings.clone() }
+    if look.spikes && b.back == "none" { b.back = "spikes" }
+    b.hk *= d.head
+    b.leg *= d.legs
+    b.lr *= std.f32.sqrt(d.bulk)
+    b.chest = v2(b.chest.x * d.bulk, b.chest.y * d.bulk)
+    b.belly = v2(b.belly.x * d.bulk, b.belly.y * d.bulk)
+    b.rump = v2(b.rump.x * d.bulk, b.rump.y * d.bulk)
+
+    let up = b.leg + std.f32.max(b.belly.y, b.rump.y) * 0.62
+    let l = b.len
+    let c = clay(b.gait, l * 2.0 + 0.25, v3(0.0, up, -l * 0.25), look)
+    let front = bone(mut c, "chest", 1, v3(0.0, up + 0.02, l * 0.42))
+    c.chest = front
+    c.plan.strike = b.strike
+    if b.wings != "none" || b.back == "shell" || b.heads > 1 { c.plan.topple = 0.0 }
+    c.plan.chains.push(Chain { first: front, count: 1u64, side: 0.030, lift: 0.012, lag: 0.0, phase: 0.2, strike: 0.10 })
+    let trunk = [1u64, front]
+
+    // the trunk: one skin from rump to breast
+    let line: [Seg; 7] = [
+        seg(0.0, up + 0.05, -l - b.rump.y * 0.42, b.rump.x * 0.30, b.rump.y * 0.30), seg(0.0, up + 0.03, -l * 0.98, b.rump.x * 0.80, b.rump.y * 0.82), seg(0.0, up, -l * 0.62, b.rump.x, b.rump.y)
+        seg(0.0, up - 0.01, -l * 0.05, b.belly.x, b.belly.y), seg(0.0, up + 0.02, l * 0.52, b.chest.x, b.chest.y), seg(0.0, up + 0.05, l * 0.90, b.chest.x * 0.80, b.chest.y * 0.80), seg(0.0, up + 0.07, l + b.chest.y * 0.30, b.chest.x * 0.34, b.chest.y * 0.34)
+    ]
+    let p = part()
+    add_body(mut p, line, 26, 4, 2.3)
+    along(mut c, p, PAL_PRIMARY, trunk, 0.24, 60.0)
+    if b.under {
+        p = part()
+        add_shell(mut p, 14, 18, false, 0.030, { u, v =>
+            // narrows to both ends, so it reads as a belly and not as a bib
+            let t = lerp(0.9, 5.7, v)
+            let wide = 1.02 * std.f32.pow(std.f32.sin(clamp01(v * 0.92 + 0.06) * PI), 0.45)
+            seg_point(line, t, PI + (u * 2.0 - 1.0) * wide, 0.012, 2.3)
+        })
+        cover(mut c, p, PAL_SECONDARY, trunk, 0.24, 60.0)
+    }
+
+    beast_legs(mut c, b, up, front)
+    body_done(mut c)
+    beast_necks(mut c, b, up, front, kind)
+    beast_tail(mut c, b, up)
+    beast_back(mut c, b, line, trunk)
+    if b.wings != "none" {
+        put_wings(mut c, front, b.wings, v3(b.chest.x * 0.62, up + b.chest.y * 0.72, l * 0.30), b.wing, if b.two && b.tail != "scorpion" { 0.85 } else { 0.28 })
+    }
+    finish_clay(name, move c, b.metres * d.size)
+}
+
+priv fn beast_legs(mut c: Clay, b: Beast, up: f32, front: u64) {
+    let l = b.len
+    let r = b.lr
+    for row in 0i32..2i32 {
+        let fore = row == 0
+        if b.two && fore { continue }
+        for s in SIDES {
+            let tag = "${if fore { "fore" } else { "hind" }}leg.${if s > 0.0 { "l" } else { "r" }}"
+            let wide = if fore { b.chest.x * 0.62 } else { b.rump.x * 0.66 }
+            let out = (wide + r * 0.30) * (if b.splay > 1.0 { b.splay * 0.80 } else { 1.0 })
+            let z = if b.two { -l * 0.05 } else if fore { l * 0.56 } else { -l * 0.70 }
+            let hy = up - (if fore { 0.02 } else { 0.03 })
+            let hip = v3(s * wide, hy, z)
+            let ankle: f32 = if b.foot == "hoof" { 0.13 } else { 0.095 }
+            let foot = v3(s * out, ankle, z + (if fore { 0.03 } else if b.two { 0.10 } else { -0.02 }))
+            let bent: f32 = if fore { 0.035 } else { -0.105 }
+            let ky = lerp(hip.y, foot.y, if fore { 0.52 } else { 0.56 })
+            let knee = v3(s * lerp(wide, out, if b.splay > 1.2 { 1.05 } else { 0.6 }), ky, lerp(hip.z, foot.z, 0.5) + bent)
+            let parent = if fore { front } else { 1u64 }
+            let j1 = bone(mut c, "$tag.1", parent.to_i64(), hip)
+            let j2 = bone(mut c, "$tag.2", j1.to_i64(), knee)
+            let j3 = bone(mut c, "$tag.3", j2.to_i64(), foot)
+            let phase = if b.two { if s > 0.0 { 0.0 } else { 0.5 } } else if fore { if s > 0.0 { 0.0 } else { 0.5 } } else { if s > 0.0 { 0.5 } else { 0.0 } }
+            c.plan.legs.push(Leg { hip: j1, knee: j2, foot: j3, phase, front: fore, bend: v3(if b.splay > 1.2 { s * 1.2 } else { 0.0 }, if b.splay > 1.2 { 0.8 } else { 0.0 }, if fore { 0.5 } else { -1.0 }) })
+            let ids = [j1, j2, j3]
+            let p = part()
+            // thigh, shin, joint: a leg with muscle at the top
+            let big: f32 = if fore { 1.42 } else { 1.72 }
+            let slim: f32 = if b.foot == "talon" { 0.75 } else { 1.0 }
+            add_limb(mut p, [v3(hip.x * 0.92, hip.y + r * 0.9, hip.z), v3(hip.x, hip.y - r * 0.2, hip.z + (if fore { 0.0 } else { 0.03 })), v3_add(v3_lerp(hip, knee, 0.58), v3(0.0, 0.0, if fore { 0.0 } else { 0.025 })), knee, v3_lerp(knee, foot, 0.55), v3(foot.x, foot.y, foot.z), v3(foot.x, foot.y - 0.035, foot.z + 0.004)], [r * big * 0.62, r * big, r * big * 0.86, r * slim, r * 0.80 * slim, r * 0.84 * slim, r * 0.60 * slim], 14, 3)
+            along(mut c, p, if b.foot == "talon" { PAL_TRIM } else { PAL_PRIMARY }, ids, 0.07, 60.0)
+            if b.foot == "talon" {
+                // feathered thigh over a thin leg
+                p = part()
+                add_limb(mut p, [v3(hip.x * 0.9, hip.y + 0.06, hip.z), v3(hip.x, hip.y - 0.05, hip.z + 0.01), v3_lerp(hip, knee, 0.75), v3_lerp(hip, knee, 1.02)], [0.09, 0.135, 0.092, 0.045], 12, 3)
+                on(mut c, p, PAL_PRIMARY, j1, 60.0)
+            }
+            beast_foot(mut c, b, foot, j3)
+        }
+    }
+}
+
+priv fn beast_foot(mut c: Clay, b: Beast, f: V3, j: u64) {
+    let r = b.lr
+    let p = part()
+    let nails = part()
+    if b.foot == "hoof" {
+        add_loft(mut p, [ring_at(0.0, r * 1.36, r * 1.62, r * 1.18, f.x, f.z + 0.01), ring_at(0.018, r * 1.42, r * 1.70, r * 1.24, f.x, f.z + 0.01), ring_at(0.120, r * 1.02, r * 1.10, r * 0.98, f.x, f.z), ring_at(0.135, r * 0.80, r * 0.86, r * 0.80, f.x, f.z)], 14, 1, 2.4)
+        on(mut c, p, PAL_DARK, j, 45.0)
+        // a tuft above the hoof
+        p = part()
+        add_loft(mut p, [ring_at(0.105, r * 1.02, r * 1.08, r * 1.12, f.x, f.z), ring_at(0.125, r * 1.22, r * 1.28, r * 1.34, f.x, f.z), ring_at(0.185, r * 0.92, r * 0.94, r * 0.96, f.x, f.z)], 12, 2, 2.2)
+        on(mut c, p, PAL_SECONDARY, j, 60.0)
+        return
+    }
+    let n: i32 = 3
+    if b.foot == "talon" {
+        for i in 0i32..4i32 {
+            let a: f32 = if i == 3 { PI } else { (i.to_f32() - 1.0) * 0.55 }
+            let long: f32 = if i == 3 { 0.12 } else { 0.20 }
+            let e = v3(f.x + std.f32.sin(a) * long, 0.030, f.z + std.f32.cos(a) * long)
+            add_limb(mut p, [v3(f.x, 0.085, f.z), v3(lerp(f.x, e.x, 0.5), 0.050, lerp(f.z, e.z, 0.5)), e], [0.040, 0.034, 0.026], 8, 2)
+            add_claw(mut nails, e, v3(f.x + std.f32.sin(a) * (long + 0.09), 0.004, f.z + std.f32.cos(a) * (long + 0.09)), 0.024, v3(0.0, 0.018, 0.0))
+        }
+        on(mut c, p, PAL_TRIM, j, 60.0)
+        on(mut c, nails, PAL_DARK, j, 45.0)
+        return
+    }
+    let long: f32 = if b.foot == "web" { 1.7 } else { 1.18 }
+    add_body(mut p, [seg(f.x, 0.075, f.z - r * 1.05, r * 0.62, 0.050), seg(f.x, 0.080, f.z - r * 0.35, r * 1.06, 0.078), seg(f.x, 0.072, f.z + r * 0.75, r * 1.20, 0.070), seg(f.x, 0.055, f.z + r * 1.55 * long, r * 1.10 * (if b.foot == "web" { 1.3 } else { 1.0 }), 0.050), seg(f.x, 0.045, f.z + r * 1.82 * long, r * 0.62, 0.030)], 16, 3, 2.6)
+    for i in 0i32..n {
+        let x = f.x + (i.to_f32() - 1.0) * r * 0.76 * (if b.foot == "web" { 1.35 } else { 1.0 })
+        let z = f.z + r * (if i == 1 { 1.66 } else { 1.46 }) * long
+        add_ball(mut p, v3(x, 0.050, z), r * 0.44, 0.050, r * 0.52, 10, 7)
+        if b.foot == "claw" || b.foot == "paw" {
+            let k: f32 = if b.foot == "claw" { 1.0 } else { 0.55 }
+            add_claw(mut nails, v3(x, 0.056, z + r * 0.30), v3(x, 0.006, z + r * 0.42 + 0.115 * k), 0.034 * (0.5 + 0.5 * k), v3(0.0, 0.022 * k, 0.0))
+        }
+    }
+    on(mut c, p, PAL_PRIMARY, j, 60.0)
+    on(mut c, nails, PAL_BONE, j, 45.0)
+}
+
+priv fn beast_necks(mut c: Clay, b: Beast, up: f32, front: u64, kind: str) {
+    let l = b.len
+    let base = v3(0.0, up + b.chest.y * 0.34, l * 0.72)
+    for i in 0i32..b.heads {
+        // heads beside each other: the middle one highest and in front
+        let t = i.to_f32() - (b.heads - 1).to_f32() * 0.5
+        let away = std.f32.abs(t)
+        let x = t * (if b.heads == 5 { 0.40 } else if b.heads == 3 { 0.52 } else { 0.46 })
+        let from = v3(base.x + t * b.chest.x * 0.42, base.y - away * 0.04, base.z - away * 0.05)
+        let to = v3(x, base.y + b.neck.x * (1.0 - away * (if b.heads == 5 { 0.17 } else { 0.10 })), base.z + b.neck.y - away * 0.08)
+        let tag = if b.heads == 1 { "" } else { ".${i + 1}" }
+        let n1 = bone(mut c, "neck$tag", front.to_i64(), from)
+        let hj = bone(mut c, "head$tag", n1.to_i64(), to)
+        let jj = bone(mut c, "jaw$tag", hj.to_i64(), v3(to.x, to.y - 0.02 * b.hk, to.z + 0.16 * b.hk))
+        c.plan.necks.push(Neck { base: n1, head: hj, jaw: jj, phase: 0.31 * i.to_f32() })
+        if i == b.heads / 2 { c.hand = jj }
+        let r = b.neck.z
+        let p = part()
+        // long necks bend like an S
+        let sway = clamp01((b.neck.x - 0.36) * 2.4)
+        let mid = v3_add(v3_lerp(from, to, 0.5), v3(x * 0.10, 0.0, 0.13 * sway))
+        let line: [Seg; 5] = [
+            seg(from.x * 0.7, from.y - r * 0.55, from.z - r * 0.75, r * 1.12, r * 1.12), seg(from.x, from.y, from.z, r * 1.22, r * 1.20), seg(mid.x, mid.y, mid.z, r * 1.02, r * 1.02)
+            seg(to.x, to.y + 0.05 * b.hk, to.z - 0.02, r * 0.98, r * 0.98), seg(to.x, to.y + 0.10 * b.hk, to.z + 0.10 * b.hk, r * 0.70, r * 0.70)
+        ]
+        add_body(mut p, line, 18, 4, 2.2)
+        let ids = [front, n1, hj]
+        along(mut c, p, PAL_PRIMARY, ids, 0.12, 60.0)
+        if b.under && b.neck.x > 0.4 {
+            p = part()
+            add_shell(mut p, 8, 12, false, 0.020, { u, v => seg_point(line, lerp(0.7, 3.4, v), PI + (u * 2.0 - 1.0) * 0.85, 0.008, 2.2) })
+            cover(mut c, p, PAL_SECONDARY, ids, 0.12, 60.0)
+        }
+        let sort = if kind == "chimera" && i == 1i32 { "goat" } else { b.head }
+        put_head(mut c, sort, hj, jj, to, b.hk)
+        let top = v3(to.x + b.hk * 0.17, to.y + b.hk * 0.50, to.z + b.hk * 0.06)
+        if b.heads == 1 && b.horns != "none" { put_horns(mut c, hj, b.horns, top, b.hk * 0.92) }
+        if sort == "goat" && b.heads > 1 { horns_beside(mut c, hj, to, b.hk) }
+        if c.look.crown && i == b.heads / 2 { put_crown(mut c, hj, v3(to.x, to.y + b.hk * 0.52, to.z + b.hk * 0.02), b.hk * 0.30) }
+        mane(mut c, b, sort, line, ids, hj, to)
+    }
+}
+
+priv fn horns_beside(mut c: Clay, j: u64, to: V3, k: f32) {
+    let p = part()
+    for s in SIDES { add_tube(mut p, [v3(to.x + s * k * 0.14, to.y + k * 0.46, to.z + k * 0.08), v3(to.x + s * k * 0.20, to.y + k * 0.68, to.z - k * 0.04), v3(to.x + s * k * 0.26, to.y + k * 0.80, to.z - k * 0.28)], [0.080 * k, 0.062 * k, 0.004], 8, 1.0) }
+    on(mut c, p, PAL_BONE, j, 45.0)
+}
+
+/// A tuft of fur, feather or flame from `p` along `d`.
+pub fn add_tuft(mut a: Part, p: V3, d: V3, long: f32, r: f32, flat: f32) {
+    let n = v3_norm(d)
+    let from = a.p.len()
+    add_body(mut a, [seg(0.0, 0.0, -long * 0.18, r * 0.5, r * 0.5 * flat), seg(0.0, 0.0, long * 0.10, r, r * flat), seg(0.0, 0.0, long * 0.50, r * 0.72, r * 0.72 * flat), seg(0.0, -long * 0.05, long, r * 0.03, r * 0.03)], 8, 2, 2.0)
+    move_part(mut a, from, m4_trs(p, q_arc(v3(0.0, 0.0, 1.0), n), v3(1.0, 1.0, 1.0)))
+}
+
+priv fn mane(mut c: Clay, b: Beast, sort: str, line: [Seg; 5], ids: [u64; 3], head: u64, to: V3) {
+    let k = b.hk
+    let p = part()
+    if b.mane == "ruff" || b.mane == "feather" {
+        // rings of tufts round the neck, each row under the one before
+        let rows: i32 = if b.mane == "feather" { 4 } else { 3 }
+        for row in 0i32..rows {
+            let t = 1.0 + row.to_f32() * (2.1 / rows.to_f32())
+            for i in 0i32..13i32 {
+                let a = (i.to_f32() + 0.5 * (row % 2).to_f32()) / 13.0 * TAU
+                let q = seg_point(line, t, a, -0.02, 2.2)
+                let o = v3_norm(v3_sub(q, seg_between(line, t).at))
+                let down = v3(0.0, -0.55, if std.f32.cos(a) > 0.0 { -0.95 } else { -0.10 })
+                add_tuft(mut p, q, v3_add(v3_mul(o, 0.62), down), b.neck.z * (1.25 - 0.10 * row.to_f32()), b.neck.z * 0.42, 0.55)
+            }
+        }
+        along(mut c, p, PAL_SECONDARY, ids, 0.12, 50.0)
+    } else if b.mane == "lion" && sort == "cat" {
+        for row in 0i32..3i32 {
+            for i in 0i32..16i32 {
+                let a = (i.to_f32() + 0.5 * (row % 2).to_f32()) / 16.0 * TAU
+                let z = 0.10 - 0.17 * row.to_f32()
+                let q = v3(to.x + std.f32.sin(a) * k * (0.36 + 0.05 * row.to_f32()), to.y + k * (0.15 + std.f32.cos(a) * (0.35 + 0.05 * row.to_f32())), to.z + k * z)
+                add_tuft(mut p, q, v3(std.f32.sin(a), std.f32.cos(a) - 0.12, -0.38 - 0.20 * row.to_f32()), k * (0.36 + 0.07 * row.to_f32()), k * 0.135, 0.62)
+            }
+        }
+        on(mut c, p, PAL_SECONDARY, head, 50.0)
+    } else if b.mane == "horse" || b.mane == "flame" {
+        // a comb of locks from the brow down the neck
+        let n: i32 = 9
+        for i in 0i32..n {
+            let t = i.to_f32() / (n - 1).to_f32()
+            let q = if t > 0.78 { v3(to.x, to.y + k * (0.50 - 0.06 * (t - 0.78)), to.z + k * (0.02 + (t - 0.78) * 0.9)) } else { seg_point(line, 0.9 + t * 2.9, 0.0, -0.01, 2.2) }
+            if b.mane == "flame" {
+                add_tuft(mut p, q, v3(0.10 * std.f32.sin(i.to_f32() * 2.3), 0.95, -0.55 - 0.3 * (1.0 - t)), k * (0.40 + 0.14 * std.f32.sin(i.to_f32() * 1.7)), k * 0.115, 0.9)
+            } else {
+                let s: f32 = if i % 3 == 0 { -0.6 } else { 0.9 }
+                add_tuft(mut p, q, v3(s, 0.16, if t > 0.78 { 0.75 } else { -0.45 }), k * 0.44, k * 0.115, 0.72)
+                add_tuft(mut p, q, v3(s * 0.25, 0.55, -0.80), k * 0.36, k * 0.105, 0.80)
+            }
+        }
+        along(mut c, p, if b.mane == "flame" { PAL_GLOW } else { PAL_SECONDARY }, ids, 0.12, 50.0)
+    } else if b.mane == "crest" {
+        for i in 0i32..5i32 {
+            let t = i.to_f32() / 4.0
+            add_tuft(mut p, v3(to.x, to.y + k * 0.48, to.z + k * (0.20 - 0.26 * t)), v3(0.0, 1.0 - 0.5 * t, -0.35 - 0.9 * t), k * (0.40 + 0.22 * std.f32.sin(t * 2.6)), k * 0.085, 0.6)
+        }
+        on(mut c, p, PAL_GLOW, head, 50.0)
+    }
+}
+
+priv fn beast_tail(mut c: Clay, b: Beast, up: f32) {
+    let l = b.len
+    let z = -l - b.rump.y * 0.22
+    let y = up + b.rump.y * 0.36
+    let kind = b.tail
+    if kind == "none" { return }
+    let p = part()
+    if kind == "stub" {
+        let j = bone_row(mut c, "tail", 1u64, [v3(0.0, y, z)])
+        add_tuft(mut p, v3(0.0, y, z), v3(0.0, 0.45, -1.0), 0.20, 0.085, 0.9)
+        on(mut c, p, PAL_SECONDARY, j, 60.0)
+        c.plan.chains.push(Chain { first: j, count: 1u64, side: 0.34, lift: 0.05, lag: 0.0, phase: 0.0, strike: 0.0 })
+        return
+    }
+    if kind == "fan" || kind == "plumes" {
+        let j = bone_row(mut c, "tail", 1u64, [v3(0.0, y - 0.06, z + 0.06), v3(0.0, y - 0.02, z - 0.24)])
+        let n: i32 = if kind == "fan" { 7 } else { 9 }
+        for i in 0i32..n {
+            let t = i.to_f32() / (n - 1).to_f32() * 2.0 - 1.0
+            let long: f32 = if kind == "fan" { 0.52 } else { 1.05 - 0.35 * std.f32.abs(t) }
+            let e = v3(t * long * 0.55, y - (if kind == "fan" { 0.06 } else { 0.30 - 0.36 * (1.0 - t * t) }) * long, z - long)
+            let m = v3(t * long * 0.22, y + 0.02 + (if kind == "fan" { 0.0 } else { 0.10 }), z - long * 0.45)
+            add_body(mut p, [Seg { at: v3(t * 0.05, y - 0.03, z + 0.08), w: 0.035, h: 0.018 }, Seg { at: m, w: 0.060, h: 0.018 }, Seg { at: v3_lerp(m, e, 0.75), w: 0.074, h: 0.016 }, Seg { at: e, w: 0.012, h: 0.006 }], 8, 3, 2.0)
+        }
+        along(mut c, p, if kind == "fan" { PAL_SECONDARY } else { PAL_GLOW }, row_ids(j, 2u64).view_of(), 0.10, 45.0)
+        c.plan.chains.push(Chain { first: j, count: 2u64, side: 0.06, lift: 0.06, lag: 0.7, phase: 0.0, strike: -0.12 })
+        return
+    }
+    // tails with bones: where they run, and how thick they are
+    let r = b.rump.y
+    let pts: Vec<V3> = []
+    let rad: Vec<f32> = []
+    if kind == "lizard" {
+        pts = [v3(0.0, y - 0.10, z + 0.02), v3(0.0, y - 0.26, z - 0.30), v3(0.0, y - 0.42, z - 0.62), v3(0.0, std.f32.max(0.11, y - 0.50), z - 0.92), v3(0.0, std.f32.max(0.10, y - 0.48), z - 1.20)]
+        rad = [r * 0.62, r * 0.47, r * 0.33, r * 0.22, r * 0.12]
+    } else if kind == "scorpion" {
+        pts = [v3(0.0, y, z + 0.02), v3(0.0, y + 0.16, z - 0.28), v3(0.0, y + 0.46, z - 0.40), v3(0.0, y + 0.74, z - 0.28), v3(0.0, y + 0.86, z - 0.04)]
+        rad = [0.105, 0.100, 0.092, 0.084, 0.078]
+    } else if kind == "snake" {
+        pts = [v3(0.0, y, z + 0.02), v3(0.0, y + 0.02, z - 0.24), v3(0.0, y + 0.18, z - 0.44), v3(0.0, y + 0.44, z - 0.46), v3(0.0, y + 0.60, z - 0.30)]
+        rad = [0.095, 0.088, 0.080, 0.074, 0.070]
+    } else if kind == "rat" {
+        pts = [v3(0.0, y - 0.12, z + 0.02), v3(0.0, y - 0.18, z - 0.24), v3(0.0, y - 0.16, z - 0.48), v3(0.0, y - 0.02, z - 0.70), v3(0.0, y + 0.18, z - 0.84)]
+        rad = [0.062, 0.046, 0.036, 0.026, 0.012]
+    } else if kind == "bush" {
+        pts = [v3(0.0, y, z + 0.02), v3(0.0, y + 0.02, z - 0.18), v3(0.0, y + 0.10, z - 0.36), v3(0.0, y + 0.24, z - 0.50), v3(0.0, y + 0.42, z - 0.56)]
+        rad = [0.062, 0.105, 0.135, 0.110, 0.010]
+    } else {
+        pts = [v3(0.0, y, z + 0.02), v3(0.0, y + 0.04, z - 0.16), v3(0.0, y - 0.06, z - 0.32), v3(0.0, y - 0.24, z - 0.40), v3(0.0, y - 0.40, z - 0.44)]
+        rad = [0.052, 0.046, 0.040, 0.036, 0.032]
+    }
+    let j = bone_row(mut c, "tail", 1u64, pts.view_of())
+    let ids = row_ids(j, pts.len())
+    let line = [Seg { at: pts[i], w: rad[i], h: rad[i] } for i in 0u64..pts.len()]
+    let last = pts[4]
+    if kind == "flame" || kind == "horse" {
+        let n: i32 = 8
+        for i in 0i32..n {
+            let a = i.to_f32() * 2.4
+            let t = i.to_f32() / n.to_f32()
+            let q = pts[1]
+            if kind == "horse" {
+                add_body(mut p, [Seg { at: pts[0], w: 0.045, h: 0.045 }, Seg { at: v3(std.f32.sin(a) * 0.06, q.y + 0.04, q.z - 0.02 - 0.05 * t), w: 0.075, h: 0.075 }, Seg { at: v3(std.f32.sin(a) * 0.12, y - 0.24, z - 0.30 - 0.09 * std.f32.cos(a)), w: 0.080, h: 0.080 }, Seg { at: v3(std.f32.sin(a) * 0.10, y - 0.52 - 0.13 * t, z - 0.34 - 0.10 * std.f32.cos(a)), w: 0.010, h: 0.010 }], 8, 3, 2.0)
+            } else {
+                add_tuft(mut p, v3_lerp(pts[0], pts[2], t * 0.8), v3(std.f32.sin(a) * 0.35, 0.75 + 0.4 * t, -0.9), 0.40 + 0.18 * t, 0.095, 0.9)
+            }
+        }
+        along(mut c, p, if kind == "flame" { PAL_GLOW } else { PAL_SECONDARY }, ids.view_of(), 0.10, 50.0)
+    } else {
+        add_body(mut p, line.view_of(), 14, 4, 2.2)
+        along(mut c, p, PAL_PRIMARY, ids.view_of(), 0.09, 60.0)
+        p = part()
+        if kind == "bush" {
+            add_tuft(mut p, pts[3], v3_sub(last, pts[3]), 0.27, 0.112, 0.95)
+            on(mut c, p, PAL_SECONDARY, ids[4], 60.0)
+        } else if kind == "tuft" {
+            for i in 0i32..5i32 { add_tuft(mut p, last, v3(std.f32.sin(i.to_f32() * 1.26) * 0.5, -1.0, std.f32.cos(i.to_f32() * 1.26) * 0.5 - 0.1), 0.23, 0.066, 0.9) }
+            on(mut c, p, PAL_SECONDARY, ids[4], 55.0)
+        } else if kind == "scorpion" {
+            for i in 1u64..5u64 { add_ball(mut p, pts[i], rad[i] * 1.32, rad[i] * 1.22, rad[i] * 1.22, 12, 8) }
+            along(mut c, p, PAL_PRIMARY, ids.view_of(), 0.02, 60.0)
+            p = part()
+            add_ball(mut p, v3(0.0, last.y + 0.03, last.z + 0.10), 0.115, 0.115, 0.135, 12, 8)
+            on(mut c, p, PAL_SECONDARY, ids[4], 60.0)
+            p = part()
+            add_claw(mut p, v3(0.0, last.y + 0.03, last.z + 0.19), v3(0.0, last.y - 0.20, last.z + 0.36), 0.060, v3(0.0, 0.07, 0.03))
+            on(mut c, p, PAL_DARK, ids[4], 50.0)
+        } else if kind == "snake" {
+            let hj = ids[4]
+            let jj = bone(mut c, "tail.jaw", hj.to_i64(), v3(0.0, last.y, last.z + 0.06))
+            put_head(mut c, "snake", hj, jj, last, 0.34)
+            c.plan.necks.push(Neck { base: hj, head: hj, jaw: jj, phase: 0.6 })
+        } else if kind == "lizard" && b.back == "spikes" {
+            for i in 0i32..7i32 {
+                let t = 0.3 + i.to_f32() * 0.55
+                let q = seg_point(line.view_of(), t, 0.0, -0.012, 2.2)
+                add_claw(mut p, q, v3_add(q, v3(0.0, 0.17 - 0.016 * i.to_f32(), -0.06)), 0.062 - 0.006 * i.to_f32(), v3(0.0, 0.0, 0.0))
+            }
+            along(mut c, p, PAL_TRIM, ids.view_of(), 0.06, 40.0)
+            p = part()
+            // an arrow point at the end
+            let from = p.p.len()
+            add_plate(mut p, [v2(-0.035, 0.05), v2(-0.155, -0.02), v2(0.0, -0.30), v2(0.155, -0.02), v2(0.035, 0.05)], 0.034, 0.008, 0.60)
+            move_part(mut p, from, m4_trs(last, q_euler(PI * 0.5 - 0.1, 0.0, 0.0), v3(1.0, 1.0, 1.0)))
+            on(mut c, p, PAL_TRIM, ids[4], 35.0)
+        }
+    }
+    let n = pts.len()
+    if kind == "scorpion" {
+        c.plan.chains.push(Chain { first: j, count: n, side: 0.05, lift: 0.035, lag: 0.7, phase: 0.0, strike: 0.26 })
+    } else {
+        c.plan.chains.push(Chain { first: j, count: n, side: if kind == "bush" || kind == "lizard" { 0.13 } else { 0.17 }, lift: 0.04, lag: 0.75, phase: 0.0, strike: if kind == "snake" { 0.08 } else { 0.03 } })
+    }
+}
+
+priv fn beast_back(mut c: Clay, b: Beast, line: [Seg; 7], trunk: [u64; 2]) {
+    let p = part()
+    let n: i32 = 8
+    if b.back == "spikes" {
+        for i in 0i32..n {
+            let t = 1.0 + i.to_f32() * 0.60
+            let q = seg_point(line, t, 0.0, -0.02, 2.3)
+            let big = 0.20 + 0.10 * std.f32.sin(i.to_f32() / n.to_f32() * PI)
+            add_claw(mut p, q, v3_add(q, v3(0.0, big, -0.09)), 0.080, v3(0.0, 0.0, 0.015))
+        }
+        along(mut c, p, PAL_TRIM, trunk, 0.10, 40.0)
+    } else if b.back == "flame" || b.mane == "bristle" {
+        for i in 0i32..11i32 {
+            let t = 1.2 + i.to_f32() * 0.42
+            let q = seg_point(line, t, 0.10 * std.f32.sin(i.to_f32() * 2.1), -0.02, 2.3)
+            add_tuft(mut p, q, v3(0.16 * std.f32.sin(i.to_f32() * 2.1), 0.85, -0.70), (if b.back == "flame" { 0.32 } else { 0.21 }) + 0.05 * std.f32.sin(i.to_f32() * 1.3), 0.078, 0.8)
+        }
+        along(mut c, p, if b.back == "flame" { PAL_GLOW } else { PAL_SECONDARY }, trunk, 0.10, 50.0)
+    } else if b.back == "warts" {
+        for i in 0i32..16i32 {
+            let a = std.f32.sin(i.to_f32() * 12.9) * 1.0
+            let t = 1.0 + std.f32.fract(i.to_f32() * 0.618) * 3.4
+            let r = 0.036 + 0.026 * std.f32.fract(i.to_f32() * 0.377)
+            add_ball(mut p, seg_point(line, t, a, 0.0, 2.3), r, r * 0.8, r, 9, 6)
+        }
+        along(mut c, p, PAL_TRIM, trunk, 0.10, 60.0)
+    } else if b.back == "shell" {
+        turtle_shell(mut c, b, line)
+    }
+}
+
+/// A dome of shields over the back, with a rim.
+priv fn turtle_shell(mut c: Clay, b: Beast, line: [Seg; 7]) {
+    let m = seg_between(line, 3.0).at
+    let w = b.belly.x * 1.30
+    let d = b.len * 1.24
+    let h: f32 = 0.52
+    let y0 = m.y + 0.02
+    let p = part()
+    add_shell(mut p, 32, 9, true, 0.05, { u, v => dome_pt(m, w, d, h, y0, u * TAU, v, 0.0) })
+    on(mut c, p, PAL_SECONDARY, 1u64, 60.0)
+    // shields: one on top, six round it, ten at the rim
+    p = part()
+    for ring_no in 0i32..3i32 {
+        let count: i32 = if ring_no == 0 { 1 } else if ring_no == 1 { 6 } else { 10 }
+        for i in 0i32..count {
+            let a = i.to_f32() / count.to_f32() * TAU + 0.26
+            let v: f32 = if ring_no == 0 { 1.0 } else if ring_no == 1 { 0.60 } else { 0.24 }
+            let size: f32 = if ring_no == 0 { 0.175 } else if ring_no == 1 { 0.165 } else { 0.120 }
+            let q = dome_pt(m, w, d, h, y0, a, v, 0.0)
+            let o = v3_norm(v3((q.x - m.x) / (w * w), (q.y - y0) / (h * h), (q.z - m.z) / (d * d)))
+            let from = p.p.len()
+            let hex: Vec<V2> = []
+            for e in 0i32..6i32 { hex.push(v2(std.f32.cos(e.to_f32() / 6.0 * TAU) * size, std.f32.sin(e.to_f32() / 6.0 * TAU) * size)) }
+            add_plate(mut p, hex.view_of(), 0.045, 0.006, 0.66)
+            move_part(mut p, from, m4_trs(q, q_arc(v3(0.0, 0.0, 1.0), o), v3(1.0, 1.0, 1.0)))
+        }
+    }
+    on(mut c, p, PAL_TRIM, 1u64, 30.0)
+    p = part()
+    let rim: Vec<V3> = []
+    let rad: Vec<f32> = []
+    for i in 0i32..33i32 {
+        rim.push(dome_pt(m, w, d, h, y0, i.to_f32() / 32.0 * TAU, 0.02, 0.02))
+        rad.push(0.062)
+    }
+    add_tube(mut p, rim.view_of(), rad.view_of(), 8, 1.0)
+    on(mut c, p, PAL_SECONDARY, 1u64, 60.0)
+}
+
+priv fn dome_pt(m: V3, w: f32, d: f32, h: f32, y0: f32, a: f32, v: f32, off: f32) -> V3 {
+    let t = v * PI * 0.5
+    let r = std.f32.cos(t)
+    v3(m.x + std.f32.sin(a) * r * (w + off), y0 + std.f32.sin(t) * h, m.z + std.f32.cos(a) * r * (d + off))
+}

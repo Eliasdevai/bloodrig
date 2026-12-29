@@ -1,0 +1,124 @@
+/// PNG files: pictures, sprites and the small textures inside a .glb.
+namespace bloodrig
+
+priv fn crc32_loop(init: u32, data: [u8]) -> u32 {
+    let crc = init
+    for i in 0u64..data.len() {
+        crc = crc ^ data[i].to_u32()
+        for _bit in 0i32..8i32 {
+            if (crc & 1u32) != 0u32 {
+                crc = (crc >> 1u32) ^ 0xEDB88320u32
+            } else {
+                crc = crc >> 1u32
+            }
+        }
+    }
+    crc
+}
+
+priv fn push_chunk(mut out: std.bytes.Bytes, tag: [u8], payload: [u8]) {
+    out.push_u32_be(payload.len().to_u32())
+    out.push_bytes(tag)
+    out.push_bytes(payload)
+    let c1 = crc32_loop(0xFFFFFFFFu32, tag)
+    let c2 = crc32_loop(c1, payload) ^ 0xFFFFFFFFu32
+    out.push_u32_be(c2)
+}
+
+/// Encode `rgba` (`w * h * 4` bytes, top to bottom) as a PNG. Each row is written as the difference with its left or upper
+/// neighbour, whichever is smaller, and then deflated.
+pub fn encode_png_rgba(w: u32, h: u32, rgba: [u8]) -> Vec<u8> {
+    let row = w.to_u64() * 4u64
+    let raw = std.bytes.Bytes.with_capacity(h.to_u64() * (row + 1u64))
+    for y in 0u64..h.to_u64() {
+        let at = y * row
+        let left: u64 = 0
+        let up: u64 = 0
+        for x in 0u64..row {
+            let v = rgba[at + x]
+            left += far(v.wrapping_sub(if x >= 4u64 { rgba[at + x - 4u64] } else { 0u8 }))
+            up += far(v.wrapping_sub(if y > 0u64 { rgba[at + x - row] } else { 0u8 }))
+        }
+        if up <= left {
+            raw.push_byte(2u8)
+            for x in 0u64..row { raw.push_byte(rgba[at + x].wrapping_sub(if y > 0u64 { rgba[at + x - row] } else { 0u8 })) }
+        } else {
+            raw.push_byte(1u8)
+            for x in 0u64..row { raw.push_byte(rgba[at + x].wrapping_sub(if x >= 4u64 { rgba[at + x - 4u64] } else { 0u8 })) }
+        }
+    }
+    let packed = std.compress.deflate.deflate_zlib_level(raw.view_of(), 4u8)
+
+    let out = std.bytes.Bytes.with_capacity(packed.len() + 64u64)
+    out.push_bytes([137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8])
+    let ihdr = std.bytes.Bytes.with_capacity(13u64)
+    ihdr.push_u32_be(w)
+    ihdr.push_u32_be(h)
+    ihdr.push_bytes([8u8, 6u8, 0u8, 0u8, 0u8])
+    push_chunk(mut out, [73u8, 72u8, 68u8, 82u8], ihdr.view_of())
+    push_chunk(mut out, [73u8, 68u8, 65u8, 84u8], packed.view_of())
+    push_chunk(mut out, [73u8, 69u8, 78u8, 68u8], [])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn far(d: u8) -> u64 { if d < 128u8 { d.to_u64() } else { 256u64 - d.to_u64() } }
+
+pub const TEX_W: u32 = 512u32
+pub const TEX_H: u32 = 32u32
+
+/// The three textures of a character: a column per swatch (four pixels, so filtering never mixes two), light to dark from top to bottom.
+priv fn swatch_texture(pick: (u32, f32) -> V3) -> Vec<u8> {
+    let rgba = std.bytes.Bytes.with_capacity((TEX_W * TEX_H * 4u32).to_u64())
+    for y in 0u32..TEX_H {
+        for x in 0u32..TEX_W {
+            let c = pick(x * PAL_COUNT / TEX_W, y.to_f32() / (TEX_H - 1u32).to_f32())
+            for v in [c.x, c.y, c.z] { rgba.push_byte((clamp01(v) * 255.0 + 0.5).to_u8()) }
+            rgba.push_byte(255u8)
+        }
+    }
+    encode_png_rgba(TEX_W, TEX_H, rgba.view_of())
+}
+
+pub fn encode_palette_png(m: CharMesh) -> Vec<u8> {
+    swatch_texture({ i, v =>
+        if i.to_u64() >= m.palette.len() { return v3_zero() }
+        let c = swatch_color(m.palette[i.to_u64()], stuff_of(m, i), v, 1.0)
+        v3(to_srgb(c.x), to_srgb(c.y), to_srgb(c.z))
+    })
+}
+
+/// Green = roughness, blue = metal. Painted toys: even steel is mostly paint, unless the style wants real metal.
+pub fn encode_mr_png(m: CharMesh, metal: f32) -> Vec<u8> {
+    swatch_texture({ q, _ =>
+        let i = if q.to_u64() < m.palette.len() { stuff_of(m, q) } else { PAL_PRIMARY }
+        if i == PAL_METAL { v3(0.0, 0.42 - 0.10 * metal, lerp(0.25, 1.0, metal)) } else if i == PAL_TRIM { v3(0.0, 0.38 - 0.08 * metal, lerp(0.35, 1.0, metal)) } else if i == PAL_DARK || i == PAL_GLOW { v3(0.0, 0.25, 0.0) } else { v3(0.0, 0.78, 0.0) }
+    })
+}
+
+pub fn encode_emissive_png(m: CharMesh) -> Vec<u8> {
+    swatch_texture({ i, _ =>
+        if i.to_u64() >= m.palette.len() { return v3_zero() }
+        let c = m.palette[i.to_u64()]
+        if stuff_of(m, i) == PAL_GLOW { v3(c.r.to_f32() / 255.0, c.g.to_f32() / 255.0, c.b.to_f32() / 255.0) } else { v3_zero() }
+    })
+}
+
+test "png: what goes in comes out" {
+    let px: Vec<u8> = []
+    for i in 0u32..(16u32 * 9u32 * 4u32) { px.push((i * 7u32 % 251u32).to_u8()) }
+    let png = encode_png_rgba(16u32, 9u32, px.view_of())
+    assert png[0] == 137u8 && png[1] == 80u8 && png[2] == 78u8 && png[3] == 71u8
+    // IDAT begins after signature (8), IHDR (25), length and tag (8)
+    let size = (png[33].to_u64() * 16777216u64) + (png[34].to_u64() * 65536u64) + (png[35].to_u64() * 256u64) + png[36].to_u64()
+    let raw = std.compress.deflate.inflate_zlib(png.view_of()[41u64..41u64 + size], std.compress.deflate.Options.default())?
+    assert raw.len() == 9u64 * 65u64
+    let back: Vec<u8> = []
+    for y in 0u64..9u64 {
+        for x in 0u64..64u64 {
+            let d = raw[y * 65u64 + 1u64 + x]
+            let near = if raw[y * 65u64] == 2u8 { if y > 0u64 { back[(y - 1u64) * 64u64 + x] } else { 0u8 } } else { if x >= 4u64 { back[y * 64u64 + x - 4u64] } else { 0u8 } }
+            back.push(d.wrapping_add(near))
+        }
+    }
+    assert back == px
+}

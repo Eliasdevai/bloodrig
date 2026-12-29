@@ -1,0 +1,468 @@
+/// Zero-dependency pure Blood glTF 2.0 `.glb` binary writer.
+///
+/// Emits Khronos glTF-Validator-clean (0 errors, 0 warnings) `.glb` files with:
+///   - a material per colour and stuff with its relief, roughness and light (`looks.blood`), or with `--plain` one with three small textures
+///   - Single skinned mesh: POSITION (with min/max), unit NORMAL, TEXCOORD_0,
+///     COLOR_0 (linear, baked crevice AO), 2-bone JOINTS_0 + WEIGHTS_0
+///   - Full 23-bone (+ extension) hierarchy, `skins[0]`, and all clips at 30 fps
+namespace bloodrig
+
+@derive(Copy)
+priv struct BufViewMeta {
+    offset: u64
+    length: u64
+    target: u32
+}
+
+priv struct AccessorMeta {
+    bv: u64
+    comp_type: u32 // 5121=UBYTE, 5123=USHORT, 5125=UINT, 5126=FLOAT
+    normalized: bool
+    count: u64
+    kind: str
+    has_bounds: bool
+    min_vals: Vec<f32>
+    max_vals: Vec<f32>
+}
+
+pub fn push_f32_le(mut buf: std.bytes.Bytes, x: f32) {
+    buf.push_u32_le(x.to_bits())
+}
+
+pub fn pad4(mut buf: std.bytes.Bytes, pad_byte: u8) {
+    while (buf.len() % 4u64) != 0u64 {
+        buf.push_byte(pad_byte)
+    }
+}
+
+priv fn add_bv(mut bvs: Vec<BufViewMeta>, offset: u64, length: u64, target: u32) -> u64 {
+    let idx = bvs.len()
+    bvs.push(BufViewMeta { offset, length, target })
+    idx
+}
+
+priv fn add_acc(
+    mut accs: Vec<AccessorMeta>,
+    bv: u64,
+    comp_type: u32,
+    normalized: bool,
+    count: u64,
+    kind: str,
+    has_bounds: bool,
+    min_vals: Vec<f32>,
+    max_vals: Vec<f32>,
+) -> u64 {
+    let idx = accs.len()
+    accs.push(AccessorMeta {
+        bv, comp_type, normalized, count, kind: kind.clone()
+        has_bounds, min_vals: min_vals.clone(), max_vals: max_vals.clone()
+    })
+    idx
+}
+
+/// The text between the quotes of a JSON string.
+pub fn json_esc(s: str) -> str {
+    let q = std.json.encode<str>(s)
+    q[1u64..q.len() - 1u64].clone()
+}
+
+pub fn push_f32_json(mut j: std.bytes.Bytes, v: f32) {
+    let clean = if std.f32.abs(v) < 1.0e-7 || !std.f32.is_finite(v) { 0.0 } else { v }
+    j.push_str("$clean")
+}
+
+pub fn push_f32_arr(mut j: std.bytes.Bytes, xs: [f32]) {
+    j.push_str("[")
+    for i in 0u64..xs.len() {
+        if i > 0u64 { j.push_str(",") }
+        push_f32_json(mut j, xs[i])
+    }
+    j.push_str("]")
+}
+
+pub fn pack_glb_chunks(mut j: std.bytes.Bytes, mut bin: std.bytes.Bytes) -> Vec<u8> {
+    pad4(mut j, 32u8)
+    pad4(mut bin, 0u8)
+    let json_len = j.len()
+    let bin_len = bin.len()
+    let total_len = 12u64 + 8u64 + json_len + 8u64 + bin_len
+    let glb = std.bytes.Bytes.with_capacity(total_len)
+    glb.push_u32_le(0x46546C67u32) // "glTF"
+    glb.push_u32_le(2u32)
+    glb.push_u32_le(total_len.to_u32())
+    glb.push_u32_le(json_len.to_u32())
+    glb.push_u32_le(0x4E4F534Au32) // "JSON"
+    glb.push_bytes(j.view_of())
+    glb.push_u32_le(bin_len.to_u32())
+    glb.push_u32_le(0x004E4942u32) // "BIN\0"
+    glb.push_bytes(bin.view_of())
+    std.bytes.Bytes.into_vec(move glb)
+}
+
+const PLAIN_MATERIAL: str = "{\"name\":\"palette_pbr\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicRoughnessTexture\":{\"index\":1},\"metallicFactor\":1.0,\"roughnessFactor\":1.0},\"emissiveTexture\":{\"index\":2},\"emissiveFactor\":[1.0,1.0,1.0],\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":2.5}}}"
+
+priv fn plain_point(m: CharMesh, i: u64) -> GlbPoint {
+    let v = m.verts[i]
+    let k = clamp01(v.ao)
+    GlbPoint { src: i.to_u32(), at: v2(v.u, v.v), tip: v.t, color: v3(k, k, k) }
+}
+
+/// Everything of a character as one file: shadows, movements and materials.
+pub fn glb_of(c: Character, plain: bool) -> Vec<u8> needs { std.tasks.Tasks } {
+    let baked = c.mesh.clone()
+    bake_vertex_ao(mut baked)
+    if !plain && baked.tiles.at.is_empty() { baked.tiles = tiles_for(baked, c.style, c.skel.total_h) }
+    export_glb(c.name, c.skel, baked, bake_all_clips(c).view_of(), c.style, plain)
+}
+
+/// Export complete rigged & animated character to a glTF 2.0 `.glb` byte vector. `mesh` has its shadows baked in and its tiles made.
+/// `plain`: one material with a small picture of colours, for games that bring their own surfaces.
+pub fn export_glb(name: str, skel: Skeleton, mesh: CharMesh, clips: [BakedClip], st: Style, plain: bool) -> Vec<u8> needs { std.tasks.Tasks } {
+    let bin = std.bytes.Bytes.with_capacity(327680u64)
+    let bvs: Vec<BufViewMeta> = []
+    let accs: Vec<AccessorMeta> = []
+    let nb = skel.bones.len()
+
+    // 1. Pictures: of its materials, or three small ones with a stripe per colour
+    let look = if plain { GlbLook { points: [plain_point(mesh, i) for i in 0u64..mesh.verts.len()], tris: [mesh.tris.clone()], materials: [PLAIN_MATERIAL.clone()], pictures: [encode_palette_png(mesh), encode_mr_png(mesh, st.metal), encode_emissive_png(mesh)], once: [true, true, true] } } else { look_of(mesh, st) }
+    let pts = look.points.view_of()
+    let nv = pts.len()
+    let img_bvs: Vec<u64> = []
+    for p in look.pictures {
+        pad4(mut bin, 0u8)
+        let off = bin.len()
+        bin.push_bytes(p.view_of())
+        img_bvs.push(add_bv(mut bvs, off, p.len(), 0u32))
+    }
+
+    // 2. POSITION (VEC3 float32 + exact min/max)
+    pad4(mut bin, 0u8)
+    let pos_off = bin.len()
+    let min_x: f32 = 1.0e9
+    let min_y: f32 = 1.0e9
+    let min_z: f32 = 1.0e9
+    let max_x: f32 = -1.0e9
+    let max_y: f32 = -1.0e9
+    let max_z: f32 = -1.0e9
+    for i in 0u64..nv {
+        let p = mesh.verts[pts[i].src.to_u64()].pos
+        push_f32_le(mut bin, p.x)
+        push_f32_le(mut bin, p.y)
+        push_f32_le(mut bin, p.z)
+        if p.x < min_x { min_x = p.x }
+        if p.y < min_y { min_y = p.y }
+        if p.z < min_z { min_z = p.z }
+        if p.x > max_x { max_x = p.x }
+        if p.y > max_y { max_y = p.y }
+        if p.z > max_z { max_z = p.z }
+    }
+    let bv_pos = add_bv(mut bvs, pos_off, nv * 12u64, 34962u32)
+    let acc_pos = add_acc(mut accs, bv_pos, 5126u32, false, nv, "VEC3", true, [min_x, min_y, min_z], [max_x, max_y, max_z])
+
+    // 3. NORMAL (VEC3 float32, unit length)
+    pad4(mut bin, 0u8)
+    let nrm_off = bin.len()
+    for i in 0u64..nv {
+        let n = v3_norm(mesh.verts[pts[i].src.to_u64()].norm)
+        push_f32_le(mut bin, n.x)
+        push_f32_le(mut bin, n.y)
+        push_f32_le(mut bin, n.z)
+    }
+    let bv_nrm = add_bv(mut bvs, nrm_off, nv * 12u64, 34962u32)
+    let acc_nrm = add_acc(mut accs, bv_nrm, 5126u32, false, nv, "VEC3", false, [], [])
+
+    // 4. TEXCOORD_0 (VEC2 float32)
+    pad4(mut bin, 0u8)
+    let uv_off = bin.len()
+    for i in 0u64..nv {
+        push_f32_le(mut bin, pts[i].at.x)
+        push_f32_le(mut bin, pts[i].at.y)
+    }
+    let bv_uv = add_bv(mut bvs, uv_off, nv * 8u64, 34962u32)
+    let acc_uv = add_acc(mut accs, bv_uv, 5126u32, false, nv, "VEC2", false, [], [])
+
+    // how near the tip, for what glows there
+    let acc_tip: u64 = 0
+    if look.tips {
+        pad4(mut bin, 0u8)
+        let tip_off = bin.len()
+        for p in pts {
+            push_f32_le(mut bin, p.tip)
+            push_f32_le(mut bin, 0.5)
+        }
+        let bv_tip = add_bv(mut bvs, tip_off, nv * 8u64, 34962u32)
+        acc_tip = add_acc(mut accs, bv_tip, 5126u32, false, nv, "VEC2", false, [], [])
+    }
+
+    // 5. COLOR_0 (VEC4, linear: shadow in hollows, how light a part is, its colour towards the tip). 16 bits, or dark things get steps.
+    pad4(mut bin, 0u8)
+    let col_off = bin.len()
+    for p in pts {
+        if plain {
+            for x in [p.color.x, p.color.y, p.color.z] { bin.push_byte((x * 255.0 + 0.5).to_u8()) }
+            bin.push_byte(255u8)
+        } else {
+            for x in [p.color.x, p.color.y, p.color.z] { bin.push_u16_le((x * 65535.0 + 0.5).to_u16()) }
+            bin.push_u16_le(65535u16)
+        }
+    }
+    let bv_col = add_bv(mut bvs, col_off, nv * (if plain { 4u64 } else { 8u64 }), 34962u32)
+    let acc_col = add_acc(mut accs, bv_col, if plain { 5121u32 } else { 5123u32 }, true, nv, "VEC4", false, [], [])
+
+    // 6. JOINTS_0 (VEC4 uint16 — up to 4 bones, unused slots = 0)
+    pad4(mut bin, 0u8)
+    let jnt_off = bin.len()
+    for i in 0u64..nv {
+        let vt = mesh.verts[pts[i].src.to_u64()]
+        bin.push_u16_le(vt.j0)
+        bin.push_u16_le(vt.j1)
+        bin.push_u16_le(if vt.w2 > 0.0 { vt.j2 } else { 0u16 })
+        bin.push_u16_le(if vt.w3 > 0.0 { vt.j3 } else { 0u16 })
+    }
+    let bv_jnt = add_bv(mut bvs, jnt_off, nv * 8u64, 34962u32)
+    let acc_jnt = add_acc(mut accs, bv_jnt, 5123u32, false, nv, "VEC4", false, [], [])
+
+    // 7. WEIGHTS_0 (VEC4 float32 — exact sum = 1.0)
+    pad4(mut bin, 0u8)
+    let wgt_off = bin.len()
+    for i in 0u64..nv {
+        let vt = mesh.verts[pts[i].src.to_u64()]
+        push_f32_le(mut bin, vt.w0)
+        push_f32_le(mut bin, vt.w1)
+        push_f32_le(mut bin, vt.w2)
+        push_f32_le(mut bin, vt.w3)
+    }
+    let bv_wgt = add_bv(mut bvs, wgt_off, nv * 16u64, 34962u32)
+    let acc_wgt = add_acc(mut accs, bv_wgt, 5126u32, false, nv, "VEC4", false, [], [])
+
+    // 8. Triangle indices (SCALAR uint32), a list per material
+    let acc_idx: Vec<u64> = []
+    for list in look.tris {
+        pad4(mut bin, 0u8)
+        let idx_off = bin.len()
+        for i in list { bin.push_u32_le(i) }
+        let bv_idx = add_bv(mut bvs, idx_off, list.len() * 4u64, 34963u32)
+        acc_idx.push(add_acc(mut accs, bv_idx, 5125u32, false, list.len(), "SCALAR", false, [], []))
+    }
+
+    // 9. inverseBindMatrices (MAT4 float32)
+    pad4(mut bin, 0u8)
+    let ibm_off = bin.len()
+    for i in 0u64..nb {
+        let m = skel.inv_bind[i]
+        push_f32_le(mut bin, m.c0.x); push_f32_le(mut bin, m.c0.y); push_f32_le(mut bin, m.c0.z); push_f32_le(mut bin, 0.0)
+        push_f32_le(mut bin, m.c1.x); push_f32_le(mut bin, m.c1.y); push_f32_le(mut bin, m.c1.z); push_f32_le(mut bin, 0.0)
+        push_f32_le(mut bin, m.c2.x); push_f32_le(mut bin, m.c2.y); push_f32_le(mut bin, m.c2.z); push_f32_le(mut bin, 0.0)
+        push_f32_le(mut bin, m.c3.x); push_f32_le(mut bin, m.c3.y); push_f32_le(mut bin, m.c3.z); push_f32_le(mut bin, 1.0)
+    }
+    let bv_ibm = add_bv(mut bvs, ibm_off, nb * 64u64, 0u32)
+    let acc_ibm = add_acc(mut accs, bv_ibm, 5126u32, false, nb, "MAT4", false, [], [])
+
+    // 10. Baked animation channels
+    let anim_json = std.bytes.Bytes.with_capacity(65536u64)
+    anim_json.push_str("[")
+    for ci in 0u64..clips.len() {
+        let clip = clips[ci]
+        let nf = clip.times.len()
+        if ci > 0u64 { anim_json.push_str(",") }
+
+        pad4(mut bin, 0u8)
+        let t_off = bin.len()
+        for k in 0u64..nf {
+            push_f32_le(mut bin, clip.times[k])
+        }
+        let bv_t = add_bv(mut bvs, t_off, nf * 4u64, 0u32)
+        let acc_t = add_acc(mut accs, bv_t, 5126u32, false, nf, "SCALAR", true, [clip.times[0]], [clip.times[nf - 1u64]])
+
+        let chans = std.bytes.Bytes.with_capacity(8192u64)
+        let samps = std.bytes.Bytes.with_capacity(8192u64)
+        chans.push_str("[")
+        samps.push_str("[")
+        let s_idx: u64 = 0u64
+
+        pad4(mut bin, 0u8)
+        let ht_off = bin.len()
+        for k in 0u64..nf {
+            push_f32_le(mut bin, clip.frames[k].hips.x)
+            push_f32_le(mut bin, clip.frames[k].hips.y)
+            push_f32_le(mut bin, clip.frames[k].hips.z)
+        }
+        let bv_ht = add_bv(mut bvs, ht_off, nf * 12u64, 0u32)
+        let acc_ht = add_acc(mut accs, bv_ht, 5126u32, false, nf, "VEC3", false, [], [])
+        samps.push_str("{\"input\":$acc_t,\"interpolation\":\"LINEAR\",\"output\":$acc_ht}")
+        chans.push_str("{\"sampler\":$s_idx,\"target\":{\"node\":$B_HIPS,\"path\":\"translation\"}}")
+        s_idx = s_idx + 1u64
+
+        for j in 0u64..nb {
+            let moved: bool = false
+            for k in 0u64..nf {
+                if std.f32.abs(q_dot(clip.frames[k].rots[j], skel.bones[j].rest_r)) < 0.999999 {
+                    moved = true
+                }
+            }
+            if !moved { continue }
+            pad4(mut bin, 0u8)
+            let r_off = bin.len()
+            for k in 0u64..nf {
+                let q = q_norm(clip.frames[k].rots[j])
+                push_f32_le(mut bin, q.x)
+                push_f32_le(mut bin, q.y)
+                push_f32_le(mut bin, q.z)
+                push_f32_le(mut bin, q.w)
+            }
+            let bv_r = add_bv(mut bvs, r_off, nf * 16u64, 0u32)
+            let acc_r = add_acc(mut accs, bv_r, 5126u32, false, nf, "VEC4", false, [], [])
+            samps.push_str(",{\"input\":$acc_t,\"interpolation\":\"LINEAR\",\"output\":$acc_r}")
+            chans.push_str(",{\"sampler\":$s_idx,\"target\":{\"node\":$j,\"path\":\"rotation\"}}")
+            s_idx = s_idx + 1u64
+        }
+
+        for j in 0u64..nb {
+            let moved: bool = false
+            for k in 0u64..nf {
+                let f = clip.frames[k].scales.len() > 0u64
+                if f && v3_len(v3_sub(clip.frames[k].scales[j], v3(1.0, 1.0, 1.0))) > 1.0e-4 { moved = true }
+            }
+            if !moved { continue }
+            pad4(mut bin, 0u8)
+            let z_off = bin.len()
+            for k in 0u64..nf {
+                let z = clip.frames[k].scales[j]
+                push_f32_le(mut bin, z.x)
+                push_f32_le(mut bin, z.y)
+                push_f32_le(mut bin, z.z)
+            }
+            let bv_z = add_bv(mut bvs, z_off, nf * 12u64, 0u32)
+            let acc_z = add_acc(mut accs, bv_z, 5126u32, false, nf, "VEC3", false, [], [])
+            samps.push_str(",{\"input\":$acc_t,\"interpolation\":\"LINEAR\",\"output\":$acc_z}")
+            chans.push_str(",{\"sampler\":$s_idx,\"target\":{\"node\":$j,\"path\":\"scale\"}}")
+            s_idx = s_idx + 1u64
+        }
+
+        chans.push_str("]")
+        samps.push_str("]")
+        let cname = json_esc(clip.name)
+        anim_json.push_str("{\"name\":\"$cname\",\"channels\":")
+        anim_json.push_bytes(chans.view_of())
+        anim_json.push_str(",\"samplers\":")
+        anim_json.push_bytes(samps.view_of())
+        anim_json.push_str("}")
+    }
+    anim_json.push_str("]")
+
+    pad4(mut bin, 0u8)
+    let bin_len = bin.len()
+
+    let mesh_node_idx = nb
+    let char_name = json_esc(name)
+    let j = std.bytes.Bytes.with_capacity(65536u64)
+    j.push_str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"bloodrig $VERSION\"},")
+    j.push_str("\"extensionsUsed\":[\"KHR_materials_emissive_strength\"],")
+    j.push_str("\"scene\":0,\"scenes\":[{\"name\":\"$char_name\",\"nodes\":[0,$mesh_node_idx]}],")
+
+    j.push_str("\"nodes\":[")
+    for i in 0u64..nb {
+        if i > 0u64 { j.push_str(",") }
+        let bname = json_esc(skel.bones[i].name)
+        j.push_str("{\"name\":\"$bname\"")
+        let rt = skel.bones[i].rest_t
+        if std.f32.abs(rt.x) > 1.0e-7 || std.f32.abs(rt.y) > 1.0e-7 || std.f32.abs(rt.z) > 1.0e-7 {
+            j.push_str(",\"translation\":")
+            push_f32_arr(mut j, [rt.x, rt.y, rt.z])
+        }
+        let rr = q_norm(skel.bones[i].rest_r)
+        if std.f32.abs(rr.w) < 0.999999 {
+            j.push_str(",\"rotation\":")
+            push_f32_arr(mut j, [rr.x, rr.y, rr.z, rr.w])
+        }
+        let has_ch: bool = false
+        for c in 0u64..nb {
+            if skel.bones[c].parent == i.to_i64() {
+                if !has_ch {
+                    j.push_str(",\"children\":[$c")
+                    has_ch = true
+                } else {
+                    j.push_str(",$c")
+                }
+            }
+        }
+        if has_ch { j.push_str("]") }
+        j.push_str("}")
+    }
+    j.push_str(",{\"name\":\"${char_name}_mesh\",\"mesh\":0,\"skin\":0}],")
+
+    j.push_str("\"skins\":[{\"name\":\"${char_name}_rig\",\"skeleton\":0,\"inverseBindMatrices\":$acc_ibm,\"joints\":[")
+    for i in 0u64..nb {
+        if i > 0u64 { j.push_str(",") }
+        j.push_str("$i")
+    }
+    j.push_str("]}],")
+
+    j.push_str("\"meshes\":[{\"name\":\"${char_name}_mesh\",\"primitives\":[")
+    let tip = if look.tips { ",\"TEXCOORD_1\":$acc_tip" } else { "" }
+    for i in 0u64..acc_idx.len() {
+        if i > 0u64 { j.push_str(",") }
+        j.push_str("{\"attributes\":{\"POSITION\":$acc_pos,\"NORMAL\":$acc_nrm,\"TEXCOORD_0\":$acc_uv$tip,\"COLOR_0\":$acc_col,\"JOINTS_0\":$acc_jnt,\"WEIGHTS_0\":$acc_wgt},\"indices\":${acc_idx[i]},\"material\":$i}")
+    }
+    j.push_str("]}],\"materials\":[")
+    for i in 0u64..look.materials.len() {
+        if i > 0u64 { j.push_str(",") }
+        j.push_str(look.materials[i])
+    }
+    j.push_str("],")
+    if img_bvs.len() > 0u64 {
+        j.push_str("\"textures\":[")
+        for i in 0u64..img_bvs.len() { j.push_str("${if i > 0u64 { "," } else { "" }}{\"sampler\":${if look.once[i] { 0i32 } else { 1i32 }},\"source\":$i}") }
+        j.push_str("],\"samplers\":[{\"magFilter\":9729,\"minFilter\":9729,\"wrapS\":33071,\"wrapT\":33071}${if plain { "" } else { ",{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}" }}],\"images\":[")
+        for i in 0u64..img_bvs.len() { j.push_str("${if i > 0u64 { "," } else { "" }}{\"bufferView\":${img_bvs[i]},\"mimeType\":\"image/png\"}") }
+        j.push_str("],")
+    }
+
+    j.push_str("\"animations\":")
+    j.push_bytes(anim_json.view_of())
+    j.push_str(",")
+
+    j.push_str("\"accessors\":[")
+    for i in 0u64..accs.len() {
+        let a = accs[i]
+        if i > 0u64 { j.push_str(",") }
+        j.push_str("{\"bufferView\":${a.bv},\"componentType\":${a.comp_type}")
+        if a.normalized { j.push_str(",\"normalized\":true") }
+        j.push_str(",\"count\":${a.count},\"type\":\"${a.kind}\"")
+        if a.has_bounds {
+            j.push_str(",\"min\":")
+            push_f32_arr(mut j, a.min_vals.view_of())
+            j.push_str(",\"max\":")
+            push_f32_arr(mut j, a.max_vals.view_of())
+        }
+        j.push_str("}")
+    }
+    j.push_str("],")
+
+    j.push_str("\"bufferViews\":[")
+    for i in 0u64..bvs.len() {
+        let bv = bvs[i]
+        if i > 0u64 { j.push_str(",") }
+        j.push_str("{\"buffer\":0,\"byteOffset\":${bv.offset},\"byteLength\":${bv.length}")
+        if bv.target != 0u32 { j.push_str(",\"target\":${bv.target}") }
+        j.push_str("}")
+    }
+    j.push_str("],\"buffers\":[{\"byteLength\":$bin_len}]}")
+
+    pack_glb_chunks(mut j, mut bin)
+}
+
+test "glb: produces deterministic valid GLB magic and chunk lengths" {
+    provide { std.tasks.PoolTasks } {
+        let c = make_person(resolve_recipe(RecipeInput {})?)
+        let g1 = glb_of(c, false)
+        let g2 = glb_of(c, false)
+        assert glb_of(c, true).len() < g1.len()
+        assert g1.len() > 30000u64
+        assert g1.len() == g2.len()
+        assert g1[0] == 103u8 && g1[1] == 108u8 && g1[2] == 84u8 && g1[3] == 70u8
+        for i in 0u64..g1.len() {
+            assert g1[i] == g2[i]
+        }
+    }
+}

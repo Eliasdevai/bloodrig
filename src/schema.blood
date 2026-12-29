@@ -1,0 +1,169 @@
+/// JSON Schema of every kind of recipe, written from the option lists the readers use, so they cannot drift apart.
+namespace bloodrig
+
+priv fn enum_of(options: str) -> str { "[\"${options.replace("|", "\", \"")}\"]" }
+
+priv fn choice(key: str, options: str, note: str) -> str { "\"$key\": {\"type\": \"string\", \"enum\": ${enum_of(options)}, \"description\": \"$note\"}" }
+
+priv fn schema_head(id: str, title: str, required: str) -> str {
+    "{\n  \"$$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"$$id\": \"https://github.com/Eliasdevai/bloodrig/schema/$id.schema.json\",\n  \"title\": \"$title\",\n  \"type\": \"object\",\n  \"required\": [$required],\n  \"additionalProperties\": false,\n  \"properties\": {\n"
+}
+
+priv const HEX: str = "\"type\": \"string\", \"pattern\": \"^#?[0-9A-Fa-f]{6}$$\""
+
+/// `style` as every kind of recipe has it.
+priv fn style_schema() -> str {
+    let s = "    \"style\": {\"type\": \"object\", \"additionalProperties\": false, \"description\": \"Light, surface and lines; leave out what is usual\", \"properties\": {\n"
+    for n in STYLE_NUMBERS { s.push("      \"${n.key}\": {\"type\": \"number\", \"minimum\": ${n.lo}, \"maximum\": ${n.hi}, \"default\": ${n.usual}, \"description\": \"${n.note}\"},\n") }
+    for k in STYLE_COLORS.split("|") { s.push("      \"$k\": {$HEX},\n") }
+    s.push("      \"key_from\": {\"type\": \"array\", \"items\": {\"type\": \"number\"}, \"minItems\": 3, \"maxItems\": 3, \"description\": \"Where the main light comes from: right, up, towards the viewer\"},\n")
+    s.push("      \"facets\": {\"type\": \"boolean\", \"description\": \"Flat faces, for low poly\"}\n    }},\n")
+    s
+}
+
+/// `moves` as every living kind has it.
+priv fn moves_schema() -> str {
+    "    \"moves\": {\"type\": \"array\", \"maxItems\": 16, \"description\": \"Movements of your own\", \"items\": {\"type\": \"object\", \"additionalProperties\": false, \"required\": [\"name\", \"keys\"], \"properties\": {\"name\": {\"type\": \"string\"}, \"seconds\": {\"type\": \"number\", \"minimum\": 0.2, \"maximum\": 8}, \"loops\": {\"type\": \"boolean\"}, \"base\": {\"type\": \"string\", \"enum\": ${enum_of("stand|idle|walk|run|attack|cast|hit|die|cheer")}}, \"keys\": {\"type\": \"array\", \"maxItems\": 32, \"items\": {\"type\": \"object\", \"additionalProperties\": false, \"properties\": {\"at\": {\"type\": \"number\", \"minimum\": 0, \"maximum\": 1}, \"hips\": {$THREE}, \"turn\": {\"type\": \"object\", \"additionalProperties\": {$THREE}}, \"curl\": {\"type\": \"number\", \"minimum\": 0, \"maximum\": 1}, \"face\": $FACE}}}}}},\n"
+}
+
+priv const FACE: str = "{\"type\": \"object\", \"additionalProperties\": false, \"properties\": {\"lift\": {\"type\": \"number\", \"minimum\": -1, \"maximum\": 1}, \"anger\": {\"type\": \"number\", \"minimum\": -1, \"maximum\": 1}, \"smile\": {\"type\": \"number\", \"minimum\": -1, \"maximum\": 1}, \"open\": {\"type\": \"number\", \"minimum\": 0, \"maximum\": 1}, \"eyes\": {\"type\": \"number\", \"minimum\": 0.1, \"maximum\": 1.5}}}"
+priv const THREE: str = "\"type\": \"array\", \"items\": {\"type\": \"number\"}, \"minItems\": 1, \"maxItems\": 3"
+
+/// `parts` as every kind of recipe has it.
+priv fn parts_schema() -> str {
+    let s = "    \"parts\": {\"type\": \"array\", \"maxItems\": 240, \"description\": \"Shapes of your own on any bone\", \"items\": {\"type\": \"object\", \"additionalProperties\": false, \"properties\": {\n"
+    s.push("      \"role\": {\"type\": \"string\", \"default\": \"detail\", \"description\": \"In a creature: what this part of the body is; elsewhere always detail\"},\n")
+    s.push("      \"name\": {\"type\": \"string\"},\n      \"on\": {\"type\": \"string\", \"description\": \"The bone, or in a creature the part, it hangs on\"},\n")
+    s.push("      ${choice("shape", OPT_SHAPE, "Shape")},\n")
+    s.push("      \"color\": {\"type\": \"string\", \"description\": \"#RRGGBB or the name of a swatch\"},\n      ${choice("stuff", OPT_STUFF, "What it is made of")},\n")
+    s.push("      \"color_end\": {$HEX}, \"glow_end\": {\"type\": \"number\", \"minimum\": 0, \"maximum\": 6, \"description\": \"Tube, lathe, plate: colour and light at the tip\"},\n      \"crack\": {$HEX}, \"crack_glow\": {\"type\": \"number\", \"minimum\": 0, \"maximum\": 6, \"description\": \"Colour and light in the cracks of its material\"},\n      \"crag\": {\"type\": \"number\", \"minimum\": 0, \"maximum\": 2, \"description\": \"How rugged the shape is\"},\n      ${choice("physics", OPT_PHYSICS, "Hangs loose and swings: a tube, a sheet or a row of copies")},\n")
+    s.push("      \"points\": {\"type\": \"array\", \"maxItems\": 48, \"items\": {\"type\": \"array\", \"items\": {\"type\": \"number\"}, \"minItems\": 2, \"maxItems\": 3}},\n")
+    for k in ["radii", "widths"] { s.push("      \"$k\": {\"type\": \"array\", \"items\": {\"type\": \"number\", \"minimum\": 0}},\n") }
+    for k in ["at", "size", "turn", "step", "turn_step", "scatter", "open", "pivot"] { s.push("      \"$k\": {$THREE},\n") }
+    for k in ["flat", "around", "grow", "jitter", "sag", "swing"] { s.push("      \"$k\": {\"type\": \"number\"},\n") }
+    s.push("      \"sides\": {\"type\": \"integer\", \"minimum\": 0, \"maximum\": 64},\n      \"count\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 240},\n")
+    s.push("      \"smooth\": {\"type\": \"boolean\"},\n      \"mirror\": {\"type\": \"boolean\"},\n      \"face\": {\"type\": \"string\"},\n      ${choice("slot", OPT_SLOT, "Where it belongs when pieces are swapped; else what it hangs on says so")},\n      \"foot\": {\"type\": \"string\"}\n    }}},\n")
+    s
+}
+
+priv fn body_schema() -> str {
+    let s = "    \"body\": {\"type\": \"object\", \"additionalProperties\": false, \"description\": \"Factors, 1.0 = a KayKit adventurer; height in metres to the top of the bare head, hunch in radians\", \"properties\": {\n"
+    for r in BODY_RANGES { s.push("      \"${r.key}\": {\"type\": \"number\", \"minimum\": ${r.lo}, \"maximum\": ${r.hi}},\n") }
+    s.push("      \"tail\": {\"type\": \"boolean\"}\n    }}")
+    s
+}
+
+pub fn character_schema() -> str {
+    let s = schema_head("character", "bloodrig character (spec 1)", "\"spec\"")
+    s.push("    \"spec\": {\"const\": 1},\n    \"name\": {\"type\": \"string\", \"minLength\": 1, \"description\": \"Name of the model in the .glb\"},\n    \"rig\": {\"const\": \"humanoid\"},\n")
+    s.push("    ${choice("preset", OPT_PRESET, "Body and colours to start from")},\n")
+    s.push(style_schema())
+    s.push(parts_schema())
+    s.push(moves_schema())
+    s.push("    \"face\": $FACE,\n")
+    s.push(body_schema())
+    s.push(",\n")
+    s.push("    \"look\": {\"type\": \"object\", \"additionalProperties\": false, \"properties\": {\n")
+    s.push("      ${choice("head", OPT_HEAD, "A beast head goes with helmet bare or crown")},\n")
+    s.push("      ${choice("feet", OPT_FEET, "Feet")},\n")
+    s.push("      ${choice("wings", OPT_WINGS, "Wings")},\n")
+    s.push("      ${choice("lower", OPT_LOWER, "What is under the belt: legs, or the body of an animal")},\n")
+    s.push("      \"runes\": {\"type\": \"boolean\", \"description\": \"Lines of light in plate, blade and shield\"},\n")
+    s.push("      ${choice("collar", OPT_COLLAR, "high stands up behind the head")},\n")
+    s.push("      \"torn\": {\"type\": \"boolean\", \"description\": \"Clothes in rags\"},\n")
+    s.push("      ${choice("mesh_style", OPT_STYLE, "What the body wears; skeleton = bones and rags, bare = skin and a loincloth, fur = with fur, wrapped = bandages")},\n")
+    s.push("      ${choice("hide", OPT_HIDE, "What the skin is made of; usual = as fits the head: fur for a wolf, scales for a lizard")},\n")
+    s.push("      ${choice("helmet", OPT_HELMET, "Bare shows the hair")},\n")
+    s.push("      ${choice("hair_style", OPT_HAIR, "Hair")},\n")
+    s.push("      ${choice("pauldrons", OPT_PAULDRONS, "Shoulder plates")},\n")
+    s.push("      \"cape\": {\"type\": \"boolean\"},\n")
+    s.push("      ${choice("beard", OPT_BEARD, "Beard with moustache")},\n")
+    s.push("      ${choice("ears", OPT_EARS, "Ears")},\n")
+    s.push("      ${choice("horns", OPT_HORNS, "Horns on the head itself")},\n")
+    s.push("      \"tusks\": {\"type\": \"boolean\"},\n")
+    s.push("      \"own_weapon\": {\"type\": \"boolean\", \"description\": \"weapon_r only chooses the movements; the weapon itself is made of parts on grip_r\"},\n")
+    s.push("      ${choice("eyes", OPT_EYES, "Dark ovals, lit in the glow colour, or none = a blank head without any face")},\n")
+    s.push("      ${choice("weapon_r", OPT_WEAPON_R, "Also chooses idle and attack; greatsword, battleaxe and bow need weapon_l none")},\n")
+    s.push("      ${choice("hold", OPT_HOLD, "How the right hand holds it: usual = as fits the weapon, low = at rest, shoulder = over the shoulder, raised = up, free = as the plain movement has it")},\n")
+    s.push("      ${choice("hold_l", OPT_HOLD_L, "How the left hand holds what it has: tray = on the open palm")},\n")
+    s.push("      ${choice("weapon_l", OPT_WEAPON_L, "Other hand")},\n")
+    let names = COLORS.split("|")
+    for i in 0u64..names.len() { s.push("      \"${names[i]}\": {$HEX}${if i + 1u64 < names.len() { "," } else { "" }}\n") }
+    s.push("    }}\n  }\n}\n")
+    s
+}
+
+/// Somebody put together from pieces of other recipes.
+pub fn outfit_schema() -> str {
+    let any = "{\"type\": \"object\", \"description\": \"A character recipe; with covers true a helmet hides the hair\"}"
+    let s = schema_head("outfit", "bloodrig outfit (spec 1)", "\"kind\"")
+    s.push("    \"spec\": {\"const\": 1},\n    \"kind\": {\"const\": \"outfit\"},\n    \"name\": {\"type\": \"string\", \"minLength\": 1},\n    \"base\": $any,\n")
+    s.push("    \"wear\": {\"type\": \"object\", \"additionalProperties\": false, \"description\": \"In each slot a character recipe of which only that slot is used, a thing with worn, or none\", \"properties\": {\n")
+    let slots = OPT_SLOT.split("|")
+    for i in 0u64..slots.len() { s.push("      \"${slots[i]}\": {\"anyOf\": [{\"type\": \"object\"}, {\"const\": \"none\"}]}${if i + 1u64 < slots.len() { "," } else { "" }}\n") }
+    s.push("    }},\n")
+    s.push(style_schema())
+    s.push(moves_schema())
+    s.push(body_schema())
+    s.push("\n  }\n}\n")
+    s
+}
+
+/// The two kinds made of parts, and the species: one file each.
+pub fn free_schema(kind: str) -> str {
+    let s = schema_head(kind, "bloodrig $kind (spec 1)", "\"kind\", \"parts\"")
+    s.push("    \"spec\": {\"const\": 1},\n    \"kind\": {\"const\": \"$kind\"},\n    \"name\": {\"type\": \"string\", \"minLength\": 1},\n    \"height\": {\"type\": \"number\", \"minimum\": 0.01, \"maximum\": 60, \"description\": \"Metres\"},\n")
+    s.push("    ${choice("hide", OPT_MADE, "What the body is made of: everything without a stuff of its own")},\n")
+    if kind == "creature" {
+        s.push("    ${choice("gait", OPT_GAIT, "How it gets along")},\n    ${choice("strike", OPT_STRIKE, "How it attacks")},\n    ${choice("eyes", "dark|glow", "Eyes of ready-made heads")},\n")
+        s.push("    \"hover\": {\"type\": \"number\", \"minimum\": 0},\n    \"soft\": {\"type\": \"number\", \"minimum\": 0, \"maximum\": 1},\n    \"topple\": {\"type\": \"number\", \"minimum\": 0, \"maximum\": 2, \"description\": \"Dies: 0 sinks, 1 on its side, 2 on its back\"},\n")
+    } else {
+        s.push("    \"worn\": {\"type\": \"object\", \"additionalProperties\": false, \"properties\": {${choice("on", PERSON_SPOTS, "Joint of the wearer")}, \"hold\": {$THREE}, \"turn\": {$THREE}, \"scale\": {\"type\": \"number\"}, ${choice("moves", OPT_WEAPON_R, "Weapon whose movements fit")}, \"covers\": {\"type\": \"boolean\"}, \"mirror\": {\"type\": \"boolean\"}}},\n")
+    }
+    s.push(style_schema())
+    s.push(parts_schema())
+    s.push(moves_schema())
+    let names = FREE_COLORS.split("|")
+    for i in 0u64..names.len() { s.push("    \"${names[i]}\": {$HEX}${if i + 1u64 < names.len() { "," } else { "" }}\n") }
+    s.push("  }\n}\n")
+    s
+}
+
+pub fn monster_schema() -> str {
+    let s = schema_head("monster", "bloodrig monster (spec 1)", "\"kind\", \"species\"")
+    s.push("    \"spec\": {\"const\": 1},\n    \"kind\": {\"const\": \"monster\"},\n    \"name\": {\"type\": \"string\", \"minLength\": 1},\n    ${choice("species", OPT_SPECIES, "What it is")},\n")
+    s.push("    \"size\": {\"type\": \"number\", \"minimum\": 0.2, \"maximum\": 5},\n    \"bulk\": {\"type\": \"number\", \"minimum\": 0.5, \"maximum\": 2},\n    \"head\": {\"type\": \"number\", \"minimum\": 0.4, \"maximum\": 2},\n    \"legs\": {\"type\": \"number\", \"minimum\": 0.5, \"maximum\": 2.2},\n")
+    s.push("    ${choice("hide", "usual|$OPT_MADE", "What the body is made of; usual = as fits the species")},\n")
+    s.push("    ${choice("eyes", OPT_MONSTER_EYES, "Eyes")},\n    ${choice("horns", OPT_MONSTER_HORNS, "Horns")},\n    ${choice("wings", OPT_MONSTER_WINGS, "Wings")},\n    \"crown\": {\"type\": \"boolean\"},\n    \"spikes\": {\"type\": \"boolean\"},\n")
+    s.push(style_schema())
+    s.push(parts_schema())
+    s.push(moves_schema())
+    let names = MONSTER_COLORS.split("|")
+    for i in 0u64..names.len() { s.push("    \"${names[i]}\": {$HEX}${if i + 1u64 < names.len() { "," } else { "" }}\n") }
+    s.push("  }\n}\n")
+    s
+}
+
+pub fn skill_schema() -> str {
+    let s = schema_head("skill", "bloodrig skill (spec 1)", "\"kind\", \"layers\"")
+    s.push("    \"spec\": {\"const\": 1},\n    \"kind\": {\"const\": \"skill\"},\n    \"name\": {\"type\": \"string\", \"minLength\": 1},\n")
+    s.push("    ${choice("pose", OPT_POSE, "Movement of the caster")},\n    \"release\": {\"type\": \"number\", \"description\": \"Second at which it leaves the hand\"},\n")
+    s.push("    \"events\": {\"type\": \"array\", \"description\": \"For the game: what happens when\", \"items\": {\"type\": \"object\", \"additionalProperties\": false, \"properties\": {\"time\": {\"type\": \"number\"}, \"what\": {\"type\": \"string\"}, \"radius\": {\"type\": \"number\"}, \"at\": {$THREE}}}},\n")
+    s.push("    \"layers\": {\"type\": \"array\", \"minItems\": 1, \"maxItems\": 40, \"items\": {\"type\": \"object\", \"additionalProperties\": false, \"properties\": {\n      \"name\": {\"type\": \"string\"},\n")
+    s.push("      ${choice("shape", OPT_LAYER, "What each piece looks like")},\n      ${choice("matter", OPT_MATTER, "light adds up and glows, smoke covers softly, solid is shaded")},\n")
+    s.push("      ${choice("origin", OPT_ORIGIN, "What from and to count from")},\n      ${choice("ease", OPT_EASE, "Speed along the path")},\n      ${choice("aim", OPT_AIM, "Which way pieces look")},\n")
+    for k in ["color", "core", "color_end"] { s.push("      \"$k\": {$HEX},\n") }
+    for k in ["from", "to", "area", "stretch", "turn"] { s.push("      \"$k\": {$THREE},\n") }
+    for k in ["alpha", "start", "end", "life", "arc", "around", "out", "up", "gravity", "size", "size_end", "spin", "jitter", "rough", "fade_in", "fade_out", "thick"] { s.push("      \"$k\": {\"type\": \"number\"},\n") }
+    s.push("      \"points\": {\"type\": \"array\"},\n      \"radii\": {\"type\": \"array\"},\n      \"burst\": {\"type\": \"boolean\"},\n      \"follow\": {\"type\": \"boolean\"},\n      \"count\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 300}\n    }}}\n  }\n}\n")
+    s
+}
+
+test "schema: all are valid JSON" {
+    assert std.json.Cursor.new(outfit_schema()).field("properties")?.field("wear")?.field("properties")?.field("charm")?.kind()? is .Object
+    for t in [free_schema("creature"), free_schema("thing"), monster_schema()] { assert std.json.Cursor.new(t).field("properties")?.field("parts")?.field("maxItems")?.as_u64()? == 240u64 }
+    let a = std.json.Cursor.new(character_schema())
+    assert a.field("properties")?.field("look")?.field("properties")?.field("weapon_r")?.field("enum")?.index(1u64)?.as_str()? == "sword"
+    let b = std.json.Cursor.new(skill_schema())
+    assert b.field("properties")?.field("layers")?.field("maxItems")?.as_u64()? == 40u64
+}

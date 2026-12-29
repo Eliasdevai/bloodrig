@@ -1,0 +1,856 @@
+/// Skills (`"kind": "skill"`): any spell, blow or trap as a row of layers in time. A layer is a swarm of one shape: what it looks
+/// like, when and where each piece is born, how it flies and fades. A fire ball that bursts and leaves the ground burning is five of them.
+///
+/// Metres and seconds; the caster stands at the origin and looks along +Z. Chance comes from the number of the piece, so the same
+/// recipe always gives the same skill. The .glb has a node for every piece, with keys only while it lives.
+namespace bloodrig
+
+pub const OPT_LAYER: str = "ball|flame|shard|spike|rock|ring|disc|beam|bolt|crescent|cloud|tube|plate|lathe"
+pub const OPT_MATTER: str = "light|smoke|solid"
+pub const OPT_ORIGIN: str = "ground|hand|chest"
+pub const OPT_EASE: str = "even|in|out"
+pub const OPT_AIM: str = "none|path|out|up|random"
+pub const OPT_POSE: str = "cast|attack"
+pub const SKILL_KEYS: str = "spec|kind|name|pose|release|events|layers"
+pub const LAYER_KEYS: str = "name|shape|matter|color|core|color_end|alpha|start|end|life|count|burst|origin|from|to|arc|ease|follow|area|around|out|up|gravity|size|size_end|stretch|turn|spin|aim|jitter|rough|fade_in|fade_out|thick|points|radii"
+pub const EVENT_KEYS: str = "time|what|radius|at"
+pub const SKILL_LONGEST: f32 = 20.0
+priv const MOST_PIECES: i32 = 600
+
+@derive(std.Json)
+pub struct EventInput {
+    pub time: f32 = 0.0
+    pub what: str = "hit"
+    pub radius: f32 = 0.0
+    pub at: Option<Vec<f32>> = .None
+}
+
+@derive(std.Json)
+pub struct LayerInput {
+    pub name: str = ""
+    pub shape: str = "ball"
+    pub matter: str = "light"
+    pub color: str = "#FF7A1A"
+    pub core: Option<str> = .None
+    pub color_end: Option<str> = .None
+    pub alpha: f32 = 0.8
+    pub start: f32 = 0.0
+    pub end: f32 = 1.0
+    pub life: f32 = 0.0
+    pub count: i32 = 1
+    pub burst: bool = false
+    pub origin: str = "ground"
+    pub from: Option<Vec<f32>> = .None
+    pub to: Option<Vec<f32>> = .None
+    pub arc: f32 = 0.0
+    pub ease: str = "even"
+    pub follow: Option<bool> = .None
+    pub area: Option<Vec<f32>> = .None
+    pub around: f32 = 0.0
+    pub out: f32 = 0.0
+    pub up: f32 = 0.0
+    pub gravity: f32 = 0.0
+    pub size: f32 = 0.2
+    pub size_end: Option<f32> = .None
+    pub stretch: Option<Vec<f32>> = .None
+    pub turn: Option<Vec<f32>> = .None
+    pub spin: f32 = 0.0
+    pub aim: str = "none"
+    pub jitter: f32 = 0.3
+    pub rough: Option<f32> = .None
+    pub fade_in: f32 = 0.12
+    pub fade_out: f32 = 0.35
+    pub thick: f32 = 0.2
+    pub points: Option<Vec<Vec<f32>>> = .None
+    pub radii: Option<Vec<f32>> = .None
+}
+
+@derive(std.Json)
+pub struct SkillInput {
+    pub spec: Option<u32> = .None
+    pub kind: str = "skill"
+    pub name: str = "skill"
+    pub pose: str = "cast"
+    pub release: f32 = 0.5
+    pub events: Option<Vec<EventInput>> = .None
+    pub layers: Option<Vec<LayerInput>> = .None
+}
+
+pub struct Event {
+    pub time: f32
+    pub what: str
+    pub radius: f32
+    pub at: V3
+}
+
+@derive(Copy, Eq)
+pub enum Matter { Light, Smoke, Solid }
+
+@derive(Copy, Eq)
+pub enum Aim { None, Path, Out, Up, Random }
+
+pub struct Layer {
+    pub name: str
+    pub matter: Matter
+    /// at the edge, in the middle, and at the end of its life; linear
+    pub color: V3
+    pub core: V3
+    pub color_end: V3
+    pub alpha: f32
+    pub start: f32
+    pub end: f32
+    pub life: f32
+    pub count: i32
+    pub burst: bool
+    pub origin: str
+    pub from: V3
+    pub to: V3
+    pub arc: f32
+    pub ease: str
+    pub follow: bool
+    pub area: V3
+    pub around: f32
+    pub out: f32
+    pub up: f32
+    pub gravity: f32
+    pub size: f32
+    pub size_end: f32
+    pub stretch: V3
+    /// turns every piece, after its aim
+    pub turn: V3
+    pub spin: f32
+    pub aim: Aim
+    pub jitter: f32
+    pub rough: f32
+    pub fade_in: f32
+    pub fade_out: f32
+    /// from end to end of its path instead of at one place: beam, bolt
+    pub spans: bool
+    /// a flame thins out to its point; a disc is seen from both sides
+    pub licks: bool
+    /// a soft volume: its middle says what it is in front of
+    pub volume: bool
+    pub two_sided: bool
+    pub verts: Vec<VfxVert>
+    pub tris: Vec<u32>
+}
+
+@derive(Copy)
+pub struct VfxVert {
+    pub pos: V3
+    pub norm: V3
+}
+
+/// Triangles under construction.
+struct VfxPart {
+    verts: Vec<VfxVert>
+    tris: Vec<u32>
+}
+
+pub struct Skill {
+    pub name: str
+    pub pose: str
+    pub release: f32
+    pub duration: f32
+    pub events: Vec<Event>
+    pub layers: Vec<Layer>
+}
+
+/// Where hand and chest of the caster are when it lets go.
+@derive(Copy)
+pub struct Caster {
+    pub hand: V3
+    pub chest: V3
+}
+
+/// Somebody of 1.75 m with the right hand stretched out.
+pub const SOMEBODY: Caster = Caster { hand: V3 { x: -0.30, y: 1.10, z: 0.55 }, chest: V3 { x: 0.0, y: 1.05, z: 0.12 } }
+
+/// One piece at one moment.
+@derive(Copy)
+pub struct Piece {
+    pub t: V3
+    pub r: Quat
+    pub s: V3
+    pub alpha: f32
+    /// 0..1, how far its life is
+    pub age: f32
+    pub alive: bool
+}
+
+priv fn span(v: f32, lo: f32, hi: f32, place: str) -> f32 fails { SpecError } {
+    if !(v >= lo && v <= hi) { fail bad("$place must be from $lo to $hi, not $v") }
+    v
+}
+
+pub fn is_skill(text: str) -> bool {
+    let k: Option<Option<str>> = try { std.json.Cursor.new(text).opt_str("kind")? }
+    k is .Some(q) && q is .Some(s) && s == "skill"
+}
+
+priv fn check_list_keys(c: std.json.Cursor, field: str, allowed: str) fails { SpecError } {
+    let s: Option<std.json.Cursor> = try { c.get_field(field)? } catch { e => fail bad("$field: $e") }
+    let .Some(list) = s else { return }
+    let i: u64 = 0
+    loop {
+        let next: Option<std.json.Cursor> = try { list.next_elem()? } catch { e => fail bad("$field: $e") }
+        let .Some(q) = next else { return }
+        known_keys(q, "$field[$i]", allowed)?
+        i += 1
+    }
+}
+
+pub fn parse_skill(text: str) -> Skill fails { SpecError } {
+    let r = try { std.json.decode<SkillInput>(text)? } catch { e => fail bad("JSON decode failed: $e") }
+    let cur = std.json.Cursor.new(text)
+    known_keys(cur, "the skill", SKILL_KEYS)?
+    check_list_keys(cur, "layers", LAYER_KEYS)?
+    check_list_keys(cur, "events", EVENT_KEYS)?
+    if r.spec is .Some(v) { if v != SPEC_VERSION { fail bad("unsupported spec version $v (this bloodrig reads spec $SPEC_VERSION)") } }
+    if r.kind != "skill" { fail bad("kind must be 'skill', not '${r.kind}'") }
+    if r.name.is_empty() { fail bad("name is empty") }
+    let list = r.layers ?? []
+    if list.len() == 0u64 { fail bad("layers is empty: a skill is made of layers") }
+    if list.len() > 40u64 { fail bad("layers: at most 40, not ${list.len()}") }
+    let layers: Vec<Layer> = []
+    let duration: f32 = 0.0
+    let pieces: i32 = 0
+    for i in 0u64..list.len() {
+        let q = list[i]
+        let place = if q.name.is_empty() { "layers[$i]" } else { "layers[$i] '${q.name}'" }
+        let shape = one_of("$place.shape", q.shape, OPT_LAYER)?
+        let matter = one_of("$place.matter", q.matter, OPT_MATTER)?
+        let aim = one_of("$place.aim", q.aim, OPT_AIM)?
+        let start = span(q.start, 0.0, SKILL_LONGEST, "$place.start")?
+        let end = span(q.end, 0.0, SKILL_LONGEST, "$place.end")?
+        if end - start < 0.03 { fail bad("$place: end must be later than start") }
+        let count = q.count
+        if count < 1 || count > 300 { fail bad("$place.count must be from 1 to 300") }
+        pieces += count
+        let from = triple(q.from, v3_zero(), "$place.from")?
+        let color = linear_of(parse_hex_rgb(q.color)?)
+        let life = if q.life > 0.0 { std.f32.min(span(q.life, 0.03, SKILL_LONGEST, "$place.life")?, end - start) } else if count == 1 || q.burst { end - start } else { std.f32.min(0.6, end - start) }
+        let size = span(q.size, 0.001, 50.0, "$place.size")?
+        let l = Layer {
+            name: if q.name.is_empty() { "$shape${i + 1u64}" } else { q.name.clone() }
+            matter: if matter == "light" { .Light } else if matter == "smoke" { .Smoke } else { .Solid }
+            color, core: if q.core is .Some(s) { linear_of(parse_hex_rgb(s)?) } else { color }, color_end: if q.color_end is .Some(s) { linear_of(parse_hex_rgb(s)?) } else { color }
+            alpha: span(q.alpha, 0.0, 1.0, "$place.alpha")?, start, end, life, count, burst: q.burst, origin: one_of("$place.origin", q.origin, OPT_ORIGIN)?
+            from, to: triple(q.to, from, "$place.to")?, arc: span(q.arc, -50.0, 50.0, "$place.arc")?, ease: one_of("$place.ease", q.ease, OPT_EASE)?, follow: q.follow ?? (count == 1 || q.around != 0.0)
+            area: triple(q.area, v3_zero(), "$place.area")?, around: span(q.around, 0.0, 50.0, "$place.around")?
+            out: span(q.out, -60.0, 60.0, "$place.out")?, up: span(q.up, -60.0, 60.0, "$place.up")?, gravity: span(q.gravity, -60.0, 60.0, "$place.gravity")?
+            size, size_end: span(q.size_end ?? size, 0.0, 50.0, "$place.size_end")?, stretch: triple(q.stretch, v3(1.0, 1.0, 1.0), "$place.stretch")?, turn: v3_mul(triple(q.turn, v3_zero(), "$place.turn")?, PI / 180.0)
+            spin: span(q.spin, -7200.0, 7200.0, "$place.spin")? * PI / 180.0
+            aim: if aim == "path" { .Path } else if aim == "out" { .Out } else if aim == "up" { .Up } else if aim == "random" { .Random } else { .None }
+            jitter: span(q.jitter, 0.0, 1.0, "$place.jitter")?, rough: span(q.rough ?? (if shape == "flame" { 0.65 } else if shape == "cloud" || matter == "smoke" { 0.55 } else { 0.0 }), 0.0, 1.0, "$place.rough")?
+            fade_in: span(q.fade_in, 0.0, 1.0, "$place.fade_in")?, fade_out: span(q.fade_out, 0.0, 1.0, "$place.fade_out")?
+            spans: shape == "beam" || shape == "bolt", licks: shape == "flame", volume: is_in(shape, "ball|cloud|flame"), two_sided: shape == "disc", verts: [], tris: []
+        }
+        if l.spans && v3_len(v3_sub(l.to, l.from)) < 0.01 { fail bad("$place: a $shape runs from 'from' to 'to', so they must differ") }
+        let p = layer_mesh(shape, q, place, i.to_i32(), v3_len(v3_sub(l.to, l.from)) / l.size)?
+        l.verts = p.verts
+        l.tris = p.tris
+        duration = std.f32.max(duration, end)
+        layers.push(l)
+    }
+    if pieces > MOST_PIECES { fail bad("$pieces pieces in all layers together, at most $MOST_PIECES") }
+    let events: Vec<Event> = []
+    for e in r.events ?? [] { events.push(Event { time: span(e.time, 0.0, SKILL_LONGEST, "events.time")?, what: e.what.clone(), radius: span(e.radius, 0.0, 100.0, "events.radius")?, at: triple(e.at, v3_zero(), "events.at")? }) }
+    Skill { name: r.name.clone(), pose: one_of("pose", r.pose, OPT_POSE)?, release: span(r.release, 0.0, SKILL_LONGEST, "release")?, duration, events, layers }
+}
+
+/// The shape of a layer at size 1 (`slim` = length by thickness, for lightning): a ball has radius 1, a shard or beam length 1 along +Z, a flame or spike height 1 along +Y.
+priv fn layer_mesh(shape: str, q: LayerInput, place: str, seed: i32, slim: f32) -> VfxPart fails { SpecError } {
+    let p = VfxPart { verts: [], tris: [] }
+    let thick = span(q.thick, 0.002, 1.0, "$place.thick")?
+    if shape == "ball" || shape == "cloud" {
+        let many = q.count > 24
+        vp_add_sphere(mut p, v3_zero(), 1.0, 1.0, 1.0, if many { 6 } else { 10 }, if many { 9 } else { 16 })
+    } else if shape == "flame" {
+        // a drop with its point up
+        let rows: [V2; 8] = [v2(0.0, -0.12), v2(0.27, -0.05), v2(0.41, 0.12), v2(0.44, 0.32), v2(0.38, 0.52), v2(0.27, 0.72), v2(0.13, 0.90), v2(0.0, 1.02)]
+        vp_add_turned(mut p, rows, 10)
+    } else if shape == "shard" {
+        vp_add_shard(mut p, v3(0.0, 0.0, -0.35), v3(0.0, 0.0, 0.65), thick * 0.6)
+    } else if shape == "spike" {
+        vp_add_shard(mut p, v3(0.0, -0.12, 0.0), v3(0.0, 1.0, 0.0), thick)
+    } else if shape == "rock" {
+        // a ball with planes knocked off it
+        vp_add_sphere(mut p, v3_zero(), 1.0, 1.0, 1.0, 5, 7)
+        for i in 0u64..p.verts.len() {
+            let d = p.verts[i].pos
+            p.verts[i].pos = v3_mul(d, 0.72 + 0.50 * spots(v3_add(v3_mul(d, 1.35), v3(seed.to_f32() * 3.1 + 7.0, 5.0, 9.0))))
+        }
+        vp_flat(mut p)
+    } else if shape == "ring" {
+        vp_add_ring(mut p, 1.0 - thick, 1.0, 0.0, thick * 0.35, 40)
+    } else if shape == "disc" {
+        vp_add_disc(mut p, 32)
+    } else if shape == "beam" {
+        for i in 0i32..6i32 { vp_add_beam_seg(mut p, v3(0.0, 0.0, i.to_f32() / 6.0), v3(0.0, 0.0, (i + 1).to_f32() / 6.0), 1.0, 1.0) }
+    } else if shape == "bolt" {
+        // jagged, with forks; the middle strays most
+        let at = v3_zero()
+        for i in 1i32..=9i32 {
+            let t = i.to_f32() / 9.0
+            let wild = 0.17 * slim * std.f32.sin(t * PI)
+            let to = v3((chance(i, seed, 1) - 0.5) * wild, (chance(i, seed, 2) - 0.5) * wild, t)
+            vp_add_beam_seg(mut p, at, to, 1.0 - 0.4 * t, 0.94 - 0.4 * t)
+            if i % 3 == 1 { vp_add_beam_seg(mut p, to, v3(to.x + (chance(i, seed, 3) - 0.5) * 0.34 * slim, to.y + (chance(i, seed, 4) - 0.5) * 0.34 * slim, std.f32.min(1.0, t + 0.14)), 0.50, 0.05) }
+            at = to
+        }
+    } else if shape == "crescent" {
+        vp_add_crescent_arc(mut p, 1.0, thick * 1.6, thick * 0.18, 2.4, 26)
+    } else {
+        let s = shapes_of(.Some([ShapeInput { shape: shape.clone(), points: q.points.clone(), radii: q.radii.clone(), size: .Some([thick * 0.25]) }]))?
+        let a = shape_part(s[0])
+        let m = CharMesh { verts: [], tris: [], palette: [], body_verts: 0u64 }
+        emit_at(mut m, a, m4_id(), PAL_GLOW, 0u64, crease_of(s[0]))
+        for v in m.verts { p.verts.push(VfxVert { pos: v.pos, norm: v.norm }) }
+        for t in m.tris { p.tris.push(t) }
+    }
+    p
+}
+
+/// Rows of (radius, height) turned round the Y axis.
+priv fn vp_add_turned(mut p: VfxPart, rows: [V2], segs: i32) {
+    let base = p.verts.len().to_u32()
+    let n = rows.len()
+    for r in 0u64..n {
+        let a = rows[if r > 0u64 { r - 1u64 } else { 0u64 }]
+        let b = rows[std.num.min(r + 1u64, n - 1u64)]
+        let slope = v2(b.y - a.y, a.x - b.x)
+        for s in 0i32..=segs {
+            let th = s.to_f32() / segs.to_f32() * TAU
+            let _ = vp_push(mut p, v3(std.f32.sin(th) * rows[r].x, rows[r].y, std.f32.cos(th) * rows[r].x), v3(std.f32.sin(th) * slope.x, slope.y, std.f32.cos(th) * slope.x))
+        }
+    }
+    let w = (segs + 1).to_u32()
+    for r in 0u32..(n.to_u32() - 1u32) {
+        for s in 0u32..segs.to_u32() {
+            let i = base + r * w + s
+            vp_tri(mut p, i, i + 1u32, i + w)
+            vp_tri(mut p, i + 1u32, i + w + 1u32, i + w)
+        }
+    }
+}
+
+priv fn vp_add_disc(mut p: VfxPart, segs: i32) {
+    let base = p.verts.len().to_u32()
+    // the normal leans out towards the rim, so the light fades there
+    for r in 0i32..4i32 {
+        let q = r.to_f32() / 3.0
+        for s in 0i32..segs {
+            let a = s.to_f32() / segs.to_f32() * TAU
+            let _ = vp_push(mut p, v3(std.f32.sin(a) * q, 0.0, std.f32.cos(a) * q), v3(std.f32.sin(a) * q, std.f32.max(0.02, 1.0 - q), std.f32.cos(a) * q))
+        }
+    }
+    let su = segs.to_u32()
+    for r in 0u32..3u32 {
+        for s in 0u32..su {
+            let i = base + r * su + s
+            let j = base + r * su + (s + 1u32) % su
+            vp_tri(mut p, i, j, i + su)
+            vp_tri(mut p, j, j + su, i + su)
+        }
+    }
+}
+
+/// Every triangle its own corners, so faces are flat.
+priv fn vp_flat(mut p: VfxPart) {
+    let verts: Vec<VfxVert> = []
+    let tris: Vec<u32> = []
+    for t in 0u64..(p.tris.len() / 3u64) {
+        let a = p.verts[p.tris[t * 3u64].to_u64()].pos
+        let b = p.verts[p.tris[t * 3u64 + 1u64].to_u64()].pos
+        let c = p.verts[p.tris[t * 3u64 + 2u64].to_u64()].pos
+        let n = v3_cross(v3_sub(b, a), v3_sub(c, a))
+        if v3_len(n) < 1.0e-9 { continue }
+        let u = v3_norm(if v3_dot(n, a) < 0.0 { v3_neg(n) } else { n })
+        for q in [a, b, c] {
+            tris.push(verts.len().to_u32())
+            verts.push(VfxVert { pos: q, norm: u })
+        }
+    }
+    p.verts = verts
+    p.tris = tris
+}
+
+priv fn vp_push(mut p: VfxPart, pos: V3, norm: V3) -> u32 {
+    let idx = p.verts.len().to_u32()
+    p.verts.push(VfxVert { pos, norm: v3_norm(norm) })
+    idx
+}
+
+priv fn vp_tri(mut p: VfxPart, a: u32, b: u32, c: u32) {
+    p.tris.push(a); p.tris.push(b); p.tris.push(c)
+}
+
+priv fn vp_add_sphere(mut p: VfxPart, c: V3, rx: f32, ry: f32, rz: f32, rings: i32, segs: i32) {
+    let base = p.verts.len().to_u32()
+    let stride = (segs + 1).to_u32()
+    for r in 0i32..=rings {
+        let phi = (r.to_f32() / rings.to_f32()) * PI
+        let sp = std.f32.sin(phi)
+        let cp = std.f32.cos(phi)
+        for s in 0i32..=segs {
+            let th = (s.to_f32() / segs.to_f32()) * TAU
+            let nx = sp * std.f32.cos(th)
+            let ny = cp
+            let nz = sp * std.f32.sin(th)
+            let _ = vp_push(mut p, v3_add(c, v3(nx * rx, ny * ry, nz * rz)), v3(nx, ny, nz))
+        }
+    }
+    for r in 0i32..rings {
+        for s in 0i32..segs {
+            let i0 = base + r.to_u32() * stride + s.to_u32()
+            let i1 = i0 + 1u32
+            let i2 = i0 + stride
+            let i3 = i2 + 1u32
+            vp_tri(mut p, i0, i1, i2)
+            vp_tri(mut p, i1, i3, i2)
+        }
+    }
+}
+
+/// Tapered glowing crystal/flame shard pointing from `p0` to `p1`.
+priv fn vp_add_shard(mut p: VfxPart, p0: V3, p1: V3, rad: f32) {
+    let d = v3_sub(p1, p0)
+    let len = v3_len(d)
+    if len < 1.0e-5 { return }
+    let ax = v3_mul(d, 1.0 / len)
+    let rv = if std.f32.abs(ax.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }
+    let bx = v3_norm(v3_cross(rv, ax))
+    let bz = v3_cross(bx, ax)
+    let mid = v3_add(p0, v3_mul(d, 0.28))
+
+    let b_tip = vp_push(mut p, p0, v3_neg(ax))
+    let t_tip = vp_push(mut p, p1, ax)
+    let ring = p.verts.len().to_u32()
+    for k in 0i32..6i32 {
+        let a = (k.to_f32() / 6.0) * TAU
+        let dir = v3_add(v3_mul(bx, std.f32.cos(a)), v3_mul(bz, std.f32.sin(a)))
+        let _ = vp_push(mut p, v3_add(mid, v3_mul(dir, rad)), dir)
+    }
+    for k in 0u32..6u32 {
+        let kn = (k + 1u32) % 6u32
+        vp_tri(mut p, b_tip, ring + k, ring + kn)
+        vp_tri(mut p, t_tip, ring + kn, ring + k)
+    }
+}
+
+/// Sleek hexagonal energy beam/lightning tube segment from `p0` (radius `r0`) to `p1` (radius `r1`).
+priv fn vp_add_beam_seg(mut p: VfxPart, p0: V3, p1: V3, r0: f32, r1: f32) {
+    let d = v3_sub(p1, p0)
+    let len = v3_len(d)
+    if len < 1.0e-5 { return }
+    let ax = v3_mul(d, 1.0 / len)
+    let rv = if std.f32.abs(ax.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }
+    let bx = v3_norm(v3_cross(rv, ax))
+    let bz = v3_cross(bx, ax)
+
+    let ring0 = p.verts.len().to_u32()
+    for k in 0i32..6i32 {
+        let a = (k.to_f32() / 6.0) * TAU
+        let dir = v3_add(v3_mul(bx, std.f32.cos(a)), v3_mul(bz, std.f32.sin(a)))
+        let _ = vp_push(mut p, v3_add(p0, v3_mul(dir, r0)), dir)
+    }
+    let ring1 = p.verts.len().to_u32()
+    for k in 0i32..6i32 {
+        let a = (k.to_f32() / 6.0) * TAU
+        let dir = v3_add(v3_mul(bx, std.f32.cos(a)), v3_mul(bz, std.f32.sin(a)))
+        let _ = vp_push(mut p, v3_add(p1, v3_mul(dir, r1)), dir)
+    }
+    for k in 0u32..6u32 {
+        let kn = (k + 1u32) % 6u32
+        vp_tri(mut p, ring0 + k, ring0 + kn, ring1 + kn)
+        vp_tri(mut p, ring0 + k, ring1 + kn, ring1 + k)
+    }
+}
+
+/// Horizontal glowing ring (annulus with vertical bevel) at height `y`.
+priv fn vp_add_ring(mut p: VfxPart, r_in: f32, r_out: f32, y: f32, half_h: f32, segs: i32) {
+    let base = p.verts.len().to_u32()
+    for i in 0i32..segs {
+        let a = (i.to_f32() / segs.to_f32()) * TAU
+        let ca = std.f32.cos(a)
+        let sa = std.f32.sin(a)
+        let _ = vp_push(mut p, v3(ca * r_in, y + half_h, sa * r_in), v3(-ca * 0.4, 0.9, -sa * 0.4))
+        let _ = vp_push(mut p, v3(ca * r_out, y, sa * r_out), v3(ca * 0.8, 0.5, sa * 0.8))
+        let _ = vp_push(mut p, v3(ca * r_in, y - half_h, sa * r_in), v3(-ca * 0.4, -0.9, -sa * 0.4))
+    }
+    let su = segs.to_u32()
+    for i in 0u32..su {
+        let j = (i + 1u32) % su
+        let a0 = base + i * 3u32
+        let b0 = base + j * 3u32
+        vp_tri(mut p, a0, a0 + 1u32, b0 + 1u32)
+        vp_tri(mut p, a0, b0 + 1u32, b0)
+        vp_tri(mut p, a0 + 1u32, a0 + 2u32, b0 + 2u32)
+        vp_tri(mut p, a0 + 1u32, b0 + 2u32, b0 + 1u32)
+    }
+}
+
+/// Curved crescent energy slash blade arc spanning `span_rad` around Y at radius `rad`.
+priv fn vp_add_crescent_arc(mut p: VfxPart, rad: f32, width: f32, thick: f32, span_rad: f32, segs: i32) {
+    let base = p.verts.len().to_u32()
+    for i in 0i32..=segs {
+        let t = i.to_f32() / segs.to_f32()
+        let a = (t - 0.5) * span_rad
+        let taper = std.f32.sin(t * PI)
+        let w = width * taper
+        let th = thick * taper
+        let ca = std.f32.cos(a)
+        let sa = std.f32.sin(a)
+        let _ = vp_push(mut p, v3(sa * (rad - w), th, ca * (rad - w)), v3(0.0, 1.0, 0.0))
+        let _ = vp_push(mut p, v3(sa * (rad + w * 0.4), 0.0, ca * (rad + w * 0.4)), v3(sa, 0.2, ca))
+        let _ = vp_push(mut p, v3(sa * (rad - w), -th, ca * (rad - w)), v3(0.0, -1.0, 0.0))
+    }
+    for i in 0i32..segs {
+        let a0 = base + i.to_u32() * 3u32
+        let b0 = base + (i + 1).to_u32() * 3u32
+        vp_tri(mut p, a0, b0, a0 + 1u32)
+        vp_tri(mut p, a0 + 1u32, b0, b0 + 1u32)
+        vp_tri(mut p, a0 + 1u32, b0 + 1u32, a0 + 2u32)
+        vp_tri(mut p, a0 + 2u32, b0 + 1u32, b0 + 2u32)
+    }
+}
+
+/// When piece `i` of a layer is born.
+pub fn birth_of(l: Layer, i: i32) -> f32 {
+    let last = l.end - l.life
+    if l.burst || l.count == 1 || last <= l.start { return l.start }
+    lerp(l.start, last, (i.to_f32() + 0.7 * l.jitter * (chance(i, 21, 5) - 0.5)) / (l.count - 1).to_f32())
+}
+
+priv fn eased(kind: str, x: f32) -> f32 {
+    if kind == "in" { return x * x }
+    if kind == "out" { return 1.0 - (1.0 - x) * (1.0 - x) }
+    x
+}
+
+/// The path of a layer at time `t`.
+priv fn path_at(l: Layer, base: V3, t: f32) -> V3 {
+    // a beam does not travel: it is its path
+    if l.spans { return v3_add(base, l.from) }
+    // a swarm is born along the whole path, though its last piece must still live out its time
+    let last = if l.follow || l.burst { l.end } else { l.end - l.life }
+    let x = eased(l.ease, clamp01((t - l.start) / std.f32.max(0.001, last - l.start)))
+    let p = v3_lerp(l.from, l.to, x)
+    v3_add(base, v3(p.x, p.y + l.arc * 4.0 * x * (1.0 - x), p.z))
+}
+
+/// Piece `i` of layer `l` at time `t`.
+pub fn piece_at(l: Layer, i: i32, t: f32, who: Caster) -> Piece {
+    let born = birth_of(l, i)
+    let gone = Piece { t: v3_zero(), r: q_id(), s: v3(0.001, 0.001, 0.001), alpha: 0.0, age: 0.0, alive: false }
+    let base = if l.origin == "hand" { who.hand } else if l.origin == "chest" { who.chest } else { v3_zero() }
+    let life = std.f32.max(0.03, l.life * (1.0 - 0.5 * l.jitter * (if l.count > 1 { chance(i, 22, 5) } else { 0.0 })))
+    let dt = clamp_f(t - born, 0.0, life)
+    let age = dt / life
+    // a random way out, even over the ball; `up` lifts all of them
+    let h = chance(i, 31, 7) * 2.0 - 1.0
+    let a = chance(i, 32, 7) * TAU
+    let flat = std.f32.sqrt(std.f32.max(0.0, 1.0 - h * h))
+    let way = v3(std.f32.sin(a) * flat, h, std.f32.cos(a) * flat)
+    let at = path_at(l, base, if l.follow { t } else { born })
+    if l.around > 0.0 {
+        // one after the other they still come up everywhere, not in a row round the circle
+        let c = i.to_f32() * (if l.burst { TAU / l.count.to_f32() } else { 2.39996 }) + (if l.aim == .None { l.spin * dt } else { 0.0 })
+        way = v3(std.f32.sin(c), 0.0, std.f32.cos(c))
+        at = v3_add(at, v3_mul(way, l.around))
+    }
+    at = v3_add(at, v3(l.area.x * (chance(i, 41, 1) * 2.0 - 1.0), l.area.y * (chance(i, 42, 1) * 2.0 - 1.0), l.area.z * (chance(i, 43, 1) * 2.0 - 1.0)))
+    if l.area.x > 0.0 && l.area.z > 0.0 {
+        // round, not square
+        let c = chance(i, 44, 1) * TAU
+        let r = std.f32.sqrt(chance(i, 45, 1))
+        let o = path_at(l, base, if l.follow { t } else { born })
+        at = v3(o.x + std.f32.sin(c) * r * l.area.x, at.y, o.z + std.f32.cos(c) * r * l.area.z)
+    }
+    let speed = v3_add(v3_mul(way, l.out * (1.0 - 0.6 * l.jitter * chance(i, 33, 7))), v3(0.0, l.up * (1.0 - 0.5 * l.jitter * chance(i, 34, 7)), 0.0))
+    let go = v3_add(v3_mul(speed, dt), v3(0.0, -0.5 * l.gravity * dt * dt, 0.0))
+    at = v3_add(at, go)
+    if l.gravity > 0.0 && at.y < 0.02 { at.y = 0.02 }
+    if t < born || t > born + life { return Piece { t: at, r: gone.r, s: gone.s, alpha: 0.0, age, alive: false } }
+
+    let own = 1.0 + l.jitter * (if l.count > 1 { chance(i, 51, 3) - 0.5 } else { 0.0 })
+    let grow = lerp(l.size, l.size_end, eased("out", age)) * own
+    let fade = (if l.fade_in > 0.0 { smoothstep(age / l.fade_in) } else { 1.0 }) * (if l.fade_out > 0.0 { 1.0 - smoothstep((age - 1.0 + l.fade_out) / l.fade_out) } else { 1.0 })
+    let pop = if l.fade_in > 0.0 { 0.35 + 0.65 * smoothstep(age / l.fade_in) } else { 1.0 }
+    let k = std.f32.max(0.001, grow * pop * (if l.matter == .Solid { std.f32.max(0.02, fade) } else { 1.0 }))
+    let turn = q_id()
+    let v = v3_add(speed, v3(0.0, -l.gravity * dt, 0.0))
+    if l.spans {
+        let d = v3_sub(l.to, l.from)
+        let long = v3_len(d)
+        let flash = 1.0 + 0.35 * l.jitter * (chance((t * 24.0).to_i32(), i, 9) - 0.5)
+        turn = q_mul(q_arc(v3(0.0, 0.0, 1.0), d), q_euler(0.0, 0.0, l.spin * dt + i.to_f32() * 2.4 + (if l.jitter > 0.0 { (t * 14.0).to_i32().to_f32() * 1.7 * l.jitter } else { 0.0 })))
+        return Piece { t: at, r: turn, s: v3(std.f32.max(0.001, k * flash * l.stretch.x), std.f32.max(0.001, k * flash * l.stretch.y), long * l.stretch.z), alpha: l.alpha * fade, age, alive: true }
+    }
+    if l.aim == .Path {
+        let ahead = v3_add(v3_sub(path_at(l, base, t + 0.02), path_at(l, base, t - 0.02)), if l.follow { v3_zero() } else { v3_mul(v, 0.04) })
+        if v3_len(ahead) > 1.0e-5 { turn = q_arc(v3(0.0, 0.0, 1.0), ahead) }
+    } else if l.aim == .Out {
+        let d = if v3_len(v) > 0.001 { v } else { way }
+        turn = q_arc(v3(0.0, 0.0, 1.0), d)
+    } else if l.aim == .Up {
+        turn = q_euler(l.jitter * (chance(i, 61, 2) - 0.5) * 0.9, chance(i, 62, 2) * TAU, l.jitter * (chance(i, 63, 2) - 0.5) * 0.9)
+    } else if l.aim == .Random {
+        turn = q_mul(q_euler(chance(i, 61, 2) * TAU, chance(i, 62, 2) * TAU, 0.0), q_euler(l.spin * dt, 0.0, 0.0))
+    }
+    // it spins round the way it looks, or round the upright
+    if l.aim == .Path || l.aim == .Out { turn = q_mul(turn, q_euler(0.0, 0.0, l.spin * dt)) } else if l.aim != .Random && l.around == 0.0 { turn = q_mul(turn, q_euler(0.0, l.spin * dt, 0.0)) }
+    if l.turn.x != 0.0 || l.turn.y != 0.0 || l.turn.z != 0.0 { turn = q_mul(q_euler(l.turn.x, l.turn.y, l.turn.z), turn) }
+    Piece { t: at, r: turn, s: v3(k * std.f32.max(0.001, l.stretch.x), k * std.f32.max(0.001, l.stretch.y), k * std.f32.max(0.001, l.stretch.z)), alpha: l.alpha * fade, age, alive: true }
+}
+
+/// A .glb with one mesh per layer and one animated node per piece.
+pub fn export_skill_glb(asset: Skill) -> Vec<u8> {
+    let bin = std.bytes.Bytes.with_capacity(65536u64)
+    let bvs: Vec<BufViewMeta> = []
+    let accs: Vec<AccessorMeta> = []
+    let np = asset.layers.len()
+    let pieces: Vec<(u64, i32)> = []
+    for li in 0u64..np { for i in 0i32..asset.layers[li].count { pieces.push((li, i)) } }
+
+    let mesh_pos_accs: Vec<u64> = []
+    let mesh_nrm_accs: Vec<u64> = []
+    let mesh_idx_accs: Vec<u64> = []
+
+    for pi in 0u64..np {
+        let part = asset.layers[pi]
+        let nv = part.verts.len()
+        let ni = part.tris.len()
+
+        pad4(mut bin, 0u8)
+        let poff = bin.len()
+        let min_x: f32 = 1.0e9
+        let min_y: f32 = 1.0e9
+        let min_z: f32 = 1.0e9
+        let max_x: f32 = -1.0e9
+        let max_y: f32 = -1.0e9
+        let max_z: f32 = -1.0e9
+        for i in 0u64..nv {
+            let p = part.verts[i].pos
+            push_f32_le(mut bin, p.x); push_f32_le(mut bin, p.y); push_f32_le(mut bin, p.z)
+            if p.x < min_x { min_x = p.x }
+            if p.y < min_y { min_y = p.y }
+            if p.z < min_z { min_z = p.z }
+            if p.x > max_x { max_x = p.x }
+            if p.y > max_y { max_y = p.y }
+            if p.z > max_z { max_z = p.z }
+        }
+        let bvp = add_bv(mut bvs, poff, nv * 12u64, 34962u32)
+        mesh_pos_accs.push(add_acc(mut accs, bvp, 5126u32, false, nv, "VEC3", true, [min_x, min_y, min_z], [max_x, max_y, max_z]))
+
+        pad4(mut bin, 0u8)
+        let noff = bin.len()
+        for i in 0u64..nv {
+            let n = v3_norm(part.verts[i].norm)
+            push_f32_le(mut bin, n.x); push_f32_le(mut bin, n.y); push_f32_le(mut bin, n.z)
+        }
+        let bvn = add_bv(mut bvs, noff, nv * 12u64, 34962u32)
+        mesh_nrm_accs.push(add_acc(mut accs, bvn, 5126u32, false, nv, "VEC3", false, [], []))
+
+        pad4(mut bin, 0u8)
+        let ioff = bin.len()
+        for i in 0u64..ni { bin.push_u32_le(part.tris[i]) }
+        let bvi = add_bv(mut bvs, ioff, ni * 4u64, 34963u32)
+        mesh_idx_accs.push(add_acc(mut accs, bvi, 5125u32, false, ni, "SCALAR", false, [], []))
+    }
+
+    // keys at 30 per second while a piece lives, and one at each end so all clips are as long as the skill
+    let chans = std.bytes.Bytes.with_capacity(8192u64)
+    let samps = std.bytes.Bytes.with_capacity(8192u64)
+    chans.push_str("[")
+    samps.push_str("[")
+    let s_idx: u64 = 0u64
+    for pn in 0u64..pieces.len() {
+        let (li, i) = pieces[pn]
+        let l = asset.layers[li]
+        let node_id = pn + 1u64
+        let born = birth_of(l, i)
+        let times: Vec<f32> = []
+        if born > 0.004 {
+            times.push(0.0)
+            if born > 0.012 { times.push(born - 0.004) }
+        }
+        let n = std.num.max(2, (l.life * ANIM_FPS).to_i32() + 1)
+        for k in 0i32..n { times.push(born + l.life * k.to_f32() / (n - 1).to_f32()) }
+        if times[times.len() - 1u64] < asset.duration - 0.004 { times.push(times[times.len() - 1u64] + 0.003) }
+        if times[times.len() - 1u64] < asset.duration - 0.004 { times.push(asset.duration) }
+        let nf = times.len()
+        let ps = [piece_at(l, i, t, SOMEBODY) for t in times]
+        pad4(mut bin, 0u8)
+        let toff = bin.len()
+        for t in times { push_f32_le(mut bin, t) }
+        let bvt = add_bv(mut bvs, toff, nf * 4u64, 0u32)
+        let acc_t = add_acc(mut accs, bvt, 5126u32, false, nf, "SCALAR", true, [times[0]], [times[nf - 1u64]])
+        let tr_off = bin.len()
+        for p in ps { push_f32_le(mut bin, p.t.x); push_f32_le(mut bin, p.t.y); push_f32_le(mut bin, p.t.z) }
+        let acc_tr = add_acc(mut accs, add_bv(mut bvs, tr_off, nf * 12u64, 0u32), 5126u32, false, nf, "VEC3", false, [], [])
+        let ro_off = bin.len()
+        let prev_q = q_id()
+        for k in 0u64..nf {
+            let q = if k > 0u64 { q_align(prev_q, q_norm(ps[k].r)) } else { q_norm(ps[k].r) }
+            prev_q = q
+            push_f32_le(mut bin, q.x); push_f32_le(mut bin, q.y); push_f32_le(mut bin, q.z); push_f32_le(mut bin, q.w)
+        }
+        let acc_ro = add_acc(mut accs, add_bv(mut bvs, ro_off, nf * 16u64, 0u32), 5126u32, false, nf, "VEC4", false, [], [])
+        let sc_off = bin.len()
+        for p in ps {
+            // a .glb cannot fade, so what fades shrinks a little
+            let k = if p.alive { 0.45 + 0.55 * clamp01(p.alpha / std.f32.max(l.alpha, 0.01)) } else { 1.0 }
+            push_f32_le(mut bin, std.f32.max(0.001, p.s.x * k)); push_f32_le(mut bin, std.f32.max(0.001, p.s.y * k)); push_f32_le(mut bin, std.f32.max(0.001, p.s.z * (if l.spans { 1.0 } else { k })))
+        }
+        let acc_sc = add_acc(mut accs, add_bv(mut bvs, sc_off, nf * 12u64, 0u32), 5126u32, false, nf, "VEC3", false, [], [])
+        let kinds: [str; 3] = ["translation", "rotation", "scale"]
+        let outs: [u64; 3] = [acc_tr, acc_ro, acc_sc]
+        for c in 0u64..3u64 {
+            if s_idx > 0u64 { chans.push_str(","); samps.push_str(",") }
+            samps.push_str("{\"input\":$acc_t,\"interpolation\":\"LINEAR\",\"output\":${outs[c]}}")
+            chans.push_str("{\"sampler\":$s_idx,\"target\":{\"node\":$node_id,\"path\":\"${kinds[c]}\"}}")
+            s_idx = s_idx + 1u64
+        }
+    }
+    chans.push_str("]")
+    samps.push_str("]")
+
+    pad4(mut bin, 0u8)
+    let bin_len = bin.len()
+
+    let aname = json_esc(asset.name)
+    let ev = ""
+    for i in 0u64..asset.events.len() {
+        let e = asset.events[i]
+        ev.push("${if i > 0u64 { "," } else { "" }}{\"time\":${e.time},\"what\":\"${json_esc(e.what)}\",\"radius\":${e.radius},\"at\":[${e.at.x},${e.at.y},${e.at.z}]}")
+    }
+    let j = std.bytes.Bytes.with_capacity(32768u64)
+    j.push_str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"bloodrig $VERSION\",\"extras\":{\"pose\":\"${asset.pose}\",\"release\":${asset.release},\"duration\":${asset.duration},\"events\":[$ev]}},")
+    let any_light = false
+    for l in asset.layers { if l.matter == .Light { any_light = true } }
+    if any_light { j.push_str("\"extensionsUsed\":[\"KHR_materials_emissive_strength\"],") }
+    j.push_str("\"scene\":0,\"scenes\":[{\"name\":\"$aname\",\"nodes\":[0]}],")
+
+    // node 0 is the caster's place, the pieces hang under it; a piece starts as it is at time 0
+    j.push_str("\"nodes\":[{\"name\":\"skill_root\",\"children\":[")
+    for pn in 0u64..pieces.len() { j.push_str("${if pn > 0u64 { "," } else { "" }}${pn + 1u64}") }
+    j.push_str("]}")
+    for pn in 0u64..pieces.len() {
+        let (li, i) = pieces[pn]
+        let p = piece_at(asset.layers[li], i, 0.0, SOMEBODY)
+        j.push_str(",{\"name\":\"${json_esc(asset.layers[li].name)}_${i + 1}\",\"mesh\":$li,\"translation\":")
+        push_f32_arr(mut j, [p.t.x, p.t.y, p.t.z])
+        j.push_str(",\"scale\":")
+        push_f32_arr(mut j, [p.s.x, p.s.y, p.s.z])
+        j.push_str("}")
+    }
+    j.push_str("],")
+
+    // Meshes
+    j.push_str("\"meshes\":[")
+    for pi in 0u64..np {
+        if pi > 0u64 { j.push_str(",") }
+        let pname = json_esc(asset.layers[pi].name)
+        j.push_str("{\"name\":\"$pname\",\"primitives\":[{\"attributes\":{\"POSITION\":${mesh_pos_accs[pi]},\"NORMAL\":${mesh_nrm_accs[pi]}},\"indices\":${mesh_idx_accs[pi]},\"material\":$pi}]}")
+    }
+    j.push_str("],")
+
+    // Emissive bloom-ready materials (dark base + vivid emissiveFactor + emissiveStrength + additive hint)
+    j.push_str("\"materials\":[")
+    for pi in 0u64..np {
+        if pi > 0u64 { j.push_str(",") }
+        let part = asset.layers[pi]
+        let c = v3_lerp(part.color, part.core, 0.35)
+        let light = part.matter == .Light
+        j.push_str("{\"name\":\"${json_esc(part.name)}\",\"alphaMode\":\"${if part.matter == .Solid { "OPAQUE" } else { "BLEND" }}\",\"doubleSided\":true,\"pbrMetallicRoughness\":{\"baseColorFactor\":")
+        push_f32_arr(mut j, if light { [0.02, 0.02, 0.02, part.alpha] } else { [clamp01(c.x), clamp01(c.y), clamp01(c.z), if part.matter == .Solid { 1.0 } else { part.alpha }] })
+        j.push_str(",\"metallicFactor\":0.0,\"roughnessFactor\":0.8}")
+        if light {
+            j.push_str(",\"emissiveFactor\":")
+            push_f32_arr(mut j, [clamp01(c.x), clamp01(c.y), clamp01(c.z)])
+            j.push_str(",\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":3.5}},\"extras\":{\"blend\":\"additive\",\"rough\":${part.rough},\"licks\":${part.licks}}")
+        } else if part.matter == .Smoke {
+            j.push_str(",\"extras\":{\"rough\":${part.rough}}")
+        }
+        j.push_str("}")
+    }
+    j.push_str("],")
+
+    // Animation
+    j.push_str("\"animations\":[{\"name\":\"skill\",\"channels\":")
+    j.push_bytes(chans.view_of())
+    j.push_str(",\"samplers\":")
+    j.push_bytes(samps.view_of())
+    j.push_str("}],")
+
+    // Accessors
+    j.push_str("\"accessors\":[")
+    for i in 0u64..accs.len() {
+        let a = accs[i]
+        if i > 0u64 { j.push_str(",") }
+        j.push_str("{\"bufferView\":${a.bv},\"componentType\":${a.comp_type},\"count\":${a.count},\"type\":\"${a.kind}\"")
+        if a.has_bounds {
+            j.push_str(",\"min\":")
+            push_f32_arr(mut j, a.min_vals.view_of())
+            j.push_str(",\"max\":")
+            push_f32_arr(mut j, a.max_vals.view_of())
+        }
+        j.push_str("}")
+    }
+    j.push_str("],")
+
+    // BufferViews & Buffer
+    j.push_str("\"bufferViews\":[")
+    for i in 0u64..bvs.len() {
+        let bv = bvs[i]
+        if i > 0u64 { j.push_str(",") }
+        j.push_str("{\"buffer\":0,\"byteOffset\":${bv.offset},\"byteLength\":${bv.length}")
+        if bv.target != 0u32 { j.push_str(",\"target\":${bv.target}") }
+        j.push_str("}")
+    }
+    j.push_str("],\"buffers\":[{\"byteLength\":$bin_len}]}")
+
+    pack_glb_chunks(mut j, mut bin)
+}
+
+priv const FIRE_BLAST: str = "{\"kind\":\"skill\",\"name\":\"fire_blast\",\"release\":0.4,\"layers\":[{\"origin\":\"hand\",\"to\":[0,-0.9,5],\"start\":0.4,\"end\":1.0,\"size\":0.25},{\"shape\":\"flame\",\"count\":30,\"from\":[0,0.1,5.5],\"area\":[1.4,0,1.4],\"start\":1.0,\"end\":2.0,\"life\":0.4,\"up\":0.6},{\"shape\":\"rock\",\"matter\":\"solid\",\"count\":12,\"burst\":true,\"out\":5,\"up\":3,\"gravity\":10,\"start\":1.0,\"end\":1.8,\"size\":0.1}],\"events\":[{\"time\":1.0,\"what\":\"explosion\",\"radius\":1.4}]}"
+
+test "skill: every shape and matter gives a sound file" {
+    for shape in OPT_LAYER.split("|") {
+        for matter in OPT_MATTER.split("|") {
+            let s = parse_skill("{\"kind\":\"skill\",\"layers\":[{\"shape\":\"$shape\",\"matter\":\"$matter\",\"to\":[0,1,3],\"count\":5,\"out\":2,\"points\":[[0,0,0],[0.4,0.2,0],[0.1,0.8,0]]}]}")?
+            assert s.duration == 1.0 && s.layers[0].tris.len() > 0u64
+            for i in 0i32..5i32 {
+                for t in [0.0f32, 0.3, 0.71, 1.0] {
+                    let p = piece_at(s.layers[0], i, t, SOMEBODY)
+                    assert std.f32.is_finite(p.t.x + p.t.y + p.t.z + p.s.x + p.r.w) && std.f32.abs(q_dot(p.r, p.r) - 1.0) < 0.01
+                }
+            }
+            let glb = export_skill_glb(s)
+            assert glb.len() > 2000u64 && glb[0] == 103u8 && glb[3] == 70u8
+        }
+    }
+}
+
+test "skill: pieces live when they should" {
+    let s = parse_skill(FIRE_BLAST)?
+    assert s.duration == 2.0 && s.events[0].time == 1.0
+    // the ball flies from the hand to its mark, the ground burns only after it
+    assert !piece_at(s.layers[0], 0, 0.2, SOMEBODY).alive && piece_at(s.layers[0], 0, 0.9, SOMEBODY).t.z > 4.0
+    let burning = 0i32
+    for i in 0i32..30i32 {
+        assert !piece_at(s.layers[1], i, 0.95, SOMEBODY).alive
+        if piece_at(s.layers[1], i, 1.5, SOMEBODY).alive { burning += 1 }
+    }
+    assert burning >= 8
+    for i in 0i32..12i32 { assert piece_at(s.layers[2], i, 1.7, SOMEBODY).t.y >= 0.0 }
+}
+
+test "skill: refuses what it does not know" {
+    for q in ["{\"kind\":\"skill\"}", "{\"kind\":\"skill\",\"layers\":[]}", "{\"kind\":\"skill\",\"layers\":[{\"shape\":\"bal\"}]}", "{\"kind\":\"skill\",\"layers\":[{\"colour\":\"#FFFFFF\"}]}", "{\"kind\":\"skill\",\"layers\":[{\"start\":2,\"end\":1}]}", "{\"kind\":\"skill\",\"layers\":[{\"shape\":\"beam\"}]}", "{\"kind\":\"skill\",\"layers\":[{\"count\":9999}]}"] {
+        let r: Option<Skill> = try { parse_skill(q)? }
+        assert r.is_none()
+    }
+}

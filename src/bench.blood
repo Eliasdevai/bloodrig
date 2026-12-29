@@ -1,0 +1,94 @@
+/// `tools/blood.sh blood bench`: what each step costs, for a knight with everything on.
+namespace bloodrig
+
+priv fn bench_character() -> Character {
+    let look = preset_look("human")
+    look.helmet = "greathelm"
+    look.weapon_l = "kite_shield"
+    look.cape = true
+    let spec = CharacterSpec { style: Style {}, parts: [], name: "bench", rig: "humanoid", preset: "human", body: preset_body("human"), look }
+    make_person(spec)
+}
+
+priv fn bench_view(p: Posed) -> View {
+    let f = frame()
+    frame_add(mut f, p.pos.view_of(), 32.0, 26.0)
+    frame_view(f, 32.0, 26.0, 384, 6.0)
+}
+
+pub fn bench_mesh(mut b: std.perf.Bencher) -> u64 {
+    let c = bench_character()
+    let n: u64 = 0
+    let .Person { spec, .. } = c.being else { return 0u64 }
+    while b.step() { n = n.wrapping_add(build_character_mesh(spec, c.skel).tris.len()) }
+    n
+}
+
+pub fn bench_sky(mut b: std.perf.Bencher) -> u64 {
+    let c = bench_character()
+    let p = posed_at(c, "idle", 0.0)
+    let n: u64 = 0
+    while b.step() { n = n.wrapping_add(sky_light(p.pos.view_of(), p.norm.view_of(), c.mesh.tris.view_of(), bounds_of(p.pos.view_of())).len()) }
+    n
+}
+
+pub fn bench_glb(mut b: std.perf.Bencher) -> u64 needs { std.tasks.Tasks } {
+    let c = bench_character()
+    let n: u64 = 0
+    while b.step() {
+        n = n.wrapping_add(glb_of(c, false).len())
+    }
+    n
+}
+
+pub fn bench_sprite(mut b: std.perf.Bencher) -> u64 needs { std.tasks.Tasks } {
+    let c = bench_character()
+    let opts = RenderOpts { pitch_deg: 26.0, yaw_deg: 32.0, outline_px: 3, studio: false }
+    let all = [posed_at(c, "attack", 0.4)]
+    let v = bench_view(all[0])
+    let n: u64 = 0
+    while b.step() { n = n.wrapping_add(render_pose(c.mesh, all[0], v, opts, .None).len()) }
+    n
+}
+
+pub fn bench_png(mut b: std.perf.Bencher) -> u64 needs { std.tasks.Tasks } {
+    let c = bench_character()
+    let opts = RenderOpts { pitch_deg: 26.0, yaw_deg: 32.0, outline_px: 3, studio: false }
+    let all = [posed_at(c, "attack", 0.4)]
+    let px = render_pose(c.mesh, all[0], bench_view(all[0]), opts, .None)
+    let n: u64 = 0
+    while b.step() { n = n.wrapping_add(encode_png_rgba(384u32, 384u32, px.view_of()).len()) }
+    n
+}
+
+pub fn bench_sun(mut b: std.perf.Bencher) -> u64 {
+    let c = bench_character()
+    let p = posed_at(c, "idle", 0.0)
+    let n: u64 = 0
+    while b.step() { n = n.wrapping_add(sun_map(p.pos.view_of(), c.mesh.tris.view_of(), v3_norm(v3(-0.4, 0.7, 0.5)), bounds_of(p.pos.view_of())).far.len()) }
+    n
+}
+
+pub fn bench_visible(mut b: std.perf.Bencher) -> u64 {
+    let c = bench_character()
+    let p = posed_at(c, "idle", 0.0)
+    let flat: Vec<V3> = []
+    for q in p.pos { flat.push(v3(384.0 + q.x * 380.0, 700.0 - q.y * 380.0, q.z)) }
+    let n: u64 = 0
+    while b.step() {
+        let depth = Vec.filled<f32>(589824u64, -1.0e9)
+        let owner = Vec.filled<u32>(589824u64, NOTHING)
+        fill_owner(mut depth, mut owner, flat.view_of(), c.mesh.tris.view_of(), 768)
+        n = n.wrapping_add(owner[300000].to_u64())
+    }
+    n
+}
+
+pub fn bench_finish(mut b: std.perf.Bencher) -> u64 {
+    let col = Vec.filled<f32>(442368u64, 0.3)
+    let alpha = Vec.filled<f32>(147456u64, 0.0)
+    for y in 100u64..300u64 { for x in 100u64..280u64 { alpha[y * 384u64 + x] = 1.0 } }
+    let n: u64 = 0
+    while b.step() { n = n.wrapping_add(finish(col.view_of(), alpha.view_of(), 384, 3, v3_zero()).len()) }
+    n
+}

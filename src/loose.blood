@@ -1,0 +1,419 @@
+/// What hangs loose: chains, cloth, hair and tongues (`"physics"` on a part). It gets bones of its own, and while a movement is
+/// baked a small simulation swings them: points held together by their length, pulled by gravity and by what they hang on, kept
+/// off the floor and off the body. The answer goes into the keys of the movement, so every engine plays it and pays nothing.
+/// Only sums, products and roots, in a fixed order: the same everywhere.
+namespace bloodrig
+
+pub const OPT_PHYSICS: str = "chain|cloth|soft"
+pub const LOOSE_CHAIN: u32 = 1u32
+pub const LOOSE_CLOTH: u32 = 2u32
+pub const LOOSE_SOFT: u32 = 3u32
+/// in `Vertex.loose`: it hangs at the end, as one piece
+pub const AT_THE_END: u16 = 32768u16
+const MOST_LOOSE_BONES: u64 = 200u64
+const SUBSTEPS: i32 = 4
+
+/// Rows of points from where it is held to its tip; cloth has one on each side.
+pub struct Loose {
+    pub name: str
+    pub kind: u32
+    pub root: u64
+    pub side: f32
+    pub on: str
+    pub rows: Vec<Vec<V3>>
+}
+
+pub struct Strand {
+    pub kind: u32
+    pub root: u64
+    /// by row: its bones, and where they and the tip are at rest, seen from the bone it hangs on
+    pub bones: Vec<Vec<u64>>
+    pub rest: Vec<Vec<V3>>
+}
+
+/// How the loose bones are turned in a clip, by frame.
+pub struct Track {
+    pub clip: str
+    pub bones: Vec<u64>
+    pub rots: Vec<Vec<Quat>>
+}
+
+/// A row of points thinned or filled to `n`, evenly along its length.
+pub fn even_row(pts: [V3], n: u64) -> Vec<V3> {
+    let total: f32 = 0.0
+    for i in 1u64..pts.len() { total += v3_len(v3_sub(pts[i], pts[i - 1u64])) }
+    let out: Vec<V3> = []
+    for k in 0u64..n {
+        let want = total * k.to_f32() / std.num.max(n - 1u64, 1u64).to_f32()
+        let i: u64 = 1
+        while i + 1u64 < pts.len() {
+            let l = v3_len(v3_sub(pts[i], pts[i - 1u64]))
+            if want <= l { break }
+            want -= l
+            i += 1
+        }
+        let l = v3_len(v3_sub(pts[i], pts[i - 1u64]))
+        out.push(v3_lerp(pts[i - 1u64], pts[i], if l > 1.0e-6 { clamp01(want / l) } else { 0.0 }))
+    }
+    out
+}
+
+/// The rows of a shape in its own space. Tubes hang from their first point, sheets from their first edge, copies from the first one.
+pub fn rows_of(q: Shape, copy: i32) -> Vec<Vec<V3>> {
+    let m = copy_at(q, copy)
+    if q.kind == "sheet" {
+        let c = [m4_pt(m, p) for p in q.points]
+        return [even_row([c[0], c[3]], 5u64), even_row([c[1], c[2]], 5u64)]
+    }
+    if q.kind == "tube" {
+        let pts = [m4_pt(m, p) for p in q.points]
+        return [even_row(pts.view_of(), std.num.min(std.num.max(pts.len() * 2u64, 5u64), 9u64))]
+    }
+    let pts = [copy_at(q, i).c3 for i in 0i32..q.count]
+    let n = pts.len()
+    pts.push(v3_add(pts[n - 1u64], v3_sub(pts[n - 1u64], pts[n - 2u64])))
+    [even_row(pts.view_of(), std.num.min(pts.len(), 11u64))]
+}
+
+/// Gives what is loose its bones and binds it to them.
+pub fn loosen(mut c: Character) fails { SpecError } {
+    if c.skel.cape_1 >= 0 {
+        let a = c.skel.cape_1.to_u64()
+        let b = c.skel.cape_2.to_u64()
+        let pa = c.skel.bind_world[a].c3
+        let pb = c.skel.bind_world[b].c3
+        let inv = m4_inv_rigid(c.skel.bind_world[B_CHEST])
+        c.strands.push(Strand { kind: LOOSE_CLOTH, root: B_CHEST, bones: [[a, b]], rest: [[m4_pt(inv, pa), m4_pt(inv, pb), m4_pt(inv, v3_add(pb, v3_sub(pb, pa)))]] })
+    }
+    if c.mesh.loose.is_empty() { return }
+    let total: u64 = 0
+    // where the bones of each one are in the bind pose
+    let at: Vec<Vec<Vec<V3>>> = []
+    let ids: Vec<Vec<Vec<u64>>> = []
+    for l in c.mesh.loose {
+        let inv = m4_inv_rigid(c.skel.bind_world[l.root])
+        let bones: Vec<Vec<u64>> = []
+        let rest: Vec<Vec<V3>> = []
+        let spots: Vec<Vec<V3>> = []
+        for r in 0u64..l.rows.len() {
+            let row = l.rows[r]
+            let up = l.root
+            let mine: Vec<u64> = []
+            for i in 0u64..row.len() - 1u64 {
+                let w = c.skel.bind_world[up]
+                let id = c.skel.bones.len()
+                c.skel.bones.push(Bone { name: "${l.name}${if l.rows.len() > 1u64 { ".${r + 1u64}" } else { "" }}.${id}", parent: up.to_i64(), rest_t: m4_pt(m4_inv_rigid(w), row[i]), rest_r: q_id() })
+                let b = Mat4 { c0: w.c0, c1: w.c1, c2: w.c2, c3: row[i] }
+                c.skel.bind_world.push(b)
+                c.skel.inv_bind.push(m4_inv_rigid(b))
+                mine.push(id)
+                up = id
+                total += 1
+            }
+            bones.push(mine)
+            rest.push([m4_pt(inv, p) for p in row])
+            spots.push([row[i] for i in 0u64..row.len() - 1u64])
+        }
+        if total > MOST_LOOSE_BONES { fail SpecError { message: "physics: at most $MOST_LOOSE_BONES loose bones; use it on fewer parts or fewer copies" } }
+        at.push(spots)
+        ids.push(bones.clone())
+        c.strands.push(Strand { kind: l.kind, root: l.root, bones, rest })
+    }
+    for i in 0u64..c.mesh.verts.len() {
+        let tag = c.mesh.verts[i].loose
+        if tag == 0u16 { continue }
+        let end = tag >= AT_THE_END
+        let k = (if end { tag - AT_THE_END } else { tag }).to_u64() - 1u64
+        let p = c.mesh.verts[i].pos
+        let pulls: Vec<(u64, f32)> = []
+        if end {
+            pulls.push((ids[k][0][ids[k][0].len() - 1u64], 1.0))
+        } else {
+            let far = [row_far(r.view_of(), p) for r in at[k]]
+            for r in 0u64..at[k].len() {
+                let part = if at[k].len() == 1u64 { 1.0f32 } else { clamp01(1.0 - far[r] / std.f32.max(1.0e-6, far[0] + far[1])) }
+                let row = at[k][r]
+                let b = chain_bind(ids[k][r].view_of(), row.view_of(), p, if row.len() > 1u64 { 0.6 * v3_len(v3_sub(row[1], row[0])) } else { 0.0 })
+                pulls.push((b.j0, part * b.w0))
+                pulls.push((b.j1, part * (1.0 - b.w0)))
+            }
+            // the strongest first
+            for x in 1u64..pulls.len() {
+                let y = x
+                while y > 0u64 && pulls[y].1 > pulls[y - 1u64].1 {
+                    let was = pulls[y]
+                    pulls[y] = pulls[y - 1u64]
+                    pulls[y - 1u64] = was
+                    y -= 1
+                }
+            }
+        }
+        while pulls.len() < 4u64 { pulls.push((0u64, 0.0)) }
+        let sum = pulls[0].1 + pulls[1].1 + pulls[2].1 + pulls[3].1
+        let w = [pulls[q].1 / sum for q in 0u64..4u64]
+        c.mesh.verts[i].j0 = pulls[0].0.to_u16()
+        c.mesh.verts[i].j1 = if w[1] > 0.0 { pulls[1].0.to_u16() } else { 0u16 }
+        c.mesh.verts[i].j2 = if w[2] > 0.0 { pulls[2].0.to_u16() } else { 0u16 }
+        c.mesh.verts[i].j3 = if w[3] > 0.0 { pulls[3].0.to_u16() } else { 0u16 }
+        c.mesh.verts[i].w0 = 1.0 - w[1] - w[2] - w[3]
+        c.mesh.verts[i].w1 = w[1]
+        c.mesh.verts[i].w2 = w[2]
+        c.mesh.verts[i].w3 = w[3]
+    }
+}
+
+priv fn row_far(row: [V3], p: V3) -> f32 {
+    let best: f32 = 1.0e9
+    for i in 0u64..row.len() {
+        let a = row[i]
+        let b = if i + 1u64 < row.len() { row[i + 1u64] } else if i > 0u64 { v3_add(a, v3_sub(a, row[i - 1u64])) } else { a }
+        let d = v3_sub(b, a)
+        let l = v3_dot(d, d)
+        let u = if l > 1.0e-12 { clamp01(v3_dot(v3_sub(p, a), d) / l) } else { 0.0 }
+        best = std.f32.min(best, v3_len(v3_sub(p, v3_add(a, v3_mul(d, u)))))
+    }
+    best
+}
+
+/// Swings all that is loose through every movement.
+pub fn tracks_of(c: Character) -> Vec<Track> needs { std.tasks.Tasks } {
+    if c.strands.is_empty() { return [] }
+    std.tasks.par_map(clips_of(c).view_of(), { n => swing(c, n) })
+}
+
+@derive(Copy)
+priv struct Hold {
+    m: Mat4
+    q: Quat
+}
+
+priv fn hold_at(keys: [Vec<Hold>], s: u64, u: f32) -> Hold {
+    let n = keys.len()
+    let x = clamp01(u) * (n - 1u64).to_f32()
+    let i = std.num.min(x.to_u64(), n - 1u64)
+    let j = std.num.min(i + 1u64, n - 1u64)
+    let t = x - i.to_f32()
+    let a = keys[i][s]
+    let b = keys[j][s]
+    Hold { m: Mat4 { c0: v3_lerp(a.m.c0, b.m.c0, t), c1: v3_lerp(a.m.c1, b.m.c1, t), c2: v3_lerp(a.m.c2, b.m.c2, t), c3: v3_lerp(a.m.c3, b.m.c3, t) }, q: q_nlerp(a.q, b.q, t) }
+}
+
+priv fn swing(c: Character, clip: str) -> Track {
+    let n = clip_frames(c, clip)
+    let last = n - 1u64
+    let loops = loops_in(c, clip)
+    // what it hangs on, every other frame
+    let many = std.num.max(2u64, last / 2u64 + 1u64)
+    let keys: Vec<Vec<Hold>> = []
+    for k in 0u64..many {
+        let pose = pose_without(c, clip, k.to_f32() / (many - 1u64).to_f32())
+        let w = world_of(c.skel, pose)
+        let q: Vec<Quat> = Vec.with_capacity<Quat>(w.len())
+        for i in 0u64..w.len() { q.push(if c.skel.bones[i].parent < 0 { pose.rots[i] } else { q_norm(q_mul(q[c.skel.bones[i].parent.to_u64()], pose.rots[i])) }) }
+        keys.push([Hold { m: w[s.root], q: q[s.root] } for s in c.strands])
+    }
+    let wind: f32 = if clip == "walk" { 2.6 } else if clip == "run" { 6.0 } else { 0.0 }
+    let now: Vec<Vec<V3>> = []
+    let was: Vec<Vec<V3>> = []
+    for s in 0u64..c.strands.len() {
+        let h = keys[0][s]
+        for row in c.strands[s].rest {
+            now.push([m4_pt(h.m, p) for p in row])
+            was.push([m4_pt(h.m, p) for p in row])
+        }
+    }
+    let bones: Vec<u64> = []
+    for s in c.strands { for r in s.bones { for b in r { bones.push(b) } } }
+    let before: u64 = if loops { last * 2u64 } else { 40u64 }
+    let frames: u64 = if loops { last * 4u64 + 1u64 } else { 40u64 + n }
+    let seen: Vec<Vec<Quat>> = []
+    // how each bone stood in the world a moment ago
+    let faced: Vec<Quat> = []
+    let locals: Vec<Quat> = []
+    let u_was: f32 = 0.0
+    let dt: f32 = 1.0 / (ANIM_FPS * SUBSTEPS.to_f32())
+    for f in 0u64..frames {
+        let u = if loops { (f % last).to_f32() / last.to_f32() } else if f < before { 0.0 } else { (f - before).to_f32() / last.to_f32() }
+        let to = if loops && f > 0u64 && f % last == 0u64 { 1.0 } else { u }
+        let from = if f == 0u64 { u } else { u_was }
+        for step in 1i32..=SUBSTEPS {
+            let v = lerp(from, to, step.to_f32() / SUBSTEPS.to_f32())
+            let at: u64 = 0
+            for s in 0u64..c.strands.len() {
+                let h = hold_at(keys.view_of(), s, v)
+                one_step(c.strands[s], h, mut now, mut was, at, dt, wind, v, c.skel.total_h)
+                at += c.strands[s].rest.len()
+            }
+        }
+        u_was = u
+        let turned: Vec<Quat> = []
+        let at: u64 = 0
+        for s in 0u64..c.strands.len() {
+            let h = hold_at(keys.view_of(), s, to)
+            for r in 0u64..c.strands[s].rest.len() { turns_of(c.strands[s].rest[r].view_of(), h.q, now[at + r].view_of(), mut faced, mut locals, mut turned) }
+            at += c.strands[s].rest.len()
+        }
+        if f >= before { seen.push(turned) }
+    }
+    if !loops { return Track { clip: clip.clone(), bones, rots: seen } }
+    // the third time round runs into the fourth, so the end is the beginning
+    let rots: Vec<Vec<Quat>> = []
+    for k in 0u64..n {
+        let t = k.to_f32() / last.to_f32()
+        rots.push([q_nlerp(seen[last + k][i], q_align(seen[last + k][i], seen[k][i]), t) for i in 0u64..bones.len()])
+    }
+    Track { clip: clip.clone(), bones, rots }
+}
+
+priv fn one_step(s: Strand, h: Hold, mut now: Vec<Vec<V3>>, mut was: Vec<Vec<V3>>, at: u64, dt: f32, wind: f32, u: f32, tall: f32) {
+    let cloth = s.kind == LOOSE_CLOTH
+    let keep: f32 = if s.kind == LOOSE_CHAIN { 0.996 } else if cloth { 0.982 } else { 0.970 }
+    // back to how it was drawn: a tongue has flesh in it, a chain has not
+    let stiff: f32 = if s.kind == LOOSE_CHAIN { 0.0 } else if cloth { 0.004 } else { 0.035 }
+    let blow = wind * (if s.kind == LOOSE_CHAIN { 0.25 } else { 1.0 })
+    let sway: f32 = if s.kind == LOOSE_CHAIN { 0.15 } else { 0.35 }
+    let pull = v3_mul(v3(sway * std.f32.sin(TAU * u), -9.81, -blow), dt * dt)
+    for r in 0u64..s.rest.len() {
+        let k = at + r
+        let n = s.rest[r].len()
+        now[k][0] = m4_pt(h.m, s.rest[r][0])
+        for i in 1u64..n {
+            let p = now[k][i]
+            let q = v3_add(v3_add(p, v3_mul(v3_sub(p, was[k][i]), keep)), pull)
+            was[k][i] = p
+            now[k][i] = if stiff > 0.0 { v3_lerp(q, m4_pt(h.m, s.rest[r][i]), stiff) } else { q }
+        }
+    }
+    for _round in 0i32..5i32 {
+        if s.rest.len() > 1u64 {
+            for i in 1u64..s.rest[0].len() {
+                // both sides of a cloth stay as far apart as they were
+                let d = v3_sub(now[at + 1u64][i], now[at][i])
+                let l = v3_len(d)
+                let want = v3_len(v3_sub(s.rest[1][i], s.rest[0][i]))
+                if l < 1.0e-6 { continue }
+                let e = v3_mul(d, 0.5 * (l - want) / l)
+                now[at][i] = v3_add(now[at][i], e)
+                now[at + 1u64][i] = v3_sub(now[at + 1u64][i], e)
+            }
+        }
+        for r in 0u64..s.rest.len() {
+            let k = at + r
+            for i in 1u64..s.rest[r].len() {
+                let d = v3_sub(now[k][i], now[k][i - 1u64])
+                let l = v3_len(d)
+                if l < 1.0e-6 { continue }
+                let e = v3_mul(d, (l - v3_len(v3_sub(s.rest[r][i], s.rest[r][i - 1u64]))) / l)
+                if i == 1u64 {
+                    now[k][i] = v3_sub(now[k][i], e)
+                } else {
+                    now[k][i - 1u64] = v3_add(now[k][i - 1u64], v3_mul(e, 0.5))
+                    now[k][i] = v3_sub(now[k][i], v3_mul(e, 0.5))
+                }
+            }
+        }
+        for r in 0u64..s.rest.len() {
+            let k = at + r
+            for i in 1u64..s.rest[r].len() {
+                let p = now[k][i]
+                if cloth {
+                    // the body is on the inner side: no further in than a little under where it was drawn
+                    let o = v3(s.rest[r][i].x * 0.25, 0.0, s.rest[r][i].z)
+                    let l = v3_len(o)
+                    if l > 1.0e-4 {
+                        let out = v3_norm(m4_vec(h.m, o))
+                        let deep = v3_dot(v3_sub(p, h.m.c3), out) - v3_dot(s.rest[r][i], v3_mul(o, 1.0 / l)) * 0.9
+                        if deep < 0.0 { p = v3_sub(p, v3_mul(out, deep)) }
+                    }
+                }
+                let floor = 0.012 * tall
+                if p.y < floor && now[k][0].y > floor {
+                    p.y = floor
+                    // what lies on the floor does not slide for ever
+                    was[k][i] = v3_lerp(was[k][i], p, 0.2)
+                }
+                now[k][i] = p
+            }
+        }
+    }
+    // links do not stretch
+    for r in 0u64..s.rest.len() {
+        let k = at + r
+        for i in 1u64..s.rest[r].len() {
+            let d = v3_sub(now[k][i], now[k][i - 1u64])
+            let l = v3_len(d)
+            if l > 1.0e-6 { now[k][i] = v3_add(now[k][i - 1u64], v3_mul(d, v3_len(v3_sub(s.rest[r][i], s.rest[r][i - 1u64])) / l)) }
+        }
+    }
+}
+
+/// The turn of each bone of a row, so that it points at the next place. It turns on from how it stood, or a chain that hangs the
+/// other way round than it was drawn would spin about itself.
+priv fn turns_of(rest: [V3], root: Quat, now: [V3], mut faced: Vec<Quat>, mut locals: Vec<Quat>, mut out: Vec<Quat>) {
+    let up = root
+    for i in 0u64..rest.len() - 1u64 {
+        let want = v3_norm(v3_sub(now[i + 1u64], now[i]))
+        let long = v3_sub(rest[i + 1u64], rest[i])
+        let q = q_norm(q_mul(q_arc(q_rot(up, long), want), up))
+        let k = out.len()
+        if k < faced.len() {
+            let was = faced[k]
+            let on = q_norm(q_mul(q_arc(q_rot(was, long), want), was))
+            q = q_nlerp(on, q_align(on, q), 0.12)
+        }
+        let own = q_norm(q_mul(q_inv(up), q))
+        if k < faced.len() {
+            // a link that snaps round takes a few frames for it: between two keys an engine goes the shortest way
+            let before = locals[k]
+            own = q_align(before, own)
+            for _i in 0i32..6i32 { if q_dot(before, own) < 0.86 { own = q_nlerp(before, own, 0.6) } }
+            q = q_norm(q_mul(up, own))
+            faced[k] = q
+            locals[k] = own
+        } else {
+            faced.push(q)
+            locals.push(own)
+        }
+        out.push(own)
+        up = q
+    }
+}
+
+/// Lays the swing over a pose.
+pub fn hang(c: Character, clip: str, u: f32, mut pose: PoseFrame) {
+    for t in c.tracks {
+        if t.clip != clip { continue }
+        let n = t.rots.len()
+        let x = clamp01(u) * (n - 1u64).to_f32()
+        let i = std.num.min(x.to_u64(), n - 1u64)
+        let j = std.num.min(i + 1u64, n - 1u64)
+        for b in 0u64..t.bones.len() { pose.rots[t.bones[b]] = q_nlerp(t.rots[i][b], q_align(t.rots[i][b], t.rots[j][b]), x - i.to_f32()) }
+    }
+}
+
+test "loose: a chain hangs down, swings when its arm does, and comes round in a loop" {
+    provide { std.tasks.PoolTasks } {
+        let recipe = "{\"look\": {\"cape\": true}, \"parts\": [{\"name\": \"rope\", \"on\": \"lowerarm\", \"mirror\": false, \"shape\": \"ring\", \"at\": [0.2, 0, 0], \"size\": [0.05, 0.02, 0.02], \"step\": [0, -0.08, 0], \"count\": 8, \"physics\": \"chain\", \"color\": \"metal\"}, {\"on\": \"rope\", \"shape\": \"ball\", \"at\": [0.2, -0.6, 0], \"size\": [0.08, 0.08, 0.08], \"color\": \"metal\"}, {\"on\": \"hips\", \"shape\": \"sheet\", \"points\": [[-0.1,0,-0.3],[0.1,0,-0.3],[0.12,-0.3,-0.35],[-0.12,-0.3,-0.35]], \"physics\": \"cloth\", \"color\": \"cloth\"}]}"
+        let c = make_character(recipe)?
+        assert c.strands.len() == 3u64 && c.tracks.len() == clips_of(c).len()
+        assert faultless(c)
+        let s = c.strands[1]
+        let tip = s.bones[0][s.bones[0].len() - 1u64]
+        // at rest it hangs under where it is held
+        let w = world_of(c.skel, pose_of(c, "idle", 0.0))
+        assert w[tip].c3.y < w[s.bones[0][0]].c3.y - 0.1
+        // and the blow moves it
+        let low: f32 = 1.0e9
+        let high: f32 = -1.0e9
+        for k in 0i32..20i32 {
+            let w = world_of(c.skel, pose_of(c, "attack", k.to_f32() / 19.0))
+            let d = w[tip].c3.x - w[s.bones[0][0]].c3.x
+            low = std.f32.min(low, d)
+            high = std.f32.max(high, d)
+        }
+        assert high - low > 0.1
+        for bad in ["\"shape\": \"box\"", "\"shape\": \"lathe\", \"points\": [[0.1,0],[0.1,0.2]]"] { assert try { make_character("{\"parts\": [{$bad, \"physics\": \"chain\"}]}")? } is .Err(_) }
+        // the same twice
+        assert glb_of(c, true) == glb_of(make_character(recipe)?, true)
+    }
+}

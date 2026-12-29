@@ -1,0 +1,179 @@
+/// Fewer triangles for the same shape: edges whose removal is felt least go first (quadric error metric, Garland and
+/// Heckbert 1997). A point only ever moves onto a neighbour, so bones and colours stay right.
+namespace bloodrig
+
+/// Sum of squared distances to planes, as a symmetric 4x4 matrix.
+@derive(Copy)
+priv struct Quadric {
+    xx: f32
+    xy: f32
+    xz: f32
+    xw: f32
+    yy: f32
+    yz: f32
+    yw: f32
+    zz: f32
+    zw: f32
+    ww: f32
+}
+
+priv fn quadric(n: V3, w: f32) -> Quadric { Quadric { xx: n.x * n.x, xy: n.x * n.y, xz: n.x * n.z, xw: n.x * w, yy: n.y * n.y, yz: n.y * n.z, yw: n.y * w, zz: n.z * n.z, zw: n.z * w, ww: w * w } }
+
+priv fn quadric_add(a: Quadric, b: Quadric) -> Quadric {
+    Quadric { xx: a.xx + b.xx, xy: a.xy + b.xy, xz: a.xz + b.xz, xw: a.xw + b.xw, yy: a.yy + b.yy, yz: a.yz + b.yz, yw: a.yw + b.yw, zz: a.zz + b.zz, zw: a.zw + b.zw, ww: a.ww + b.ww }
+}
+
+priv fn felt(q: Quadric, p: V3) -> f32 {
+    p.x * p.x * q.xx + p.y * p.y * q.yy + p.z * p.z * q.zz + q.ww + 2.0 * (p.x * p.y * q.xy + p.x * p.z * q.xz + p.y * p.z * q.yz + p.x * q.xw + p.y * q.yw + p.z * q.zw)
+}
+
+/// Thins the triangles `tris` over the points `pts` to about `keep` (0..1) of their number; returns the new triangles.
+pub fn thin(pts: [V3], tris: [u32], keep: f32) -> Vec<u32> {
+    let now: Vec<u32> = []
+    for t in tris { now.push(t) }
+    let goal = std.num.max((tris.len().to_f32() / 3.0 * keep).to_u64(), 8u64)
+    let lo = v3(1.0e9, 1.0e9, 1.0e9)
+    let hi = v3(-1.0e9, -1.0e9, -1.0e9)
+    for p in pts {
+        lo = v3(std.f32.min(lo.x, p.x), std.f32.min(lo.y, p.y), std.f32.min(lo.z, p.z))
+        hi = v3(std.f32.max(hi.x, p.x), std.f32.max(hi.y, p.y), std.f32.max(hi.z, p.z))
+    }
+    let size = v3_len(v3_sub(hi, lo))
+    if size < 1.0e-7 { return now }
+    // counted from the middle and in units of its size, or small numbers drown
+    let mid = v3_mul(v3_add(lo, hi), 0.5)
+    let at = [v3_mul(v3_sub(p, mid), 1.0 / size) for p in pts]
+    let err = Vec.filled<Quadric>(pts.len(), quadric(v3_zero(), 0.0))
+    for t in 0u64..(now.len() / 3u64) {
+        let a = at[now[t * 3u64].to_u64()]
+        let n = v3_cross(v3_sub(at[now[t * 3u64 + 1u64].to_u64()], a), v3_sub(at[now[t * 3u64 + 2u64].to_u64()], a))
+        let l = v3_len(n)
+        if l < 1.0e-12 { continue }
+        let u = v3_mul(n, 1.0 / l)
+        let q = quadric(u, -v3_dot(u, a))
+        for c in 0u64..3u64 {
+            let i = now[t * 3u64 + c].to_u64()
+            err[i] = quadric_add(err[i], q)
+        }
+    }
+    for round in 0i32..60i32 {
+        let count = now.len() / 3u64
+        if count <= goal { break }
+        // triangles round each point
+        let first = Vec.filled<u32>(pts.len() + 1u64, 0u32)
+        for i in now { first[i.to_u64() + 1u64] += 1u32 }
+        for i in 0u64..pts.len() { first[i + 1u64] += first[i] }
+        let fill = first.clone()
+        let near = Vec.filled<u32>(now.len(), 0u32)
+        for k in 0u64..now.len() {
+            let i = now[k].to_u64()
+            near[fill[i].to_u64()] = (k / 3u64).to_u32()
+            fill[i] += 1u32
+        }
+        let limit = 1.0e-7 * std.f32.pow(1.42, round.to_f32())
+        let busy = Vec.filled<bool>(pts.len(), false)
+        let gone = Vec.filled<bool>(count, false)
+        let left = count
+        for t in 0u64..count {
+            if gone[t] || left <= goal { continue }
+            for c in 0u64..3u64 {
+                let from = now[t * 3u64 + c].to_u64()
+                let to = now[t * 3u64 + (c + 1u64) % 3u64].to_u64()
+                if busy[from] || busy[to] || from == to { continue }
+                if felt(quadric_add(err[from], err[to]), at[to]) > limit { continue }
+                // the ring round the edge must share exactly two points, or the skin would tear or fold
+                let shared: u64 = 0
+                let bad = false
+                for a in first[from].to_u64()..first[from + 1u64].to_u64() {
+                    let ta = near[a].to_u64()
+                    if gone[ta] { continue }
+                    let has = false
+                    for e in 0u64..3u64 { if now[ta * 3u64 + e].to_u64() == to { has = true } }
+                    if has {
+                        shared += 1
+                        continue
+                    }
+                    // no neighbour may turn over
+                    let q: [V3; 3] = [at[now[ta * 3u64].to_u64()], at[now[ta * 3u64 + 1u64].to_u64()], at[now[ta * 3u64 + 2u64].to_u64()]]
+                    let n0 = v3_cross(v3_sub(q[1], q[0]), v3_sub(q[2], q[0]))
+                    for e in 0u64..3u64 { if now[ta * 3u64 + e].to_u64() == from { q[e] = at[to] } }
+                    let n1 = v3_cross(v3_sub(q[1], q[0]), v3_sub(q[2], q[0]))
+                    let l = v3_len(n0) * v3_len(n1)
+                    if l < 1.0e-14 || v3_dot(n0, n1) < 0.35 * l { bad = true }
+                }
+                if shared != 2u64 || bad || common_points(now.view_of(), first.view_of(), near.view_of(), gone.view_of(), from, to) != 2u64 { continue }
+                for a in first[from].to_u64()..first[from + 1u64].to_u64() {
+                    let ta = near[a].to_u64()
+                    if gone[ta] { continue }
+                    let has = false
+                    for e in 0u64..3u64 { if now[ta * 3u64 + e].to_u64() == to { has = true } }
+                    if has {
+                        gone[ta] = true
+                        left -= 1
+                    }
+                    for e in 0u64..3u64 {
+                        // everything near this edge waits for the next round
+                        busy[now[ta * 3u64 + e].to_u64()] = true
+                        if now[ta * 3u64 + e].to_u64() == from { now[ta * 3u64 + e] = to.to_u32() }
+                    }
+                }
+                err[to] = quadric_add(err[from], err[to])
+                busy[to] = true
+                break
+            }
+        }
+        let next: Vec<u32> = []
+        for t in 0u64..count {
+            if gone[t] { continue }
+            next.push(now[t * 3u64])
+            next.push(now[t * 3u64 + 1u64])
+            next.push(now[t * 3u64 + 2u64])
+        }
+        now = next
+    }
+    now
+}
+
+/// How many points are next to both ends of an edge.
+priv fn common_points(now: [u32], first: [u32], near: [u32], gone: [bool], a: u64, b: u64) -> u64 {
+    let seen: Vec<u32> = []
+    for k in first[a].to_u64()..first[a + 1u64].to_u64() {
+        let t = near[k].to_u64()
+        if gone[t] { continue }
+        for e in 0u64..3u64 {
+            let i = now[t * 3u64 + e]
+            if i.to_u64() != a && i.to_u64() != b && !seen.contains(i) { seen.push(i) }
+        }
+    }
+    let both: Vec<u32> = []
+    for k in first[b].to_u64()..first[b + 1u64].to_u64() {
+        let t = near[k].to_u64()
+        if gone[t] { continue }
+        for e in 0u64..3u64 {
+            let i = now[t * 3u64 + e]
+            if seen.contains(i) && !both.contains(i) { both.push(i) }
+        }
+    }
+    both.len()
+}
+
+test "thin: a ball stays a closed ball with fewer triangles" {
+    let a = part()
+    add_ball(mut a, v3(3.0, 1.0, 0.0), 1.0, 1.0, 1.0, 32, 20)
+    let t = thin(a.p.view_of(), a.t.view_of(), 0.25)
+    assert t.len() / 3u64 <= a.t.len() / 3u64 / 4u64 + 2u64
+    let volume: f32 = 0.0
+    for i in 0u64..(t.len() / 3u64) {
+        let o = v3(3.0, 1.0, 0.0)
+        volume += v3_dot(v3_sub(a.p[t[i * 3u64].to_u64()], o), v3_cross(v3_sub(a.p[t[i * 3u64 + 1u64].to_u64()], o), v3_sub(a.p[t[i * 3u64 + 2u64].to_u64()], o))) / 6.0
+        // each edge is used once each way
+        for c in 0u64..3u64 {
+            let x = t[i * 3u64 + c]
+            let y = t[i * 3u64 + (c + 1u64) % 3u64]
+            let back: u64 = 0
+            for j in 0u64..(t.len() / 3u64) { for e in 0u64..3u64 { if t[j * 3u64 + e] == y && t[j * 3u64 + (e + 1u64) % 3u64] == x { back += 1 } } }
+            assert back == 1u64
+        }
+    }
+    assert volume > 3.7 && volume < 4.3
+}

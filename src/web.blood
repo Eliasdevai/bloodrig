@@ -1,0 +1,103 @@
+/// bloodrig for web pages and games: the same engine as a WebAssembly file. `web/bloodrig.js` is the other side.
+namespace bloodrig
+
+/// What the page takes over: every answer goes out through here, one call per file.
+extern service Page {
+    fn give(what: i32, a: i32, b: i32, data: [u8]) = "bloodrig_give"
+}
+
+const GIVE_ERROR: i32 = 0i32
+const GIVE_GLB: i32 = 1i32
+const GIVE_PICTURE: i32 = 2i32
+const GIVE_CLIPS: i32 = 3i32
+const GIVE_POINTS: i32 = 4i32
+const GIVE_TRIS: i32 = 5i32
+const GIVE_BONES: i32 = 6i32
+
+priv fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+/// A model from a recipe, as a .glb.
+@export("bloodrig_glb")
+pub fn web_glb(recipe: [u8]) -> i32 {
+    provide { std.tasks.PoolTasks, Page } {
+        match try { make_character(text_of(recipe))? } {
+            .Ok(c) => {
+                let glb = glb_of(c, false)
+                Page.give(GIVE_GLB, 0i32, 0i32, glb.view_of())
+                1i32
+            }
+            .Err(e) => {
+                Page.give(GIVE_ERROR, 0i32, 0i32, std.bytes.of_str(e.message).view_of())
+                0i32
+            }
+        }
+    }
+}
+
+/// Pictures of a recipe for a game, one call per picture and then a list of its clips. The wish: see `ShotsInput`.
+/// a = left and top of the picture seen from the feet, b = its width and height, 16 bits each.
+@export("bloodrig_shots")
+pub fn web_shots(recipe: [u8], wish: [u8]) -> i32 {
+    provide { std.tasks.PoolTasks, Page } {
+        match try { cut_shots(text_of(recipe), text_of(wish))? } {
+            .Ok(r) => {
+                let (cuts, index) = r
+                for q in cuts { Page.give(GIVE_PICTURE, q.left * 65536 + q.top + 32768, q.wide * 65536 + q.high, q.rgba.view_of()) }
+                Page.give(GIVE_CLIPS, 0i32, 0i32, std.bytes.of_str(index).view_of())
+                1i32
+            }
+            .Err(e) => {
+                Page.give(GIVE_ERROR, 0i32, 0i32, std.bytes.of_str(e.message).view_of())
+                0i32
+            }
+        }
+    }
+}
+
+/// A recipe from recipes, as text. `wish`: {"crowd": 3, "seed": 42, "amount": 1} is the third of a crowd, {"to": recipe, "at": 0.5} half way to another one.
+@export("bloodrig_mix")
+pub fn web_mix(recipe: [u8], wish: [u8]) -> i32 {
+    provide { std.tasks.PoolTasks, Page } {
+        match try { mixed(text_of(recipe), text_of(wish))? } {
+            .Ok(t) => {
+                Page.give(GIVE_CLIPS, 0i32, 0i32, std.bytes.of_str(t).view_of())
+                1i32
+            }
+            .Err(e) => {
+                Page.give(GIVE_ERROR, 0i32, 0i32, std.bytes.of_str(e.message).view_of())
+                0i32
+            }
+        }
+    }
+}
+
+/// All an AI must know to write recipes (`recipe` empty), or what is wrong with this one: see `remarks`.
+@export("bloodrig_words")
+pub fn web_words(recipe: [u8]) -> i32 {
+    provide { std.tasks.PoolTasks, Page } {
+        let text = text_of(recipe)
+        let out = if text.is_empty() { guide() } else { fault_of(text) ?? remarks(text) }
+        Page.give(GIVE_CLIPS, 0i32, 0i32, std.bytes.of_str(out).view_of())
+        1i32
+    }
+}
+
+/// Everything to draw a recipe with a graphics chip: points, triangles, bones, and an index.
+@export("bloodrig_figure")
+pub fn web_figure(recipe: [u8], wish: [u8]) -> i32 {
+    provide { std.tasks.PoolTasks, Page } {
+        match try { figure_of(text_of(recipe), text_of(wish))? } {
+            .Ok(f) => {
+                Page.give(GIVE_POINTS, 0i32, 0i32, f.points.view_of())
+                Page.give(GIVE_TRIS, 0i32, 0i32, f.tris.view_of())
+                Page.give(GIVE_BONES, 0i32, 0i32, f.bones.view_of())
+                Page.give(GIVE_CLIPS, 0i32, 0i32, std.bytes.of_str(f.index).view_of())
+                1i32
+            }
+            .Err(e) => {
+                Page.give(GIVE_ERROR, 0i32, 0i32, std.bytes.of_str(e.message).view_of())
+                0i32
+            }
+        }
+    }
+}

@@ -1,0 +1,8 @@
+# the engine is Blood; pages and scripts round it do not count as the language of this project
+web/** linguist-detectable=false
+tools/** linguist-detectable=false
+docs/** linguist-documentation
+*.html linguist-detectable=false
+src/viewer.blood linguist-generated
+src/clips.blood linguist-generated
+schema/** linguist-generated

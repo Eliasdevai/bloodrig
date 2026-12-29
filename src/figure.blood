@@ -1,0 +1,1321 @@
+/// The character: body, face, hair and clothes in base units (see rig.blood), one part per layer.
+/// Angles go round the body: 0 = front, a quarter = its left (+X).
+namespace bloodrig
+
+priv const SIDES: [f32; 2] = [1.0, -1.0]
+priv const HEAD_ROWS: u64 = 12u64
+
+/// Skull without hair: height, half width, front, back.
+priv const HEAD: [[f32; 4]; 12] = [
+    [1.205, 0.0, 0.0, 0.0], [1.215, 0.190, 0.250, 0.200], [1.255, 0.295, 0.365, 0.300], [1.350, 0.385, 0.432, 0.385]
+    [1.490, 0.446, 0.455, 0.445], [1.640, 0.480, 0.462, 0.475], [1.800, 0.488, 0.456, 0.478], [1.950, 0.476, 0.452, 0.462]
+    [2.075, 0.438, 0.425, 0.425], [2.165, 0.355, 0.350, 0.345], [2.212, 0.200, 0.200, 0.195], [2.225, 0.0, 0.0, 0.0]
+]
+
+priv fn head_ring(t: f32) -> Ring {
+    let i = std.num.min(t.to_i32(), 10)
+    let f = t - i.to_f32()
+    let a = HEAD[std.num.max(i - 1, 0).to_u64()]
+    let b = HEAD[i.to_u64()]
+    let c = HEAD[(i + 1).to_u64()]
+    let d = HEAD[std.num.min(i + 2, 11).to_u64()]
+    ring(catmull(a[0], b[0], c[0], d[0], f), std.f32.max(0.0, catmull(a[1], b[1], c[1], d[1], f)), std.f32.max(0.0, catmull(a[2], b[2], c[2], d[2], f)), std.f32.max(0.0, catmull(a[3], b[3], c[3], d[3], f)))
+}
+
+/// Row of the skull at height `y`.
+priv fn head_t(y: f32) -> f32 {
+    for i in 1u64..HEAD_ROWS {
+        if y <= HEAD[i][0] { return (i - 1u64).to_f32() + clamp01((y - HEAD[i - 1u64][0]) / (HEAD[i][0] - HEAD[i - 1u64][0])) }
+    }
+    11.0
+}
+
+/// Point on the skull at angle `a` and row `t`, `off` outside of it.
+priv fn head_pt(a: f32, t: f32, off: f32) -> V3 {
+    let r = head_ring(clamp_f(t, 0.0, 11.0))
+    let c = squircle(a, r.rx, r.rf, r.rb, 2.7)
+    let mid = v3(0.0, 1.72, 0.0)
+    let p = v3(c.x, r.y, c.y)
+    let d = v3_norm(v3_sub(p, mid))
+    v3_add(p, v3_mul(d, off))
+}
+
+/// On the face: `x` to its left, at height `y`, `off` in front of the skin.
+priv fn face_pt(x: f32, y: f32, off: f32) -> V3 {
+    let r = head_ring(head_t(y))
+    let k = std.f32.min(std.f32.abs(x) / r.rx, 0.98)
+    v3(x, y, r.rf * std.f32.pow(1.0 - std.f32.pow(k, 2.7), 1.0 / 2.7) + off)
+}
+
+priv fn clamp_f(x: f32, lo: f32, hi: f32) -> f32 { std.f32.min(std.f32.max(x, lo), hi) }
+priv fn bump(x: f32, w: f32) -> f32 { std.f32.exp(-(x * x) / (w * w)) }
+
+/// A sheet that follows the skull from angle a0 to a1, from the height `low(a)` up to `high(a)`, `off` outside.
+priv fn head_sheet(mut p: Part, a0: f32, a1: f32, nu: i32, nv: i32, th: f32, closed: bool, low: f32 -> f32, high: f32 -> f32, off: (f32, f32) -> f32) {
+    add_shell(mut p, nu, nv, closed, th, { u, v =>
+        let a = lerp(a0, a1, u)
+        let t0 = head_t(low(a))
+        let hi = high(a)
+        let t1 = if hi >= 2.225 { 11.0 } else { head_t(hi) }
+        head_pt(a, lerp(t0, t1, v), off(a, v))
+    })
+}
+
+priv fn head_skin() -> Skin { rigid(B_HEAD) }
+
+struct Maker {
+    m: CharMesh
+    at: Place
+}
+
+priv fn put(mut k: Maker, a: Part, zone: Zone, pal: u32, skin: Skin, crease: f32) {
+    if a.t.len() > 0u64 { emit(mut k.m, a, k.at, zone, pal, skin, crease) }
+}
+
+/// The part and its mirror image: `f` gets +1 for the left side and -1 for the right.
+priv fn put_pair(mut k: Maker, left: Zone, right: Zone, pal: u32, sl: Skin, sr: Skin, crease: f32, f: (mut Part) -> ()) {
+    let a = part()
+    f(mut a)
+    put(mut k, a, left, pal, sl, crease)
+    for i in 0u64..a.p.len() { a.p[i] = v3(-a.p[i].x, a.p[i].y, a.p[i].z) }
+    put(mut k, a, right, pal, sr, crease)
+}
+
+pub fn catmull(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+}
+
+priv fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    rgb(lerp(a.r.to_f32(), b.r.to_f32(), t).to_u8(), lerp(a.g.to_f32(), b.g.to_f32(), t).to_u8(), lerp(a.b.to_f32(), b.b.to_f32(), t).to_u8())
+}
+
+pub fn palette(l: LookSpec) -> Vec<Rgb> {
+    let bone = if l.mesh_style == "skeleton" { l.skin } else { rgb(236u8, 222u8, 196u8) }
+    [
+        l.primary, l.secondary, l.trim, l.cloth, l.leather, l.skin, l.glow, l.metal, l.hair,
+        rgb(38u8, 40u8, 48u8), bone, mix(l.skin, rgb(150u8, 50u8, 40u8), 0.38), rgb(240u8, 238u8, 232u8), mix(l.leather, rgb(120u8, 78u8, 40u8), 0.6),
+        mix(l.skin, rgb(236u8, 110u8, 90u8), 0.30), rgb(255u8, 255u8, 255u8),
+    ]
+}
+
+pub fn build_character_mesh(spec: CharacterSpec, skel: Skeleton) -> CharMesh {
+    let l = spec.look
+    let k = Maker {
+        m: CharMesh { verts: [], tris: [], palette: palette(l), body_verts: 0u64, detail: spec.style.detail, facets: spec.style.facets, runes: l.runes, hide: hide_of(l), base_hide: hide_of(l) }
+        at: Place { body: spec.body, scale: skel.scale }
+    }
+    // each part of the body in the look of its own slot; mostly that is one and the same
+    let of_legs = look_in(spec, "legs")
+    let of_torso = look_in(spec, "torso")
+    let of_arms = look_in(spec, "arms")
+    let of_head = look_in(spec, "head")
+    if of_torso.mesh_style == "skeleton" { dye(mut k, of_torso, { mut q => bones_trunk(mut q) }) }
+    if of_arms.mesh_style == "skeleton" { dye(mut k, of_arms, { mut q => bones_arms(mut q) }) }
+    // the tail of a snake or the back of a horse is no trouser
+    k.m.coat = if of_legs.lower == "snake" || of_legs.lower == "fish" { MADE_SCALES } else if of_legs.lower == "horse" || of_legs.lower == "spider" { MADE_FUR } else { MADE_CLOTH }
+    dye(mut k, of_legs, { mut q => if of_legs.mesh_style == "skeleton" { bones_legs(mut q, of_legs) } else if of_legs.lower == "legs" { legs(mut q, of_legs) } })
+    k.m.coat = MADE_CLOTH
+    dye(mut k, of_torso, { mut q => if of_torso.mesh_style == "skeleton" { bones_rags(mut q) } else { torso(mut q, of_torso) } })
+    if of_arms.mesh_style != "skeleton" { dye(mut k, of_arms, { mut q => arms(mut q, of_arms) }) }
+    dye(mut k, of_head, { mut q => if of_head.mesh_style == "skeleton" { if of_head.helmet != "warhelm" { skull(mut q, of_head) } } else { head(mut q, of_head) } })
+    k.m.body_verts = k.m.verts.len()
+
+    let of_helmet = look_in(spec, "helmet")
+    dye(mut k, of_helmet, { mut q =>
+        if l.head == "human" || l.head == "cyclops" { helmet(mut q, of_helmet) }
+        if of_helmet.horns != "none" && (l.head == "human" || l.head == "cyclops") { horns(mut q, of_helmet) }
+    })
+    let of_shoulders = look_in(spec, "shoulders")
+    if of_shoulders.pauldrons != "none" { dye(mut k, of_shoulders, { mut q => pauldrons(mut q, of_shoulders) }) }
+    let of_back = look_in(spec, "back")
+    if of_back.collar == "high" { dye(mut k, of_back, { mut q => high_collar(mut q) }) }
+    if skel.cape_1 >= 0 { dye(mut k, of_back, { mut q => cape(mut q, skel, of_back.torn) }) }
+    let hs = skel.scale * std.f32.sqrt(spec.body.hand_scale) * spec.body.gear
+    let of_main = look_in(spec, "main")
+    k.m.runes = of_main.runes
+    if !spec.own_r { dye(mut k, of_main, { mut q => hold(mut q.m, slot(skel.bind_world[B_HANDSLOT_R], hs), of_main.weapon_r, B_HANDSLOT_R) }) }
+    let of_off = look_in(spec, "off")
+    k.m.runes = of_off.runes
+    if !spec.own_l { dye(mut k, of_off, { mut q => hold(mut q.m, slot(skel.bind_world[B_HANDSLOT_L], hs), of_off.weapon_l, B_HANDSLOT_L) }) }
+    move k.m
+}
+
+/// What the skin of somebody is made of: as the recipe says, or as is usual for the head.
+pub fn hide_of(l: LookSpec) -> u32 {
+    if l.hide != "usual" { return made_named(l.hide) }
+    if is_in(l.head, "wolf|cat|bear|boar|bull|horse|goat|rat|bat|eagle|owl|rooster") { return MADE_FUR }
+    if is_in(l.head, "dragon|lizard|crocodile|snake|toad|turtle") { return MADE_SCALES }
+    MADE_SKIN
+}
+
+/// Makes something in the colours of `l`. The first sixteen swatches are those of the figure as a whole; what is made in
+/// other colours gets swatches of its own.
+priv fn dye(mut k: Maker, l: LookSpec, f: (mut Maker) -> ()) {
+    let from = k.m.verts.len()
+    k.m.hide = hide_of(l)
+    f(mut k)
+    repaint(mut k.m, from, palette(l).view_of())
+    k.m.hide = k.m.base_hide
+}
+
+/// Gives the vertices from `from` on the colours of `pal` instead of the figure's own.
+pub fn repaint(mut m: CharMesh, from: u64, pal: [Rgb]) {
+    let to = Vec.filled<u32>(PAL_OWN.to_u64(), NOTHING)
+    for i in from..m.verts.len() {
+        let idx = (m.verts[i].u * PAL_COUNT.to_f32()).to_u32()
+        if idx >= PAL_OWN { continue }
+        let at = idx.to_u64()
+        if to[at] == NOTHING { to[at] = dyed(mut m, idx, pal[at]) }
+        if to[at] != idx { m.verts[i].u = pal_u(to[at]) }
+    }
+}
+
+/// The swatch for `c` made of the stuff of swatch `idx`; when all are taken it stays as it is.
+pub fn dyed(mut m: CharMesh, idx: u32, c: Rgb) -> u32 {
+    let own = m.palette[idx.to_u64()]
+    if own.r == c.r && own.g == c.g && own.b == c.b && made_for(m, idx) == made_of(m, idx) { return idx }
+    own_swatch(mut m, c, idx) ?? idx
+}
+
+priv fn slot(w: Mat4, s: f32) -> Mat4 { Mat4 { c0: v3_mul(w.c0, s), c1: v3_mul(w.c1, s), c2: v3_mul(w.c2, s), c3: w.c3 } }
+
+// ---- torso
+
+/// Belly to neck: height, half width, front, back.
+priv const TORSO: [[f32; 4]; 9] = [
+    [0.400, 0.340, 0.270, 0.285], [0.500, 0.378, 0.302, 0.315], [0.610, 0.385, 0.330, 0.330], [0.730, 0.384, 0.350, 0.338]
+    [0.850, 0.366, 0.350, 0.330], [0.960, 0.334, 0.322, 0.302], [1.060, 0.298, 0.280, 0.262], [1.150, 0.252, 0.232, 0.225]
+    [1.230, 0.190, 0.180, 0.180]
+]
+
+priv fn torso_ring(y: f32, off: f32) -> Ring {
+    let i: u64 = 0
+    while i < 7u64 && y > TORSO[i + 1u64][0] { i += 1 }
+    let f = clamp_f((y - TORSO[i][0]) / (TORSO[i + 1u64][0] - TORSO[i][0]), -1.0, 1.0)
+    let a = TORSO[if i > 0u64 { i - 1u64 } else { 0u64 }]
+    let b = TORSO[i]
+    let c = TORSO[i + 1u64]
+    let d = TORSO[std.num.min(i + 2u64, 8u64)]
+    ring(y, catmull(a[1], b[1], c[1], d[1], f) + off, catmull(a[2], b[2], c[2], d[2], f) + off, catmull(a[3], b[3], c[3], d[3], f) + off)
+}
+
+priv fn torso_pt(a: f32, y: f32, off: f32) -> V3 {
+    let r = torso_ring(y, off)
+    let c = squircle(a, r.rx, r.rf, r.rb, 2.5)
+    v3(c.x, y, c.y)
+}
+
+priv fn torso_skin() -> Skin { chain3(v3_zero(), v3(0.0, 1.0, 0.0), B_HIPS, B_SPINE, B_CHEST, 0.57, 0.90, 0.10) }
+
+/// A sheet round the torso between two heights.
+priv fn torso_sheet(mut p: Part, a0: f32, a1: f32, nu: i32, nv: i32, th: f32, low: f32 -> f32, high: f32 -> f32, off: (f32, f32) -> f32) {
+    let closed = a1 - a0 > 6.28
+    add_shell(mut p, nu, nv, closed, th, { u, v =>
+        let a = lerp(a0, a1, u)
+        torso_pt(a, lerp(low(a), high(a), v), off(a, v))
+    })
+}
+
+priv fn hem_line(robe: bool, rags: bool, a: f32) -> f32 { (if robe { 0.17 } else { 0.345 + 0.012 * std.f32.cos(a * 4.0) }) + (if rags { torn(a) * 1.15 } else { 0.0 }) }
+priv fn skirt_out(robe: bool, a: f32, v: f32) -> f32 { 0.012 + (1.0 - v) * ((if robe { 0.085 } else { 0.060 }) + 0.010 * std.f32.cos(a * 8.0)) }
+
+priv fn torso(mut k: Maker, l: LookSpec) {
+    let style = l.mesh_style
+    let sk = torso_skin()
+    let p = part()
+    let rs: Vec<Ring> = []
+    for i in 0u64..9u64 { rs.push(ring(TORSO[i][0], TORSO[i][1], TORSO[i][2], TORSO[i][3])) }
+    add_loft(mut p, rs.view_of(), 24, 2, 2.5)
+    let nude = is_in(style, "bare|fur|wrapped")
+    put(mut k, p, .Torso, if nude { PAL_SKIN } else if style == "plate" { PAL_SECONDARY } else { PAL_PRIMARY }, sk, 50.0)
+    if nude {
+        p = part()
+        add_loft(mut p, [ring(1.14, 0.17, 0.17, 0.17), ring(1.30, 0.17, 0.17, 0.17)], 12, 1, 2.0)
+        put(mut k, p, .Torso, PAL_SKIN, rigid(B_CHEST), 50.0)
+        bare_body(mut k, l)
+        return
+    }
+
+    // neck
+    p = part()
+    add_loft(mut p, [ring(1.14, 0.17, 0.17, 0.17), ring(1.30, 0.16, 0.16, 0.16)], 12, 1, 2.0)
+    put(mut k, p, .Torso, if style == "armored" || style == "plate" { PAL_SECONDARY } else { PAL_SKIN }, rigid(B_CHEST), 50.0)
+    if style == "plate" { return plate_torso(mut k, l) }
+    if style == "suit" {
+        // tight to the body: a low neckline with a seam, nothing over the hips
+        p = part()
+        torso_sheet(mut p, 0.0, TAU, 40, 6, 0.02, { _ => 0.40 }, { a => 1.095 - 0.085 * bump(std.f32.sin(a * 0.5), 0.45) }, { _, v => 0.006 + 0.006 * std.f32.sin(v * PI) })
+        put(mut k, p, .Torso, PAL_PRIMARY, sk, 50.0)
+        p = part()
+        torso_sheet(mut p, 0.0, TAU, 40, 1, 0.024, { a => 1.080 - 0.085 * bump(std.f32.sin(a * 0.5), 0.45) }, { a => 1.104 - 0.085 * bump(std.f32.sin(a * 0.5), 0.45) }, { _, _ => 0.012 })
+        put(mut k, p, .Torso, PAL_TRIM, sk, 45.0)
+        p = part()
+        add_loft(mut p, [ring(1.02, 0.250, 0.230, 0.215), ring(1.13, 0.200, 0.190, 0.185), ring(1.20, 0.165, 0.165, 0.165)], 20, 3, 2.3)
+        put(mut k, p, .Torso, PAL_SKIN, rigid(B_CHEST), 60.0)
+        return
+    }
+
+    if style == "armored" {
+        // breastplate with a ridge down the middle, and a back plate
+        p = part()
+        torso_sheet(mut p, -1.28, 1.28, 26, 7, 0.035, { a => 0.665 - 0.03 * bump(a, 0.35) }, { a => 1.10 - 0.05 * bump(a, 0.5) }, { a, v => 0.030 + 0.030 * bump(a, 0.10) * (1.0 - 0.5 * v) + 0.012 * std.f32.sin(v * PI) })
+        put(mut k, p, .Torso, PAL_METAL, sk, 42.0)
+        p = part()
+        torso_sheet(mut p, 1.75, TAU - 1.75, 18, 5, 0.03, { _ => 0.665 }, { _ => 1.10 }, { _, _ => 0.022 })
+        put(mut k, p, .Torso, PAL_METAL, sk, 42.0)
+        // plates over the hips, each one a petal
+        p = part()
+        for i in 0i32..7i32 {
+            let c = (i.to_f32() + 0.5) / 7.0 * TAU - PI + PI / 7.0
+            torso_sheet(mut p, c - 0.43, c + 0.43, 8, 3, 0.03, { a => 0.345 + 0.05 * std.f32.pow(std.f32.abs(a - c) / 0.43, 2.0) }, { _ => 0.55 }, { a, v => 0.062 - 0.035 * v + 0.010 * bump(a - c, 0.22) })
+        }
+        put(mut k, p, .Torso, PAL_PRIMARY, rigid(B_HIPS), 42.0)
+        // gorget: a collar that opens like a cup
+        p = part()
+        add_shell(mut p, 28, 4, true, 0.035, { u, v =>
+            let a = u * TAU
+            let r = lerp(0.265, 0.355, v * v * 0.6 + v * 0.4)
+            let c = squircle(a, r * 1.03, r, r, 2.3)
+            v3(c.x, 1.085 + v * (0.165 - 0.045 * bump(std.f32.sin(a * 0.5), 0.35)), c.y)
+        })
+        put(mut k, p, .Torso, PAL_METAL, rigid(B_CHEST), 42.0)
+    } else {
+        // skirt of the shirt or robe; over an animal it stays short
+        let robe = style == "robe" && l.lower == "legs"
+        p = part()
+        torso_sheet(mut p, 0.0, TAU, 40, 4, 0.03, { a => hem_line(robe, l.torn, a) }, { _ => 0.58 }, { a, v => skirt_out(robe, a, v) })
+        put(mut k, p, .Torso, PAL_PRIMARY, rigid(B_HIPS), 45.0)
+        p = part()
+        torso_sheet(mut p, 0.0, TAU, 40, 1, 0.045, { a => hem_line(robe, l.torn, a) - 0.012 }, { a => hem_line(robe, l.torn, a) + 0.034 }, { a, _ => skirt_out(robe, a, 0.0) + 0.012 })
+        if !l.torn { put(mut k, p, .Torso, if robe { PAL_TRIM } else { PAL_SECONDARY }, rigid(B_HIPS), 45.0) }
+        // collar: a soft roll, open at the front
+        p = part()
+        add_shell(mut p, 26, 4, false, 0.045, { u, v =>
+            let a = lerp(0.20, TAU - 0.20, u)
+            let r = lerp(0.268, 0.300, v)
+            let c = squircle(a, r * 1.02, r, r * 0.98, 2.2)
+            v3(c.x, 1.075 + v * 0.135 - 0.05 * bump(std.f32.sin(a * 0.5), 0.30), c.y)
+        })
+        put(mut k, p, .Torso, if robe { PAL_TRIM } else { PAL_CLOTH }, rigid(B_CHEST), 45.0)
+        if robe {
+            p = part()
+            for i in 0i32..4i32 {
+                let q = torso_pt(0.0, 0.70 + i.to_f32() * 0.105, 0.012)
+                add_ball(mut p, q, 0.032, 0.032, 0.022, 8, 5)
+            }
+            put(mut k, p, .Torso, PAL_TRIM, sk, 60.0)
+        } else {
+            // placket with laces
+            p = part()
+            torso_sheet(mut p, -0.16, 0.16, 4, 5, 0.02, { _ => 0.72 }, { _ => 1.09 }, { _, _ => 0.012 })
+            put(mut k, p, .Torso, PAL_SECONDARY, sk, 45.0)
+            p = part()
+            for i in 0i32..3i32 {
+                let y = 0.82 + i.to_f32() * 0.09
+                add_tube(mut p, [torso_pt(-0.17, y - 0.018, 0.030), torso_pt(0.0, y, 0.036), torso_pt(0.17, y + 0.018, 0.030)], [0.015, 0.015, 0.015], 6, 1.0)
+            }
+            put(mut k, p, .Torso, PAL_LEATHER, sk, 60.0)
+        }
+    }
+    belt(mut k)
+}
+
+/// Skin with muscle, a paler front for scaled ones, and a cloth round the hips.
+priv fn bare_body(mut k: Maker, l: LookSpec) {
+    let sk = torso_skin()
+    let p = part()
+    if l.mesh_style == "wrapped" {
+        wraps(mut k)
+        belt(mut k)
+        return
+    }
+    if is_in(l.head, "lizard|dragon|crocodile|snake|toad|turtle") {
+        // plates down the front
+        for i in 0i32..6i32 {
+            let y = 0.650 + 0.082 * i.to_f32()
+            torso_sheet(mut p, -0.62, 0.62, 10, 1, 0.026, { a => y - 0.040 - 0.018 * bump(a, 0.3) }, { a => y + 0.038 - 0.018 * bump(a, 0.3) }, { _, _ => 0.014 })
+        }
+        put(mut k, p, .Torso, PAL_HAIR, sk, 50.0)
+    } else if l.mesh_style == "bare" {
+        // breast and belly
+        for s in SIDES { add_ball(mut p, torso_pt(s * 0.46, 0.960, -0.088), 0.165, 0.115, 0.115, 18, 12) }
+        add_ball(mut p, torso_pt(0.0, 0.745, -0.130), 0.270, 0.175, 0.160, 20, 12)
+        put(mut k, p, .Torso, PAL_SKIN, sk, 60.0)
+        p = part()
+        add_ball(mut p, torso_pt(0.0, 0.715, 0.028), 0.014, 0.018, 0.010, 7, 5)
+        put(mut k, p, .Torso, PAL_LIP, sk, 60.0)
+    } else {
+        fur(mut k, l)
+    }
+    if l.lower == "legs" {
+        p = part()
+        torso_sheet(mut p, 0.0, TAU, 44, 3, 0.03, { a => 0.300 + (if l.torn || l.mesh_style == "bare" { torn(a) * 0.9 } else { 0.05 * std.f32.abs(std.f32.sin(a * 2.0)) }) }, { _ => 0.58 }, { a, v => 0.014 + (1.0 - v) * (0.052 + 0.012 * std.f32.cos(a * 7.0)) })
+        put(mut k, p, .Torso, PAL_CLOTH, rigid(B_HIPS), 45.0)
+    }
+    belt(mut k)
+    if l.pauldrons != "none" {
+        // a strap over the breast carries them
+        p = part()
+        let line: Vec<V3> = []
+        for i in 0i32..9i32 {
+            let t = i.to_f32() / 8.0
+            line.push(torso_pt(lerp(0.95, -1.05, t), lerp(1.10, 0.66, t), 0.022))
+        }
+        add_tube(mut p, line.view_of(), [0.030, 0.034, 0.034, 0.034, 0.034, 0.034, 0.034, 0.034, 0.030], 8, 1.0)
+        put(mut k, p, .Torso, PAL_LEATHER, sk, 50.0)
+    }
+}
+
+priv fn belt(mut k: Maker) {
+    let p = part()
+    torso_sheet(mut p, 0.0, TAU, 32, 1, 0.05, { _ => 0.515 }, { _ => 0.625 }, { _, _ => 0.032 })
+    put(mut k, p, .Torso, PAL_LEATHER, rigid(B_HIPS), 45.0)
+    // buckle: a frame with its tongue
+    let f = torso_pt(0.0, 0.57, 0.045)
+    p = part()
+    add_box(mut p, v3(-0.082, 0.57, f.z), 0.018, 0.075, 0.020, 0.008)
+    add_box(mut p, v3(0.082, 0.57, f.z), 0.018, 0.075, 0.020, 0.008)
+    add_box(mut p, v3(0.0, 0.627, f.z), 0.082, 0.018, 0.020, 0.008)
+    add_box(mut p, v3(0.0, 0.513, f.z), 0.082, 0.018, 0.020, 0.008)
+    add_box(mut p, v3(0.030, 0.57, f.z + 0.004), 0.050, 0.012, 0.014, 0.005)
+    put(mut k, p, .Torso, PAL_TRIM, rigid(B_HIPS), 40.0)
+    // pouch at the right hip, with a flap
+    let from = p.p.len()
+    p = part()
+    add_loft(mut p, [ring(-0.085, 0.060, 0.035, 0.035), ring(-0.06, 0.075, 0.05, 0.05), ring(0.05, 0.070, 0.045, 0.045), ring(0.07, 0.055, 0.03, 0.03)], 12, 1, 3.6)
+    add_box(mut p, v3(0.0, 0.035, 0.012), 0.078, 0.042, 0.048, 0.014)
+    let q = torso_pt(-0.85, 0.525, 0.075)
+    move_part(mut p, 0u64, m4_trs(q, q_euler(0.0, -0.75, 0.0), v3(1.0, 1.0, 1.0)))
+    let _ = from
+    put(mut k, p, .Torso, PAL_LEATHER, rigid(B_HIPS), 45.0)
+    p = part()
+    add_ball(mut p, v3_add(q, v3(-0.043, 0.012, 0.046)), 0.016, 0.016, 0.012, 8, 5)
+    put(mut k, p, .Torso, PAL_TRIM, rigid(B_HIPS), 60.0)
+}
+
+// ---- arms: made along +X in the T-pose, the axis at the height of the shoulder
+
+priv fn arm_skin(right: bool) -> Skin {
+    let d = v3(if right { -1.0 } else { 1.0 }, 0.0, 0.0)
+    if right { chain3(v3_zero(), d, B_UPPERARM_R, B_LOWERARM_R, B_HAND_R, 0.454, 0.735, 0.075) } else { chain3(v3_zero(), d, B_UPPERARM_L, B_LOWERARM_L, B_HAND_L, 0.454, 0.735, 0.075) }
+}
+
+/// A sleeve: rings of (x, half height, half depth) along the arm.
+priv fn add_sleeve(mut p: Part, rs: [[f32; 3]], segs: i32, sub: i32) {
+    let from = p.p.len()
+    let rows: Vec<Ring> = []
+    for r in rs { rows.push(ring(r[0], r[1], r[2], r[2])) }
+    add_loft(mut p, rows.view_of(), segs, sub, 2.4)
+    for i in from..p.p.len() {
+        let q = p.p[i]
+        p.p[i] = v3(q.y, BASE_ARM_Y + q.x, q.z)
+    }
+}
+
+priv fn sleeves(mut k: Maker, pal: u32, crease: f32, rs: [[f32; 3]], segs: i32, sub: i32) {
+    put_pair(mut k, .ArmL, .ArmR, pal, arm_skin(false), arm_skin(true), crease, { mut p => add_sleeve(mut p, rs, segs, sub) })
+}
+
+/// Starts and ends a group of vertices that gets a bone of its own; `at` is its joint in base units.
+pub fn group_from(k: Maker) -> u64 { k.m.verts.len() }
+
+pub fn group_to(mut k: Maker, name: str, parent: u64, zone: Zone, at: V3, from: u64) {
+    k.m.groups.push(Group { name: name.clone(), parent, at: v3_mul(warp(k.at.body, zone, at), k.at.scale), from, to: k.m.verts.len() })
+}
+
+pub const KNUCKLE_X: f32 = 0.922
+pub const FINGER_X: f32 = 1.000
+
+/// A palm, four fingers of two joints and a thumb, made flat and open. `r` is how thick the fingers are, `back` a swatch for a
+/// plate on the back of the hand, `nails` for claws; NOTHING leaves them out.
+pub fn hands(mut k: Maker, pal: u32, palm: u32, r: f32, back: u32, nails: u32) {
+    let y = BASE_ARM_Y + 0.022
+    for s in SIDES {
+        let zone: Zone = if s > 0.0 { .ArmL } else { .ArmR }
+        let hand = if s > 0.0 { B_HAND_L } else { B_HAND_R }
+        let tag = if s > 0.0 { "l" } else { "r" }
+        let sk = rigid(hand)
+        let p = part()
+        add_body(mut p, [seg(0.0, 0.0, 0.0, 0.070, 0.066), seg(0.0, 0.0, 0.035, 0.090, 0.072), seg(0.0, 0.0, 0.110, 0.104, 0.068), seg(0.0, 0.0, 0.170, 0.100, 0.052), seg(0.0, 0.0, 0.198, 0.080, 0.030)], 16, 3, 2.7)
+        for i in 0u64..p.p.len() {
+            let q = p.p[i]
+            p.p[i] = v3(s * (0.735 + q.z), y + q.y, q.x)
+        }
+        put(mut k, p, zone, palm, sk, 55.0)
+        if back != NOTHING {
+            p = part()
+            add_box(mut p, v3(s * 0.838, y + 0.062, 0.0), 0.066, 0.024, 0.092, 0.016)
+            put(mut k, p, zone, back, sk, 40.0)
+        }
+        // the outer fingers are shorter
+        let from = group_from(k)
+        p = part()
+        for i in 0i32..4i32 {
+            let z = (i.to_f32() - 1.5) * 0.052
+            add_limb(mut p, [v3(s * (KNUCKLE_X - 0.022), y, z), v3(s * (KNUCKLE_X + 0.028), y + 0.006, z * 1.03), v3(s * (FINGER_X + 0.010), y, z * 1.05)], [r * 0.92, r * 1.08, r * 0.96], 10, 2)
+        }
+        put(mut k, p, zone, pal, sk, 55.0)
+        group_to(mut k, "fingers.$tag", hand, zone, v3(s * KNUCKLE_X, y - 0.012, 0.0), from)
+        from = group_from(k)
+        p = part()
+        let claws = part()
+        for i in 0i32..4i32 {
+            let z = (i.to_f32() - 1.5) * 0.0545
+            let long: f32 = if i == 0 { 0.050 } else if i == 3 { 0.060 } else { 0.070 }
+            add_limb(mut p, [v3(s * (FINGER_X - 0.012), y, z), v3(s * (FINGER_X + long * 0.60), y - 0.002, z), v3(s * (FINGER_X + long), y - 0.005, z)], [r * 0.95, r * 0.92, r * 0.42], 10, 2)
+            if nails != NOTHING { add_claw(mut claws, v3(s * (FINGER_X + long * 0.82), y, z), v3(s * (FINGER_X + long + 0.105), y - 0.030, z), r * 0.72, v3(0.0, 0.020, 0.0)) }
+        }
+        put(mut k, p, zone, pal, sk, 55.0)
+        if nails != NOTHING { put(mut k, claws, zone, nails, sk, 45.0) }
+        group_to(mut k, "fingertips.$tag", hand, zone, v3(s * FINGER_X, y - 0.012, 0.0), from)
+        from = group_from(k)
+        p = part()
+        add_limb(mut p, [v3(s * 0.785, y - 0.022, 0.062), v3(s * 0.845, y - 0.046, 0.122), v3(s * 0.905, y - 0.068, 0.126), v3(s * 0.942, y - 0.080, 0.108)], [r * 1.15, r * 1.28, r * 1.12, r * 0.55], 10, 3)
+        put(mut k, p, zone, pal, sk, 55.0)
+        group_to(mut k, "thumb.$tag", hand, zone, v3(s * 0.790, y - 0.025, 0.070), from)
+    }
+}
+
+priv fn arms(mut k: Maker, l: LookSpec) {
+    let style = l.mesh_style
+    let nails = if has_claws(l) && l.lower == "legs" { PAL_BONE } else { NOTHING }
+    if is_in(style, "bare|fur|wrapped") {
+        // shoulder, upper arm, elbow, forearm
+        sleeves(mut k, PAL_SKIN, 60.0, [[0.12, 0.090, 0.090], [0.19, 0.122, 0.124], [0.31, 0.112, 0.112], [0.45, 0.086, 0.086], [0.57, 0.104, 0.104], [0.70, 0.078, 0.078], [0.74, 0.070, 0.070]], 16, 3)
+        if style == "bare" { sleeves(mut k, PAL_LEATHER, 42.0, [[0.600, 0.096, 0.096], [0.608, 0.112, 0.112], [0.700, 0.098, 0.098], [0.708, 0.080, 0.080]], 14, 1) }
+        if style == "wrapped" { hands(mut k, PAL_LEATHER, PAL_LEATHER, 0.029, NOTHING, nails) } else { hands(mut k, PAL_SKIN, PAL_SKIN, 0.030, NOTHING, nails) }
+        return
+    }
+    if style == "armored" {
+        sleeves(mut k, PAL_SECONDARY, 50.0, [[0.12, 0.085, 0.085], [0.18, 0.112, 0.115], [0.32, 0.112, 0.112], [0.44, 0.098, 0.098], [0.56, 0.100, 0.100], [0.70, 0.080, 0.080]], 14, 2)
+        // strap round the upper arm, elbow plate, gauntlet that widens to its cuff
+        sleeves(mut k, PAL_LEATHER, 45.0, [[0.355, 0.118, 0.118], [0.365, 0.128, 0.128], [0.405, 0.126, 0.126], [0.415, 0.114, 0.114]], 14, 1)
+        put_pair(mut k, .ArmL, .ArmR, PAL_METAL, chain2(v3_zero(), v3(1.0, 0.0, 0.0), B_UPPERARM_L, B_LOWERARM_L, 0.454, 0.03), chain2(v3_zero(), v3(-1.0, 0.0, 0.0), B_UPPERARM_R, B_LOWERARM_R, 0.454, 0.03), 45.0, { mut p => add_ball(mut p, v3(0.462, BASE_ARM_Y, -0.045), 0.075, 0.090, 0.088, 10, 7) })
+        sleeves(mut k, PAL_METAL, 40.0, [[0.520, 0.118, 0.120], [0.530, 0.142, 0.146], [0.560, 0.138, 0.142], [0.660, 0.112, 0.114], [0.735, 0.104, 0.104], [0.750, 0.088, 0.088]], 16, 1)
+        hands(mut k, PAL_METAL, PAL_SECONDARY, 0.031, PAL_METAL, nails)
+        return
+    }
+    if style == "plate" { return plate_arms(mut k, l) }
+    if style == "suit" {
+        sleeves(mut k, PAL_SKIN, 60.0, [[0.12, 0.078, 0.078], [0.19, 0.100, 0.102], [0.31, 0.090, 0.090], [0.45, 0.074, 0.074], [0.57, 0.084, 0.084], [0.70, 0.066, 0.066], [0.74, 0.062, 0.062]], 16, 3)
+        hands(mut k, PAL_SKIN, PAL_SKIN, 0.026, NOTHING, nails)
+        return
+    }
+    if style == "robe" {
+        sleeves(mut k, PAL_PRIMARY, 50.0, [[0.12, 0.088, 0.088], [0.18, 0.118, 0.120], [0.34, 0.112, 0.112], [0.48, 0.108, 0.108], [0.62, 0.128, 0.128], [0.70, 0.142, 0.142]], 16, 2)
+        sleeves(mut k, PAL_TRIM, 45.0, [[0.660, 0.140, 0.140], [0.668, 0.156, 0.156], [0.722, 0.160, 0.160], [0.732, 0.140, 0.140], [0.732, 0.080, 0.080]], 16, 1)
+        hands(mut k, PAL_SKIN, PAL_SKIN, 0.029, NOTHING, nails)
+        return
+    }
+    // tunic: short sleeve, bare arm, bracer
+    sleeves(mut k, PAL_SKIN, 50.0, [[0.30, 0.088, 0.088], [0.44, 0.086, 0.086], [0.56, 0.092, 0.092], [0.74, 0.074, 0.074]], 14, 2)
+    sleeves(mut k, PAL_PRIMARY, 50.0, [[0.12, 0.088, 0.088], [0.18, 0.118, 0.120], [0.30, 0.118, 0.118], [0.385, 0.116, 0.116]], 14, 2)
+    sleeves(mut k, PAL_SECONDARY, 45.0, [[0.352, 0.112, 0.112], [0.360, 0.128, 0.128], [0.400, 0.127, 0.127], [0.408, 0.108, 0.108]], 14, 1)
+    sleeves(mut k, PAL_LEATHER, 42.0, [[0.545, 0.108, 0.108], [0.553, 0.122, 0.122], [0.580, 0.120, 0.120], [0.690, 0.100, 0.100], [0.735, 0.102, 0.102], [0.745, 0.086, 0.086]], 14, 1)
+    let glove = if l.pauldrons == "none" && !has_claws(l) { PAL_LEATHER } else { PAL_SKIN }
+    hands(mut k, glove, glove, 0.030, NOTHING, nails)
+}
+
+/// A bent plate over the shoulder, from x0 to x1 along the arm.
+priv fn add_lame(mut p: Part, x0: f32, x1: f32, r: f32, round: f32) {
+    add_shell(mut p, 14, 5, false, 0.03, { u, v =>
+        let a = lerp(-1.95, 1.95, u)
+        let q = r * std.f32.pow(std.f32.sin((0.16 + 0.84 * v) * PI * 0.5), round)
+        v3(lerp(x0, x1, v), BASE_ARM_Y + 0.012 + std.f32.cos(a) * q, std.f32.sin(a) * q * 1.04)
+    })
+}
+
+priv fn pauldrons(mut k: Maker, l: LookSpec) {
+    if l.mesh_style == "plate" && l.pauldrons != "light" { return plate_pauldrons(mut k, l) }
+    let sl = rigid(B_UPPERARM_L)
+    let sr = rigid(B_UPPERARM_R)
+    let big: f32 = if l.pauldrons == "light" { 0.0 } else { 1.0 }
+    let pal = if l.pauldrons == "light" && l.mesh_style != "armored" { PAL_LEATHER } else if l.pauldrons == "spiked" { PAL_SECONDARY } else { PAL_METAL }
+    // the lower shell comes out from under the upper one
+    put_pair(mut k, .ArmL, .ArmR, pal, sl, sr, 42.0, { mut p =>
+        if big > 0.0 { add_lame(mut p, 0.26, 0.475, 0.172, 0.35) }
+        add_lame(mut p, 0.12, 0.335 + 0.03 * big, 0.158 + 0.052 * big, 0.62)
+    })
+    if big > 0.0 {
+        put_pair(mut k, .ArmL, .ArmR, PAL_TRIM, sl, sr, 45.0, { mut p =>
+            add_shell(mut p, 14, 1, false, 0.036, { u, v =>
+                let a = lerp(-1.98, 1.98, u)
+                v3(0.335 + v * 0.036, BASE_ARM_Y + 0.012 + std.f32.cos(a) * 0.224, std.f32.sin(a) * 0.224 * 1.04)
+            })
+        })
+    }
+    if l.pauldrons == "spiked" {
+        put_pair(mut k, .ArmL, .ArmR, PAL_BONE, sl, sr, 45.0, { mut p =>
+            add_tube(mut p, [v3(0.24, 1.29, 0.0), v3(0.27, 1.38, 0.0), v3(0.33, 1.47, 0.0)], [0.055, 0.040, 0.004], 8, 1.0)
+            add_tube(mut p, [v3(0.27, 1.24, 0.13), v3(0.31, 1.31, 0.18), v3(0.37, 1.36, 0.21)], [0.045, 0.032, 0.004], 8, 1.0)
+            add_tube(mut p, [v3(0.27, 1.24, -0.13), v3(0.31, 1.31, -0.18), v3(0.37, 1.36, -0.21)], [0.045, 0.032, 0.004], 8, 1.0)
+        })
+    }
+}
+
+// ---- legs
+
+priv fn leg_skin(right: bool) -> Skin {
+    let o = v3(0.0, 0.55, 0.0)
+    let d = v3(0.0, -1.0, 0.0)
+    if right { chain3(o, d, B_UPPERLEG_R, B_LOWERLEG_R, B_FOOT_R, 0.257, 0.405, 0.05) } else { chain3(o, d, B_UPPERLEG_L, B_LOWERLEG_L, B_FOOT_L, 0.257, 0.405, 0.05) }
+}
+
+priv fn trousers(mut k: Maker, pal: u32, slim: f32) {
+    put_pair(mut k, .LegL, .LegR, pal, leg_skin(false), leg_skin(true), 50.0, { mut p =>
+        add_loft(mut p, [ring_at(0.12, 0.080, 0.080, 0.080, BASE_LEG_X, 0.0), ring_at(0.24, 0.092, 0.092, 0.092, BASE_LEG_X, 0.0), ring_at(0.36, 0.110 * slim, 0.110 * slim, 0.108 * slim, BASE_LEG_X, 0.0), ring_at(0.50, 0.128 * slim, 0.128 * slim, 0.128 * slim, BASE_LEG_X, 0.0), ring_at(0.55, 0.100 * slim, 0.100 * slim, 0.100 * slim, BASE_LEG_X, 0.0)], 14, 2, 2.3)
+    })
+}
+
+priv fn boots(mut k: Maker, pal: u32, sole: u32) {
+    let fl = chain2(v3(0.0, 0.55, 0.0), v3(0.0, -1.0, 0.0), B_LOWERLEG_L, B_FOOT_L, 0.40, 0.035)
+    let fr = chain2(v3(0.0, 0.55, 0.0), v3(0.0, -1.0, 0.0), B_LOWERLEG_R, B_FOOT_R, 0.40, 0.035)
+    put_pair(mut k, .LegL, .LegR, pal, fl, fr, 50.0, { mut p =>
+        // foot and shaft in one: long at the toes, round at the ankle
+        add_loft(mut p, [
+            ring_at(0.030, 0.108, 0.268, 0.122, BASE_LEG_X + 0.004, 0.0), ring_at(0.060, 0.119, 0.288, 0.130, BASE_LEG_X + 0.004, 0.0)
+            ring_at(0.105, 0.114, 0.266, 0.124, BASE_LEG_X + 0.002, 0.0), ring_at(0.148, 0.102, 0.190, 0.110, BASE_LEG_X, 0.0)
+            ring_at(0.190, 0.100, 0.120, 0.106, BASE_LEG_X, 0.0), ring_at(0.250, 0.110, 0.114, 0.112, BASE_LEG_X, 0.0), ring_at(0.275, 0.110, 0.112, 0.112, BASE_LEG_X, 0.0)
+        ], 18, 2, 2.5)
+    })
+    put_pair(mut k, .LegL, .LegR, sole, fl, fr, 45.0, { mut p =>
+        add_loft(mut p, [ring_at(0.0, 0.116, 0.284, 0.128, BASE_LEG_X + 0.004, 0.0), ring_at(0.010, 0.124, 0.296, 0.135, BASE_LEG_X + 0.004, 0.0), ring_at(0.042, 0.124, 0.296, 0.135, BASE_LEG_X + 0.004, 0.0)], 18, 1, 2.5)
+    })
+}
+
+/// Paws, claws or hooves on the ends of bare legs.
+priv fn wild_feet(mut k: Maker, l: LookSpec) {
+    let fl = rigid(B_FOOT_L)
+    let fr = rigid(B_FOOT_R)
+    let x = BASE_LEG_X
+    if l.feet == "hoof" {
+        put_pair(mut k, .LegL, .LegR, PAL_DARK, fl, fr, 45.0, { mut p => add_loft(mut p, [ring_at(0.0, 0.118, 0.175, 0.110, x, 0.02), ring_at(0.014, 0.124, 0.182, 0.116, x, 0.02), ring_at(0.115, 0.092, 0.110, 0.092, x, 0.01), ring_at(0.130, 0.070, 0.080, 0.070, x, 0.0)], 14, 1, 2.4) })
+        put_pair(mut k, .LegL, .LegR, PAL_HAIR, rigid(B_LOWERLEG_L), rigid(B_LOWERLEG_R), 50.0, { mut p =>
+            for i in 0i32..9i32 {
+                let a = i.to_f32() / 9.0 * TAU
+                add_tuft(mut p, v3(x + std.f32.sin(a) * 0.075, 0.205, std.f32.cos(a) * 0.075), v3(std.f32.sin(a) * 0.42, -1.0, std.f32.cos(a) * 0.42), 0.145, 0.046, 0.7)
+            }
+        })
+        return
+    }
+    let claw = l.feet == "claw"
+    put_pair(mut k, .LegL, .LegR, PAL_SKIN, fl, fr, 60.0, { mut p =>
+        add_body(mut p, [seg(x, 0.075, -0.120, 0.055, 0.045), seg(x, 0.085, -0.045, 0.100, 0.080), seg(x, 0.080, 0.080, 0.118, 0.076), seg(x, 0.056, 0.190, 0.118, 0.052), seg(x, 0.045, 0.240, 0.060, 0.030)], 16, 3, 2.6)
+        for i in 0i32..3i32 { add_ball(mut p, v3(x + (i.to_f32() - 1.0) * 0.078, 0.052, if i == 1 { 0.240 } else { 0.215 }), 0.048, 0.050, 0.060, 10, 7) }
+    })
+    put_pair(mut k, .LegL, .LegR, PAL_BONE, fl, fr, 45.0, { mut p =>
+        for i in 0i32..3i32 {
+            let q = v3(x + (i.to_f32() - 1.0) * 0.080, 0.056, if i == 1 { 0.272 } else { 0.246 })
+            add_claw(mut p, q, v3(q.x, 0.006, q.z + (if claw { 0.120 } else { 0.070 })), if claw { 0.032 } else { 0.024 }, v3(0.0, if claw { 0.024 } else { 0.012 }, 0.0))
+        }
+    })
+}
+
+/// Rows of tufts: shoulders, breast, forearms, shins, in the colour of the hair.
+priv fn fur(mut k: Maker, l: LookSpec) {
+    let p = part()
+    for row in 0i32..4i32 {
+        for i in 0i32..15i32 {
+            let a = (i.to_f32() + 0.5 * (row % 2).to_f32()) / 15.0 * TAU
+            let y = 1.160 - 0.085 * row.to_f32()
+            let q = torso_pt(a, y, -0.012)
+            // the breast hangs lower than the back
+            let long = 0.150 + 0.055 * std.f32.max(0.0, std.f32.cos(a))
+            add_tuft(mut p, q, v3(std.f32.sin(a) * 0.62, -1.0, std.f32.cos(a) * 0.62), long, 0.062, 0.6)
+        }
+    }
+    put(mut k, p, .Torso, PAL_HAIR, rigid(B_CHEST), 50.0)
+    put_pair(mut k, .ArmL, .ArmR, PAL_HAIR, arm_skin(false), arm_skin(true), 50.0, { mut p =>
+        for row in 0i32..5i32 {
+            let x = [0.21f32, 0.29, 0.55, 0.62, 0.69][row.to_u64()]
+            let r: f32 = if row < 2 { 0.112 } else { 0.092 }
+            for i in 0i32..8i32 {
+                let a = (i.to_f32() + 0.5 * (row % 2).to_f32()) / 8.0 * TAU
+                add_tuft(mut p, v3(x, BASE_ARM_Y + std.f32.cos(a) * r, std.f32.sin(a) * r), v3(0.95, std.f32.cos(a) * 0.55, std.f32.sin(a) * 0.55), 0.125, 0.044, 0.7)
+            }
+        }
+    })
+    if l.lower != "legs" { return }
+    put_pair(mut k, .LegL, .LegR, PAL_HAIR, leg_skin(false), leg_skin(true), 50.0, { mut p =>
+        for row in 0i32..4i32 {
+            let y = 0.455 - 0.080 * row.to_f32()
+            for i in 0i32..8i32 {
+                let a = (i.to_f32() + 0.5 * (row % 2).to_f32()) / 8.0 * TAU
+                add_tuft(mut p, v3(BASE_LEG_X + std.f32.sin(a) * 0.112, y, std.f32.cos(a) * 0.112), v3(std.f32.sin(a) * 0.45, -1.0, std.f32.cos(a) * 0.45), 0.130, 0.046, 0.7)
+            }
+        }
+    })
+}
+
+/// Strips of linen round everything, a little askew.
+priv fn wraps(mut k: Maker) {
+    let p = part()
+    for i in 0i32..9i32 {
+        let y = 0.465 + 0.082 * i.to_f32()
+        let lean: f32 = if i % 2 == 0 { 0.035 } else { -0.030 }
+        torso_sheet(mut p, 0.0, TAU, 28, 1, 0.022, { a => y - 0.033 + lean * std.f32.sin(a + i.to_f32()) }, { a => y + 0.030 + lean * std.f32.sin(a + i.to_f32()) }, { _, _ => 0.014 + 0.007 * (i % 2).to_f32() })
+    }
+    put(mut k, p, .Torso, PAL_LEATHER, torso_skin(), 50.0)
+    put_pair(mut k, .ArmL, .ArmR, PAL_LEATHER, arm_skin(false), arm_skin(true), 50.0, { mut p =>
+        for i in 0i32..8i32 {
+            let x = 0.185 + 0.072 * i.to_f32()
+            let r = 0.116 - 0.0035 * i.to_f32()
+            add_shell(mut p, 16, 1, true, 0.018, { u, v => v3(x + (v - 0.5) * 0.058 + 0.018 * std.f32.sin(u * TAU + i.to_f32() * 1.7), BASE_ARM_Y + std.f32.cos(u * TAU) * r, std.f32.sin(u * TAU) * r) })
+        }
+        // a loose end
+        add_body(mut p, [seg(0.60, 1.02, 0.02, 0.03, 0.010), seg(0.62, 0.90, 0.05, 0.034, 0.010), seg(0.60, 0.80, 0.03, 0.030, 0.010), seg(0.64, 0.70, 0.05, 0.010, 0.006)], 8, 3, 2.4)
+    })
+    put_pair(mut k, .LegL, .LegR, PAL_LEATHER, leg_skin(false), leg_skin(true), 50.0, { mut p =>
+        for i in 0i32..6i32 {
+            let y = 0.205 + 0.056 * i.to_f32()
+            add_shell(mut p, 16, 1, true, 0.018, { u, v => v3(BASE_LEG_X + std.f32.sin(u * TAU) * (0.112 + 0.004 * i.to_f32()), y + (v - 0.5) * 0.048 + 0.012 * std.f32.sin(u * TAU + i.to_f32() * 2.1), std.f32.cos(u * TAU) * (0.112 + 0.004 * i.to_f32())) })
+        }
+    })
+    p = part()
+    for i in 0i32..9i32 {
+        let y = 1.270 + 0.105 * i.to_f32()
+        // a slit for the eyes
+        if i == 3 { continue }
+        let lean: f32 = if i % 2 == 0 { 0.030 } else { -0.034 }
+        head_sheet(mut p, -PI, PI, 32, 1, 0.024, true, { a => y - 0.046 + lean * std.f32.sin(a + i.to_f32() * 1.3) }, { a => y + 0.044 + lean * std.f32.sin(a + i.to_f32() * 1.3) }, { _, _ => 0.020 + 0.009 * (i % 2).to_f32() })
+    }
+    put(mut k, p, .Head, PAL_LEATHER, head_skin(), 50.0)
+}
+
+priv fn legs(mut k: Maker, l: LookSpec) {
+    let ll = rigid(B_LOWERLEG_L)
+    let lr = rigid(B_LOWERLEG_R)
+    if is_in(l.mesh_style, "bare|fur|wrapped") {
+        trousers(mut k, PAL_SKIN, 1.0)
+        if l.mesh_style != "wrapped" && l.feet != "boots" { wild_feet(mut k, l) } else { boots(mut k, if l.mesh_style == "wrapped" { PAL_SKIN } else { PAL_LEATHER }, if l.mesh_style == "wrapped" { PAL_LEATHER } else { PAL_WOOD }) }
+        return
+    }
+    if l.mesh_style == "suit" {
+        // stockings and slippers
+        put_pair(mut k, .LegL, .LegR, PAL_SECONDARY, leg_skin(false), leg_skin(true), 60.0, { mut p =>
+            add_loft(mut p, [ring_at(0.10, 0.066, 0.070, 0.066, BASE_LEG_X, 0.0), ring_at(0.17, 0.068, 0.070, 0.074, BASE_LEG_X, 0.0), ring_at(0.24, 0.086, 0.082, 0.094, BASE_LEG_X, 0.0), ring_at(0.295, 0.078, 0.082, 0.076, BASE_LEG_X, 0.0), ring_at(0.40, 0.104, 0.106, 0.102, BASE_LEG_X, 0.0), ring_at(0.50, 0.122, 0.122, 0.122, BASE_LEG_X, 0.0), ring_at(0.55, 0.100, 0.100, 0.100, BASE_LEG_X, 0.0)], 16, 3, 2.2)
+        })
+        if l.feet != "boots" { return wild_feet(mut k, l) }
+        put_pair(mut k, .LegL, .LegR, PAL_LEATHER, rigid(B_FOOT_L), rigid(B_FOOT_R), 60.0, { mut p => add_body(mut p, [seg(BASE_LEG_X, 0.070, -0.105, 0.040, 0.045), seg(BASE_LEG_X, 0.072, -0.050, 0.074, 0.070), seg(BASE_LEG_X, 0.070, 0.050, 0.076, 0.066), seg(BASE_LEG_X, 0.044, 0.150, 0.078, 0.044), seg(BASE_LEG_X, 0.034, 0.220, 0.044, 0.030)], 16, 3, 2.4) })
+        return
+    }
+    trousers(mut k, PAL_SECONDARY, if l.mesh_style == "robe" { 0.72 } else { 1.0 })
+    if l.feet != "boots" { wild_feet(mut k, l) }
+    if l.mesh_style == "plate" { return plate_legs(mut k, l) }
+    if l.mesh_style == "armored" {
+        if l.feet == "boots" { boots(mut k, PAL_METAL, PAL_SECONDARY) }
+        put_pair(mut k, .LegL, .LegR, PAL_LEATHER, rigid(B_UPPERLEG_L), rigid(B_UPPERLEG_R), 45.0, { mut p =>
+            add_loft(mut p, [ring_at(0.352, 0.112, 0.112, 0.112, BASE_LEG_X, 0.0), ring_at(0.358, 0.126, 0.126, 0.124, BASE_LEG_X, 0.0), ring_at(0.395, 0.130, 0.130, 0.128, BASE_LEG_X, 0.0), ring_at(0.401, 0.116, 0.116, 0.114, BASE_LEG_X, 0.0)], 14, 1, 2.3)
+        })
+        // greave with a ridge, and a knee plate
+        put_pair(mut k, .LegL, .LegR, PAL_METAL, ll, lr, 40.0, { mut p =>
+            add_shell(mut p, 14, 4, false, 0.022, { u, v =>
+                let a = lerp(-1.7, 1.7, u)
+                let r = 0.122 + 0.022 * v + 0.022 * bump(a, 0.22)
+                v3(BASE_LEG_X + std.f32.sin(a) * r, 0.165 + v * (0.165 + 0.035 * bump(a, 0.6)), std.f32.cos(a) * r)
+            })
+        })
+        return
+    }
+    if l.feet != "boots" { return }
+    boots(mut k, PAL_LEATHER, PAL_WOOD)
+    // turned-over top of the boot
+    put_pair(mut k, .LegL, .LegR, PAL_LEATHER, ll, lr, 45.0, { mut p =>
+        add_loft(mut p, [ring_at(0.232, 0.112, 0.114, 0.112, BASE_LEG_X, 0.0), ring_at(0.240, 0.130, 0.134, 0.130, BASE_LEG_X, 0.0), ring_at(0.290, 0.136, 0.139, 0.136, BASE_LEG_X, 0.0), ring_at(0.300, 0.112, 0.114, 0.112, BASE_LEG_X, 0.0)], 14, 1, 2.3)
+    })
+}
+
+// ---- head and face
+
+priv fn head(mut k: Maker, l: LookSpec) {
+    // beast heads come with the extras
+    if l.head != "human" && l.head != "cyclops" || l.helmet == "warhelm" { return }
+    let sk = head_skin()
+    let p = part()
+    add_shell(mut p, 30, 20, true, 0.02, { u, v => head_pt(u * TAU, v * 11.0, 0.0) })
+    put(mut k, p, .Head, PAL_SKIN, sk, 60.0)
+    if l.eyes != "none" { face(mut k, l) }
+    if l.hair_style != "none" { hair(mut k, l) }
+    if l.beard != "none" { beard(mut k, l) }
+}
+
+/// The eyes are the vertices made since `eyes_from`; `mid` is their middle in base units.
+priv fn close_range(mut k: Maker, mid: V3) {
+    k.m.eyes_to = k.m.verts.len()
+    k.m.eyes_at = v3_mul(warp(k.at.body, .Head, mid), k.at.scale)
+}
+
+priv fn face(mut k: Maker, l: LookSpec) {
+    let sk = head_skin()
+    let wild = l.ears == "goblin" || l.tusks
+    k.m.eyes_from = k.m.verts.len()
+    let p = part()
+    if l.head == "cyclops" {
+        // one, and big
+        add_ball(mut p, v3(0.0, 1.690, 0.405), 0.165, 0.165, 0.090, 22, 14)
+        put(mut k, p, .Head, PAL_WHITE, sk, 60.0)
+        p = part()
+        add_ball(mut p, v3(0.0, 1.685, 0.470), 0.090, 0.092, 0.040, 18, 11)
+        put(mut k, p, .Head, PAL_GLOW, sk, 60.0)
+        p = part()
+        add_ball(mut p, v3(0.0, 1.685, 0.497), 0.044, 0.048, 0.022, 14, 9)
+        put(mut k, p, .Head, PAL_DARK, sk, 60.0)
+        close_range(mut k, v3(0.0, 1.690, 0.42))
+        p = part()
+        add_shell(mut p, 18, 4, false, 0.035, { u, v =>
+            let a = (u * 2.0 - 1.0) * 1.45
+            let b = lerp(0.50, 1.35, v)
+            v3(std.f32.sin(a) * std.f32.cos(b) * 0.186, 1.690 + std.f32.sin(b) * 0.186, 0.405 + std.f32.cos(a) * std.f32.cos(b) * 0.112)
+        })
+        put(mut k, p, .Head, PAL_SKIN, sk, 55.0)
+        p = part()
+    }
+    // eyes: tall dark ovals that sit in the skin
+    for s in SIDES {
+        if l.head == "cyclops" { break }
+        let c = face_pt(s * 0.198, 1.605, -0.012)
+        add_ball(mut p, c, 0.050, 0.068, 0.030, 12, 8)
+    }
+    put(mut k, p, .Head, if l.eyes == "glow" { PAL_GLOW } else { PAL_DARK }, sk, 60.0)
+    if l.eyes == "dark" && l.head != "cyclops" {
+        p = part()
+        for s in SIDES { add_ball(mut p, face_pt(s * 0.198 + 0.014, 1.632, 0.014), 0.013, 0.015, 0.006, 6, 4) }
+        put(mut k, p, .Head, PAL_WHITE, sk, 60.0)
+    }
+    if l.head != "cyclops" { close_range(mut k, v3(0.0, 1.605, 0.41)) }
+    // nose: a wedge, wide at the bottom
+    p = part()
+    let w: f32 = if wild { 1.35 } else { 1.0 }
+    let out: f32 = if wild { 0.115 } else { 0.082 }
+    let drop: f32 = if l.head == "cyclops" { -0.045 } else { 0.0 }
+    let nose_from = p.p.len()
+    add_loft(mut p, [ring_at(1.470, 0.050 * w, 0.040, 0.05, 0.0, 0.440), ring_at(1.492, 0.082 * w, out * 0.92, 0.05, 0.0, 0.440), ring_at(1.530, 0.080 * w, out, 0.05, 0.0, 0.440), ring_at(1.600, 0.050 * w, out * 0.62, 0.05, 0.0, 0.440), ring_at(1.690, 0.030, 0.020, 0.05, 0.0, 0.438)], 10, 2, 2.2)
+    move_part(mut p, nose_from, m4_trs(v3(0.0, drop, 0.0), q_id(), v3(1.0, 1.0, 1.0)))
+    if l.mesh_style != "wrapped" { put(mut k, p, .Head, if wild { PAL_SKIN } else { PAL_BLUSH }, sk, 55.0) }
+    // three mouths: a small crooked smile, its opposite, and an open one; the bones show one of them (creature.blood)
+    let lip = v3_add(face_pt(0.008, 1.412, 0.0), v3(0.0, 0.0, -0.004))
+    for kind in ["smile", "frown", "gape"] {
+        let from = group_from(k)
+        p = part()
+        if kind == "gape" {
+            add_ball(mut p, v3(lip.x, lip.y - 0.006, lip.z - 0.014), 0.082, 0.056, 0.024, 16, 9)
+            put(mut k, p, .Head, PAL_DARK, sk, 60.0)
+            p = part()
+            add_ball(mut p, v3(lip.x, lip.y - 0.038, lip.z - 0.004), 0.050, 0.022, 0.018, 12, 7)
+            put(mut k, p, .Head, PAL_LIP, sk, 60.0)
+            p = part()
+            add_box(mut p, v3(lip.x, lip.y + 0.030, lip.z + 0.002), 0.052, 0.012, 0.010, 0.005)
+            put(mut k, p, .Head, PAL_WHITE, sk, 45.0)
+        } else {
+            let mouth: Vec<V3> = []
+            let bow: f32 = if kind == "smile" { 0.016 } else { -0.018 }
+            for i in 0i32..7i32 {
+                let t = i.to_f32() / 6.0
+                mouth.push(face_pt(lerp(-0.075, 0.092, t), 1.402 + (if kind == "smile" { 0.020 * t } else { 0.012 }) + bow * std.f32.pow(t * 2.0 - 1.0, 2.0), -0.002))
+            }
+            add_tube(mut p, mouth.view_of(), [0.004, 0.010, 0.012, 0.012, 0.011, 0.009, 0.003], 6, 1.0)
+            put(mut k, p, .Head, PAL_LIP, sk, 60.0)
+        }
+        group_to(mut k, kind, B_HEAD, .Head, lip, from)
+    }
+    // brows: low at the nose
+    if l.head != "cyclops" && l.mesh_style != "wrapped" && (l.hair_style != "none" || l.beard != "none" || l.helmet != "bare" || wild) {
+        for s in SIDES {
+            let from = group_from(k)
+            p = part()
+            let line: Vec<V3> = []
+            for i in 0i32..6i32 {
+                let t = i.to_f32() / 5.0
+                line.push(face_pt(s * lerp(0.085, 0.320, t), 1.708 + 0.052 * std.f32.sin(t * 2.3), 0.008))
+            }
+            add_tube(mut p, line.view_of(), [0.022, 0.032, 0.035, 0.032, 0.024, 0.008], 7, 1.0)
+            put(mut k, p, .Head, if wild { PAL_SKIN } else { PAL_HAIR }, sk, 55.0)
+            group_to(mut k, if s > 0.0 { "brow.l" } else { "brow.r" }, B_HEAD, .Head, face_pt(s * 0.20, 1.745, -0.02), from)
+        }
+    }
+    // ears
+    if l.helmet == "greathelm" || l.helmet == "hood" && l.ears == "round" { return }
+    let e = l.ears
+    p = part()
+    for s in SIDES {
+        if e == "none" { break }
+        if e == "round" {
+            let from = p.p.len()
+            add_ball(mut p, v3_zero(), 0.055, 0.128, 0.085, 10, 7)
+            move_part(mut p, from, m4_trs(v3(s * 0.470, 1.520, -0.020), q_euler(0.0, s * -0.35, s * -0.12), v3(1.0, 1.0, 1.0)))
+        } else {
+            let long: f32 = if e == "goblin" { 1.0 } else { 0.42 }
+            let droop: f32 = if e == "goblin" { -0.02 } else { 0.10 }
+            add_tube(mut p, [
+                v3(s * 0.42, 1.52, 0.0), v3(s * 0.50, 1.545, -0.01), v3(s * (0.56 + 0.16 * long), 1.60 + droop, -0.05)
+                v3(s * (0.62 + 0.38 * long), 1.66 + droop * 1.6, -0.12), v3(s * (0.66 + 0.56 * long), 1.70 + droop * 2.0, -0.18)
+            ], [0.075, 0.105, 0.112 + 0.02 * long, 0.070 + 0.01 * long, 0.004], 10, 0.42)
+        }
+    }
+    put(mut k, p, .Head, PAL_SKIN, sk, 55.0)
+    if l.tusks {
+        p = part()
+        for s in SIDES { add_tube(mut p, [face_pt(s * 0.13, 1.375, 0.0), v3(s * 0.150, 1.42, 0.50), v3(s * 0.165, 1.515, 0.505)], [0.034, 0.030, 0.004], 8, 1.0) }
+        put(mut k, p, .Head, PAL_BONE, sk, 50.0)
+    }
+}
+
+/// Where the hair ends, going round the head.
+priv fn hair_line(style: str, a: f32) -> f32 {
+    let x = std.f32.abs(a)
+    // forehead, down in front of the ear, over it, to the neck
+    let fringe = 1.880 + 0.045 * a
+    let side: f32 = if style == "long" { 1.20 } else { 1.640 }
+    let back: f32 = if style == "long" { 1.02 } else { 1.330 }
+    if style == "long" {
+        return lerp(lerp(fringe, side, smoothstep((x - 0.88) / 0.16)), back, smoothstep((x - 1.6) / 0.8))
+    }
+    lerp(lerp(fringe, side, smoothstep((x - 0.90) / 0.22)), back, smoothstep((x - 1.75) / 0.18))
+}
+
+priv fn hair(mut k: Maker, l: LookSpec) {
+    let sk = head_skin()
+    let style = l.hair_style
+    let p = part()
+    let under = l.helmet == "greathelm" || l.helmet == "hood" || l.helmet == "horned" || l.helmet == "wizard_hat"
+    if style == "snakes" {
+        // scales under the snakes
+        head_sheet(mut p, -PI, PI, 36, 10, 0.03, true, { a => hair_line("short", a) + 0.02 }, { _ => 2.3 }, { a, v => 0.016 + 0.008 * std.f32.abs(std.f32.sin(a * 9.0) * std.f32.sin(v * 20.0)) })
+        put(mut k, p, .Head, PAL_HAIR, sk, 40.0)
+        return
+    }
+    if style == "mohawk" {
+        // a row of thick tufts from forehead to neck
+        for i in 0i32..7i32 {
+            let t = i.to_f32() / 6.0
+            let a = lerp(0.62, -1.05, t)
+            let c = v3(0.0, 1.72 + std.f32.cos(a) * 0.43, std.f32.sin(a) * 0.40)
+            let h: f32 = 0.17 + 0.12 * std.f32.sin(t * PI)
+            add_tube(mut p, [c, v3(0.0, c.y + std.f32.cos(a) * h * 0.6, c.z + std.f32.sin(a) * h * 0.55 - 0.02), v3(0.0, c.y + std.f32.cos(a) * h * 1.15, c.z + std.f32.sin(a) * h - 0.09)], [0.105, 0.085, 0.006], 8, 1.0)
+        }
+        if !under { put(mut k, p, .Head, PAL_HAIR, sk, 48.0) }
+        return
+    }
+    // one cap with a sweep: fuller at the top and on the side the parting leaves
+    let full: f32 = if under { 0.10 } else { 1.0 }
+    head_sheet(mut p, -PI, PI, 44, 12, 0.04, true, { a => hair_line(style, a) }, { _ => 2.3 }, { a, v =>
+        let front = bump(a, 1.0) * std.f32.sin(clamp01(v * 1.5) * PI)
+        let lock = std.f32.abs(std.f32.sin(a * 4.5 + 1.2 * v)) * (if style == "long" { 0.026 } else { 0.012 }) * (1.0 - v * 0.8)
+        0.014 + (0.022 + 0.026 * smoothstep(v * 2.0) + front * 0.016 + lock + (if style == "long" { 0.034 * (1.0 - v) } else { 0.0 })) * full
+    })
+    put(mut k, p, .Head, PAL_HAIR, sk, 48.0)
+    if under { return }
+    p = part()
+    if style == "short" || style == "ponytail" || style == "bun" {
+        // the lock that is combed over the forehead
+        add_tube(mut p, [v3(0.20, 2.19, -0.12), v3(0.17, 2.245, 0.14), v3(0.06, 2.205, 0.385), v3(-0.13, 2.080, 0.495), v3(-0.31, 1.935, 0.455), v3(-0.43, 1.840, 0.330)], [0.06, 0.120, 0.138, 0.122, 0.085, 0.008], 10, 0.80)
+        add_tube(mut p, [v3(0.22, 2.17, -0.10), v3(0.28, 2.205, 0.13), v3(0.345, 2.085, 0.345), v3(0.425, 1.925, 0.350), v3(0.480, 1.800, 0.230)], [0.05, 0.100, 0.108, 0.080, 0.006], 10, 0.80)
+        add_tube(mut p, [v3(-0.05, 2.20, -0.20), v3(-0.16, 2.225, 0.02), v3(-0.33, 2.115, 0.215), v3(-0.46, 1.925, 0.200), v3(-0.505, 1.780, 0.080)], [0.05, 0.110, 0.110, 0.080, 0.006], 10, 0.80)
+    }
+    if style == "bun" {
+        add_ball(mut p, v3(0.0, 2.235, -0.235), 0.180, 0.165, 0.180, 18, 12)
+        add_tube(mut p, [v3(0.17, 2.18, -0.17), v3(0.0, 2.205, -0.045), v3(-0.17, 2.18, -0.17), v3(0.0, 2.145, -0.375), v3(0.17, 2.18, -0.17)], [0.050, 0.055, 0.050, 0.055, 0.050], 8, 1.0)
+    }
+    if style == "ponytail" {
+        add_tube(mut p, [v3(0.0, 2.02, -0.42), v3(0.0, 2.05, -0.60), v3(0.0, 1.88, -0.74), v3(0.0, 1.58, -0.76), v3(0.0, 1.30, -0.66)], [0.07, 0.115, 0.135, 0.105, 0.008], 10, 1.0)
+    }
+    if style == "long" {
+        for s in SIDES {
+            // from the parting over the temple, and one more behind it to the shoulder
+            add_tube(mut p, [v3(s * 0.04, 2.20, 0.10), v3(s * 0.09, 2.185, 0.345), v3(s * 0.255, 2.050, 0.490), v3(s * 0.425, 1.830, 0.415), v3(s * 0.515, 1.530, 0.290), v3(s * 0.500, 1.260, 0.285), v3(s * 0.430, 1.060, 0.300)], [0.050, 0.110, 0.118, 0.108, 0.104, 0.082, 0.006], 10, 0.72)
+            add_tube(mut p, [v3(s * 0.10, 2.22, -0.10), v3(s * 0.32, 2.150, 0.080), v3(s * 0.520, 1.880, 0.080), v3(s * 0.570, 1.500, 0.040), v3(s * 0.530, 1.180, 0.050), v3(s * 0.450, 0.960, 0.110)], [0.050, 0.120, 0.120, 0.118, 0.100, 0.006], 10, 0.72)
+        }
+    }
+    put(mut k, p, .Head, PAL_HAIR, sk, 50.0)
+    if style == "ponytail" {
+        p = part()
+        add_tube(mut p, [v3(0.0, 2.030, -0.47), v3(0.0, 2.042, -0.54)], [0.10, 0.10], 10, 1.0)
+        put(mut k, p, .Head, PAL_CLOTH, sk, 45.0)
+    }
+}
+
+priv fn beard(mut k: Maker, l: LookSpec) {
+    let sk = head_skin()
+    let long = l.beard != "short"
+    let p = part()
+    add_shell(mut p, 26, 7, false, 0.05, { u, v =>
+        let a = lerp(-1.42, 1.42, u)
+        let mid = bump(a, 0.62)
+        // points at the lower edge, and room for the mouth at the upper one
+        let tuft = 0.030 * std.f32.abs(std.f32.sin(a * 5.2))
+        let low = (if long { 1.235 - 0.215 * mid } else { 1.262 - 0.035 * mid }) - tuft
+        let high = 1.615 - 0.235 * bump(a, 0.55)
+        let y = lerp(low, high, v)
+        let q = head_pt(a, head_t(std.f32.max(y, 1.31)), 0.0)
+        let grow = (if long { 0.105 } else { 0.060 }) * std.f32.sin((0.18 + 0.72 * (1.0 - v)) * PI) + 0.014
+        let d = v3_norm(v3(q.x, 0.0, q.z))
+        v3(q.x + d.x * grow, y, q.z + d.z * grow + (if y < 1.31 { (1.31 - y) * 0.10 } else { 0.0 }))
+    })
+    // moustache
+    for s in SIDES {
+        add_tube(mut p, [face_pt(0.0, 1.445, 0.020), face_pt(s * 0.085, 1.455, 0.034), face_pt(s * 0.185, 1.415, 0.032), face_pt(s * 0.265, 1.345, 0.010)], [0.034, 0.046, 0.036, 0.004], 8, 1.0)
+    }
+    if l.beard == "braided" {
+        for s in SIDES {
+            for i in 0i32..4i32 {
+                let y = 1.075 - i.to_f32() * 0.075
+                add_ball(mut p, v3(s * 0.120, y, 0.520 - i.to_f32() * 0.006), 0.060 - i.to_f32() * 0.006, 0.050, 0.058 - i.to_f32() * 0.006, 8, 6)
+            }
+        }
+    }
+    put(mut k, p, .Head, PAL_HAIR, sk, 42.0)
+    if l.beard == "braided" {
+        p = part()
+        for s in SIDES { add_tube(mut p, [v3(s * 0.120, 0.825, 0.500), v3(s * 0.120, 0.770, 0.500)], [0.052, 0.052], 10, 1.0) }
+        put(mut k, p, .Head, PAL_TRIM, sk, 45.0)
+    }
+}
+
+// ---- helmets, hoods, hats
+
+priv fn great_rim(a: f32) -> f32 {
+    let x = std.f32.abs(a)
+    lerp(1.90, 1.205 - 0.03 * smoothstep(x - 2.0), smoothstep((x - 0.96) / 0.16))
+}
+priv fn horned_rim(a: f32) -> f32 { 1.80 - 0.10 * smoothstep((std.f32.abs(a) - 1.0) / 1.2) }
+priv fn hood_rim(a: f32) -> f32 {
+    let x = std.f32.abs(a)
+    lerp(1.905 - 0.10 * x * x, 1.215, smoothstep((x - 0.80) / 0.22))
+}
+priv fn visor_off(a: f32, v: f32) -> f32 { 0.135 + 0.050 * bump(a, 0.12) + 0.045 * v }
+/// A torn edge.
+pub fn torn(a: f32) -> f32 { 0.055 * std.f32.abs(std.f32.sin(a * 4.5 + 0.6)) + 0.030 * std.f32.abs(std.f32.sin(a * 7.0)) }
+
+priv fn helmet(mut k: Maker, l: LookSpec) {
+    let sk = head_skin()
+    let h = l.helmet
+    if h == "warhelm" { return warhelm(mut k, l) }
+    let p = part()
+    if h == "greathelm" {
+        // skull piece, open at the face
+        head_sheet(mut p, -PI, PI, 80, 12, 0.05, true, { a => great_rim(a) }, { _ => 2.3 }, { a, v => 0.075 + 0.028 * (1.0 - v) * smoothstep((std.f32.abs(a) - 2.0) / 0.8) })
+        put(mut k, p, .Head, PAL_METAL, sk, 40.0)
+        // chin guard, pulled forward to an edge in the middle
+        p = part()
+        head_sheet(mut p, -1.30, 1.30, 26, 5, 0.05, false, { _ => 1.235 }, { a => 1.375 + 0.235 * smoothstep(std.f32.abs(a) / 1.15) }, { a, v => 0.105 + 0.045 * bump(a, 0.16) + 0.02 * std.f32.sin(v * PI) })
+        put(mut k, p, .Head, PAL_METAL, sk, 38.0)
+        // raised visor: a point over the nose, a crest above the brow
+        p = part()
+        head_sheet(mut p, -1.32, 1.32, 32, 6, 0.045, false, { a => 1.745 + 0.150 * smoothstep(std.f32.abs(a) / 0.95) }, { a => 2.150 - 0.170 * smoothstep(std.f32.abs(a) / 1.30) }, { a, v => visor_off(a, v) })
+        put(mut k, p, .Head, PAL_METAL, sk, 34.0)
+        // breathing slits in it
+        p = part()
+        for i in [-2.0f32, -1.0, 1.0, 2.0] {
+            let a = i * 0.235
+            let q0 = head_pt(a, head_t(1.905), visor_off(a, 0.30) + 0.004)
+            let q1 = head_pt(a, head_t(2.080 - 0.03 * std.f32.abs(i)), visor_off(a, 0.80) + 0.004)
+            add_tube(mut p, [q0, v3_lerp(q0, q1, 0.18), v3_lerp(q0, q1, 0.82), q1], [0.004, 0.030, 0.030, 0.004], 6, 1.0)
+        }
+        put(mut k, p, .Head, PAL_DARK, sk, 40.0)
+        // hinges
+        p = part()
+        for s in SIDES { add_ball(mut p, head_pt(s * 1.36, head_t(1.86), 0.130), 0.045, 0.062, 0.062, 10, 6) }
+        put(mut k, p, .Head, PAL_TRIM, sk, 50.0)
+        // plume from the crown to the neck
+        p = part()
+        for i in 0i32..6i32 {
+            let t = i.to_f32() / 5.0
+            let a = lerp(0.42, -1.15, t)
+            let c = v3(0.0, 1.74 + std.f32.cos(a) * 0.54, std.f32.sin(a) * 0.52)
+            let up: f32 = 0.155 + 0.09 * std.f32.sin(t * 2.6)
+            add_tube(mut p, [c, v3(0.0, c.y + std.f32.cos(a) * up * 0.7, c.z + std.f32.sin(a) * up * 0.7 - 0.02), v3(0.0, c.y + std.f32.cos(a) * up * 1.25, c.z + std.f32.sin(a) * up * 1.2 - 0.10), v3(0.0, c.y + std.f32.cos(a) * up * 1.45 - 0.03, c.z + std.f32.sin(a) * up * 1.4 - 0.25)], [0.070, 0.088, 0.064, 0.004], 9, 1.0)
+        }
+        put(mut k, p, .Head, PAL_CLOTH, sk, 48.0)
+    } else if h == "horned" {
+        head_sheet(mut p, -PI, PI, 36, 8, 0.05, true, { a => horned_rim(a) }, { _ => 2.3 }, { _, _ => 0.082 })
+        put(mut k, p, .Head, PAL_METAL, sk, 42.0)
+        p = part()
+        head_sheet(mut p, -PI, PI, 36, 1, 0.065, true, { a => horned_rim(a) - 0.035 }, { a => horned_rim(a) + 0.060 }, { _, _ => 0.110 })
+        // band over the crown, from front to back
+        add_shell(mut p, 20, 1, false, 0.05, { u, v =>
+            let t = std.f32.abs(u * 2.0 - 1.0)
+            let q = head_pt(if u < 0.5 { PI } else { 0.0 }, lerp(11.0, head_t(1.84), t), 0.112)
+            v3((v - 0.5) * 0.13, q.y, if t < 0.02 { 0.0 } else { q.z })
+        })
+        // nose guard
+        let from = p.p.len()
+        add_plate(mut p, [v2(-0.050, 1.83), v2(-0.058, 1.62), v2(0.0, 1.545), v2(0.058, 1.62), v2(0.050, 1.83)], 0.028, 0.016, 0.80)
+        move_part(mut p, from, m4_trs(v3(0.0, 0.0, 0.565), q_id(), v3(1.0, 1.0, 1.0)))
+        put(mut k, p, .Head, PAL_TRIM, sk, 42.0)
+        p = part()
+        for i in 0i32..10i32 {
+            let a = (i.to_f32() + 0.5) / 10.0 * TAU - PI
+            add_ball(mut p, head_pt(a, head_t(horned_rim(a) + 0.012), 0.116), 0.022, 0.022, 0.022, 7, 5)
+        }
+        put(mut k, p, .Head, PAL_METAL, sk, 60.0)
+        big_horns(mut k, 1.0)
+    } else if h == "hood" {
+        // open oval in front, a point that falls back
+        head_sheet(mut p, -PI, PI, 72, 12, 0.055, true, { a => hood_rim(a) }, { _ => 2.3 }, { a, v =>
+            let x = std.f32.abs(a)
+            0.085 + 0.065 * bump(a, 0.9) * (1.0 - v) + 0.035 * bump(x - 1.0, 0.35) * (1.0 - v) + 0.020 * v
+        })
+        for i in 0u64..p.p.len() {
+            // pull the crown up and back into its tip
+            let q = p.p[i]
+            let t = smoothstep((q.y - 1.95) / 0.40)
+            p.p[i] = v3(q.x * (1.0 - 0.42 * t), q.y + 0.10 * t, q.z * (1.0 - 0.15 * t) - 0.17 * t * t)
+        }
+        put(mut k, p, .Head, PAL_CLOTH, sk, 40.0)
+        p = part()
+        add_tube(mut p, [v3(0.0, 2.27, -0.10), v3(0.0, 2.31, -0.34), v3(0.0, 2.24, -0.56), v3(0.0, 2.10, -0.70)], [0.10, 0.150, 0.085, 0.006], 10, 0.8)
+        put(mut k, p, .Head, PAL_CLOTH, sk, 50.0)
+        // the hood goes on round the chin and lies on the shoulders
+        p = part()
+        head_sheet(mut p, -1.10, 1.10, 20, 3, 0.05, false, { _ => 1.225 }, { a => 1.290 + 0.10 * smoothstep((std.f32.abs(a) - 0.45) / 0.6) }, { _, _ => 0.105 })
+        put(mut k, p, .Head, PAL_CLOTH, sk, 45.0)
+        p = part()
+        add_shell(mut p, 32, 4, true, 0.04, { u, v =>
+            let a = u * TAU
+            let r = lerp(0.415, 0.285, v)
+            let dip = 0.150 * bump(std.f32.sin(a * 0.5), 0.22) + 0.018 * std.f32.cos(a * 6.0)
+            let c = squircle(a, r * 1.08, r * 0.98, r * 0.96, 2.3)
+            v3(c.x, lerp(1.015 - dip, 1.245, v), c.y)
+        })
+        put(mut k, p, .Torso, PAL_CLOTH, rigid(B_CHEST), 45.0)
+    } else if h == "crown" {
+        // band with seven points, a jewel in front
+        add_shell(mut p, 56, 2, true, 0.045, { u, v =>
+            let a = u * TAU
+            let saw = std.f32.abs(std.f32.fract(a / TAU * 7.0 + 0.5) * 2.0 - 1.0)
+            let y = 1.985 + v * (0.105 + 0.215 * std.f32.pow(saw, 1.25))
+            let r = 0.535 + 0.045 * v
+            let c = squircle(a, r, r * 0.97, r * 0.97, 2.5)
+            v3(c.x, y, c.y)
+        })
+        put(mut k, p, .Head, PAL_TRIM, sk, 30.0)
+        p = part()
+        head_sheet(mut p, -PI, PI, 32, 1, 0.05, true, { _ => 1.960 }, { _ => 2.020 }, { _, _ => 0.108 })
+        put(mut k, p, .Head, PAL_TRIM, sk, 45.0)
+        p = part()
+        add_ball(mut p, v3(0.0, 2.045, 0.560), 0.046, 0.060, 0.030, 6, 4)
+        put(mut k, p, .Head, PAL_GLOW, sk, 20.0)
+    } else if h == "wizard_hat" {
+        // wide brim with a wave, bent cone
+        let tilt = m4_trs(v3(0.0, 1.93, -0.02), q_euler(-0.10, 0.0, 0.0), v3(1.0, 1.0, 1.0))
+        add_shell(mut p, 40, 5, true, 0.045, { u, v =>
+            let a = u * TAU
+            let r = lerp(1.02, 0.50, v)
+            let wave = (1.0 - v) * (0.045 * std.f32.cos(a * 2.0) + 0.03 * std.f32.sin(a * 3.0 + 0.5) - 0.045)
+            v3(std.f32.sin(a) * r, 0.02 + wave + 0.03 * v, std.f32.cos(a) * r)
+        })
+        add_loft(mut p, [ring(0.0, 0.545, 0.545, 0.545), ring_at(0.13, 0.515, 0.515, 0.515, 0.0, 0.0), ring_at(0.38, 0.330, 0.330, 0.330, 0.0, -0.03), ring_at(0.62, 0.215, 0.215, 0.215, 0.02, -0.09), ring_at(0.80, 0.135, 0.135, 0.135, 0.07, -0.20), ring_at(0.88, 0.070, 0.070, 0.070, 0.13, -0.34), ring_at(0.875, 0.012, 0.012, 0.012, 0.17, -0.44)], 20, 2, 2.0)
+        move_part(mut p, 0u64, tilt)
+        put(mut k, p, .Head, PAL_CLOTH, sk, 45.0)
+        p = part()
+        add_loft(mut p, [ring(0.055, 0.530, 0.530, 0.530), ring(0.065, 0.562, 0.562, 0.562), ring(0.175, 0.528, 0.528, 0.528), ring(0.185, 0.480, 0.480, 0.480)], 22, 1, 2.0)
+        move_part(mut p, 0u64, tilt)
+        put(mut k, p, .Head, PAL_LEATHER, sk, 45.0)
+        p = part()
+        add_box(mut p, v3(-0.085, 0.122, 0.552), 0.020, 0.082, 0.020, 0.008)
+        add_box(mut p, v3(0.085, 0.122, 0.552), 0.020, 0.082, 0.020, 0.008)
+        add_box(mut p, v3(0.0, 0.184, 0.538), 0.085, 0.020, 0.020, 0.008)
+        add_box(mut p, v3(0.0, 0.060, 0.560), 0.085, 0.020, 0.020, 0.008)
+        move_part(mut p, 0u64, tilt)
+        put(mut k, p, .Head, PAL_TRIM, sk, 40.0)
+    }
+}
+
+priv fn big_horns(mut k: Maker, size: f32) {
+    let sk = head_skin()
+    let p = part()
+    for s in SIDES {
+        add_tube(mut p, [v3(s * 0.46, 1.98, 0.0), v3(s * 0.64, 2.02, 0.01), v3(s * (0.64 + 0.17 * size), 2.14, 0.03), v3(s * (0.64 + 0.21 * size), 2.32, 0.06), v3(s * (0.64 + 0.13 * size), 2.46 + 0.06 * size, 0.09)], [0.115, 0.108, 0.088, 0.055, 0.004], 10, 1.0)
+    }
+    put(mut k, p, .Head, PAL_BONE, sk, 50.0)
+    p = part()
+    for s in SIDES { add_tube(mut p, [v3(s * 0.555, 2.000, 0.004), v3(s * 0.625, 2.016, 0.009)], [0.130, 0.126], 10, 1.0) }
+    put(mut k, p, .Head, PAL_TRIM, sk, 45.0)
+}
+
+priv fn horns(mut k: Maker, l: LookSpec) {
+    let p = part()
+    let bull = l.horns == "bull"
+    for s in SIDES {
+        if bull {
+            add_tube(mut p, [v3(s * 0.36, 2.02, 0.10), v3(s * 0.58, 2.06, 0.13), v3(s * 0.74, 2.16, 0.22), v3(s * 0.76, 2.32, 0.34)], [0.10, 0.090, 0.066, 0.004], 9, 1.0)
+        } else {
+            add_tube(mut p, [v3(s * 0.22, 2.12, 0.20), v3(s * 0.28, 2.30, 0.20), v3(s * 0.33, 2.44, 0.08), v3(s * 0.34, 2.46, -0.10)], [0.085, 0.072, 0.048, 0.004], 9, 1.0)
+        }
+    }
+    put(mut k, p, .Head, PAL_BONE, head_skin(), 50.0)
+}
+
+// ---- skeleton
+
+priv fn skull(mut k: Maker, l: LookSpec) {
+    let sk = head_skin()
+    let p = part()
+    // cranium, cheeks and upper jaw in one, planed off so the light breaks on it
+    add_loft(mut p, [
+        ring_at(1.400, 0.180, 0.150, 0.10, 0.0, 0.200), ring_at(1.440, 0.225, 0.215, 0.20, 0.0, 0.175), ring_at(1.530, 0.330, 0.300, 0.33, 0.0, 0.110)
+        ring_at(1.600, 0.415, 0.345, 0.42, 0.0, 0.050), ring_at(1.740, 0.420, 0.400, 0.44, 0.0, 0.015), ring_at(1.900, 0.440, 0.425, 0.46, 0.0, 0.0)
+        ring_at(2.050, 0.405, 0.390, 0.42, 0.0, 0.0), ring_at(2.150, 0.300, 0.290, 0.31, 0.0, 0.0), ring_at(2.185, 0.150, 0.150, 0.16, 0.0, 0.0)
+    ], 14, 1, 2.6)
+    // brow
+    for s in SIDES { add_tube(mut p, [v3(s * 0.03, 1.735, 0.415), v3(s * 0.17, 1.800, 0.420), v3(s * 0.33, 1.790, 0.330), v3(s * 0.41, 1.700, 0.200)], [0.045, 0.056, 0.052, 0.020], 7, 1.0) }
+    // jaw
+    add_shell(mut p, 14, 3, false, 0.06, { u, v =>
+        let a = lerp(-1.55, 1.55, u)
+        let c = squircle(a, lerp(0.225, 0.262, v), lerp(0.270, 0.300, v), 0.2, 2.8)
+        v3(c.x, lerp(1.225, 1.330 + 0.10 * smoothstep((std.f32.abs(a) - 1.1) / 0.4), v), c.y + 0.09)
+    })
+    put(mut k, p, .Head, PAL_BONE, sk, 30.0)
+    // teeth
+    p = part()
+    for i in 0i32..6i32 {
+        let x = (i.to_f32() - 2.5) * 0.058
+        let z = 0.400 - 1.1 * x * x
+        add_box(mut p, v3(x, 1.372, z), 0.023, 0.040, 0.018, 0.007)
+        add_box(mut p, v3(x, 1.312, z - 0.004), 0.021, 0.026, 0.018, 0.007)
+    }
+    put(mut k, p, .Head, PAL_WHITE, sk, 40.0)
+    // sockets and nose
+    p = part()
+    for s in SIDES {
+        let from = p.p.len()
+        add_ball(mut p, v3_zero(), 0.112, 0.098, 0.055, 9, 6)
+        move_part(mut p, from, m4_trs(v3(s * 0.185, 1.655, 0.372), q_euler(0.0, s * 0.30, s * 0.22), v3(1.0, 1.0, 1.0)))
+    }
+    add_tube(mut p, [v3(-0.036, 1.482, 0.392), v3(0.0, 1.555, 0.402)], [0.024, 0.008], 6, 0.8)
+    add_tube(mut p, [v3(0.036, 1.482, 0.392), v3(0.0, 1.555, 0.402)], [0.024, 0.008], 6, 0.8)
+    put(mut k, p, .Head, PAL_DARK, sk, 50.0)
+    p = part()
+    for s in SIDES { add_ball(mut p, v3(s * 0.185, 1.652, 0.420), 0.046, 0.046, 0.022, 9, 6) }
+    k.m.eyes_from = k.m.verts.len()
+    put(mut k, p, .Head, PAL_GLOW, sk, 60.0)
+    close_range(mut k, v3(0.0, 1.652, 0.42))
+}
+
+priv fn bones_trunk(mut k: Maker) {
+    let sk = torso_skin()
+    let p = part()
+    // spine, pelvis, ribs
+    for i in 0i32..8i32 { add_ball(mut p, v3(0.0, 0.52 + i.to_f32() * 0.095, -0.06), 0.062, 0.050, 0.062, 8, 5) }
+    add_loft(mut p, [ring(0.40, 0.17, 0.12, 0.13), ring(0.47, 0.29, 0.17, 0.19), ring(0.55, 0.30, 0.15, 0.18), ring(0.58, 0.18, 0.10, 0.14)], 14, 2, 2.4)
+    for i in 0i32..4i32 {
+        let y = 0.76 + i.to_f32() * 0.105
+        let r: f32 = if i == 0i32 { 0.255 } else if i == 3i32 { 0.250 } else { 0.290 }
+        for s in SIDES {
+            let rib: Vec<V3> = []
+            for q in 0i32..7i32 {
+                let a = lerp(PI, 0.30, q.to_f32() / 6.0)
+                rib.push(v3(s * std.f32.sin(a) * r, y - 0.05 * (1.0 + std.f32.cos(a)) * 0.6, std.f32.cos(a) * r * 0.88))
+            }
+            add_tube(mut p, rib.view_of(), [0.030, 0.036, 0.038, 0.038, 0.036, 0.034, 0.020], 7, 1.0)
+        }
+    }
+    let from = p.p.len()
+    add_plate(mut p, [v2(-0.045, 1.10), v2(-0.055, 0.90), v2(0.0, 0.74), v2(0.055, 0.90), v2(0.045, 1.10)], 0.030, 0.015, 0.7)
+    move_part(mut p, from, m4_trs(v3(0.0, 0.0, 0.255), q_id(), v3(1.0, 1.0, 1.0)))
+    put(mut k, p, .Torso, PAL_BONE, sk, 48.0)
+}
+
+priv fn bones_arms(mut k: Maker) {
+    put_pair(mut k, .ArmL, .ArmR, PAL_BONE, arm_skin(false), arm_skin(true), 48.0, { mut p =>
+        add_tube(mut p, [v3(0.05, BASE_ARM_Y + 0.03, 0.10), v3(0.16, BASE_ARM_Y + 0.05, 0.06), v3(0.24, BASE_ARM_Y + 0.02, 0.0)], [0.030, 0.034, 0.030], 7, 1.0)
+        add_sleeve(mut p, [[0.17, 0.040, 0.040], [0.20, 0.082, 0.082], [0.25, 0.076, 0.076], [0.29, 0.046, 0.046], [0.40, 0.043, 0.043], [0.43, 0.062, 0.062], [0.455, 0.040, 0.040]], 9, 1)
+        add_sleeve(mut p, [[0.45, 0.040, 0.040], [0.48, 0.064, 0.064], [0.52, 0.046, 0.046], [0.68, 0.043, 0.043], [0.72, 0.062, 0.062], [0.75, 0.04, 0.04]], 9, 1)
+    })
+    hands(mut k, PAL_BONE, PAL_BONE, 0.023, NOTHING, NOTHING)
+}
+
+priv fn bones_legs(mut k: Maker, l: LookSpec) {
+    put_pair(mut k, .LegL, .LegR, PAL_BONE, leg_skin(false), leg_skin(true), 48.0, { mut p =>
+        let x = BASE_LEG_X
+        add_loft(mut p, [ring_at(0.12, 0.05, 0.05, 0.05, x, 0.0), ring_at(0.16, 0.055, 0.055, 0.055, x, 0.0), ring_at(0.26, 0.050, 0.050, 0.050, x, 0.0), ring_at(0.29, 0.080, 0.088, 0.078, x, 0.0), ring_at(0.33, 0.078, 0.084, 0.076, x, 0.0), ring_at(0.36, 0.056, 0.056, 0.056, x, 0.0), ring_at(0.50, 0.060, 0.060, 0.060, x, 0.0)], 10, 1, 2.2)
+    })
+    if l.feet == "boots" { boots(mut k, PAL_LEATHER, PAL_SECONDARY) } else { wild_feet(mut k, l) }
+}
+
+/// A torn skirt and a torn scarf, and what is left of the shirt.
+priv fn bones_rags(mut k: Maker) {
+    let p = part()
+    torso_sheet(mut p, 0.0, TAU, 42, 3, 0.03, { a => 0.320 + torn(a) }, { _ => 0.58 }, { a, v => -0.035 + 0.05 * (1.0 - v) + 0.012 * std.f32.cos(a * 7.0) * (1.0 - v) })
+    put(mut k, p, .Torso, PAL_PRIMARY, rigid(B_HIPS), 42.0)
+    p = part()
+    add_shell(mut p, 40, 4, true, 0.045, { u, v =>
+        let a = u * TAU
+        let r = lerp(0.390, 0.240, v)
+        let c = squircle(a, r * 1.06, r * 0.98, r * 0.96, 2.2)
+        v3(c.x, lerp(0.985 - 0.10 * bump(std.f32.sin(a * 0.5), 0.30) - torn(a) * 0.9, 1.215, v), c.y)
+    })
+    put(mut k, p, .Torso, PAL_CLOTH, rigid(B_CHEST), 42.0)
+    belt(mut k)
+}
+
+// ---- cape
+
+/// A collar that stands up behind the head and opens to the front: cloth outside, lining in the second colour, a trimmed edge.
+priv fn high_collar(mut k: Maker) {
+    let sk = rigid(B_CHEST)
+    for layer in 0i32..3i32 {
+        let p = part()
+        add_shell(mut p, 34, if layer == 2 { 1 } else { 7 }, false, if layer == 0 { 0.016 } else if layer == 1 { 0.012 } else { 0.026 }, { u, v0 =>
+            // from one side of the throat round the back to the other
+            let x = u * 2.0 - 1.0
+            let a = PI + x * 2.18
+            let v = if layer == 2 { 0.965 + 0.035 * v0 } else { v0 }
+            let tall = 0.200 + 0.420 * std.f32.pow(1.0 - std.f32.abs(x), 0.55) + 0.105 * bump(std.f32.abs(x) - 0.55, 0.20)
+            let r = 0.262 + 0.300 * std.f32.pow(v, 1.35) * (1.0 - 0.25 * x * x) + (if layer == 1 { -0.018 } else { 0.0 })
+            let c = squircle(a, r * 1.12, r, r, 2.3)
+            v3(c.x, 1.115 + tall * v, c.y - 0.045 - 0.055 * v)
+        })
+        put(mut k, p, .Torso, if layer == 0 { PAL_PRIMARY } else if layer == 1 { PAL_CLOTH } else { PAL_TRIM }, sk, 50.0)
+    }
+}
+
+priv fn cape(mut k: Maker, skel: Skeleton, rags: bool) {
+    let p = part()
+    add_shell(mut p, if rags { 60 } else { 26 }, 12, false, 0.028, { u, v =>
+        let x = u * 2.0 - 1.0
+        let w = lerp(0.235, 0.500, std.f32.pow(v, 0.75))
+        // folds grow towards the hem, the hem runs in points
+        let fold = 0.034 * v * std.f32.cos(x * 9.4)
+        let hem = 0.045 * std.f32.abs(std.f32.sin(x * 4.7)) * v * v + (if rags { 2.2 * torn(x * 3.1) * std.f32.pow(v, 5.0) } else { 0.0 })
+        let bend = 0.20 * x * x * (1.0 - 0.6 * v)
+        v3(x * w, 1.205 - v * 1.055 + hem, -0.285 - 0.125 * std.f32.sin(clamp01(v * 1.6) * PI * 0.5) - 0.045 * v + fold + bend * 0.7)
+    })
+    let sk = chain3(v3(0.0, 1.21, 0.0), v3(0.0, -1.0, 0.0), B_CHEST, skel.cape_1.to_u64(), skel.cape_2.to_u64(), 0.08, 0.52, 0.12)
+    put(mut k, p, .Torso, PAL_CLOTH, sk, 55.0)
+    // clasps on the shoulders with a cord between them
+    p = part()
+    for s in SIDES { add_ball(mut p, v3(s * 0.225, 1.135, 0.175), 0.048, 0.048, 0.030, 10, 6) }
+    add_tube(mut p, [v3(-0.225, 1.135, 0.185), v3(-0.10, 1.090, 0.270), v3(0.10, 1.090, 0.270), v3(0.225, 1.135, 0.185)], [0.014, 0.014, 0.014, 0.014], 6, 1.0)
+    put(mut k, p, .Torso, PAL_TRIM, rigid(B_CHEST), 50.0)
+    p = part()
+    for s in SIDES { add_tube(mut p, [v3(s * 0.225, 1.125, 0.165), v3(s * 0.285, 1.180, 0.02), v3(s * 0.235, 1.185, -0.22), v3(s * 0.12, 1.180, -0.300)], [0.036, 0.052, 0.056, 0.040], 8, 0.7) }
+    put(mut k, p, .Torso, PAL_CLOTH, rigid(B_CHEST), 55.0)
+}
+
+priv fn sound_with(key: str, options: str) -> u64 fails { SpecError } {
+    let checked: u64 = 0
+    for o in options.split("|") {
+        let more = if key == "weapon_r" { ", \"weapon_l\": \"none\"" } else { "" }
+        let spec = parse_recipe_json("{\"look\": {\"$key\": \"$o\"$more}}")?
+        let c = make_person(spec)
+        let skel = c.skel
+        let m = c.mesh
+        assert m.tris.len() > 6000u64 && m.tris.len() < 135000u64 && skel.bones.len() <= 95u64
+        for vt in m.verts {
+            assert std.f32.is_finite(vt.pos.x) && std.f32.is_finite(vt.pos.y) && std.f32.is_finite(vt.pos.z)
+            assert std.f32.abs(v3_len(vt.norm) - 1.0) < 0.01
+            assert std.f32.abs(vt.w0 + vt.w1 - 1.0) < 0.0001
+            assert vt.j0.to_u64() < skel.bones.len() && vt.j1.to_u64() < skel.bones.len()
+        }
+        checked += 1
+    }
+    checked
+}
+
+test "figure: every option builds a sound mesh" {
+    assert sound_with("mesh_style", OPT_STYLE)? + sound_with("helmet", OPT_HELMET)? + sound_with("hair_style", OPT_HAIR)? == 23u64
+    assert sound_with("head", OPT_HEAD)? + sound_with("feet", OPT_FEET)? + sound_with("wings", OPT_WINGS)? + sound_with("lower", OPT_LOWER)? == 32u64
+    assert sound_with("pauldrons", OPT_PAULDRONS)? + sound_with("beard", OPT_BEARD)? + sound_with("ears", OPT_EARS)? + sound_with("horns", OPT_HORNS)? == 15u64
+    assert sound_with("weapon_r", OPT_WEAPON_R)? + sound_with("weapon_l", OPT_WEAPON_L)? == 18u64
+}

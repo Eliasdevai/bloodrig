@@ -1,0 +1,300 @@
+/// A monster in the making: bones and mesh grow together. Units are free (a body is about 1); the size comes at the end.
+namespace bloodrig
+
+pub struct MonsterLook {
+    pub eyes: str
+    pub crown: bool
+    pub horns: str
+    pub wings: str
+    pub spikes: bool
+    pub palette: Vec<Rgb>
+    pub style: Style
+    /// what the body is made of (surface.blood)
+    pub made: u32 = MADE_SMOOTH
+}
+
+pub struct Clay {
+    m: CharMesh
+    /// round pieces that wait to be melted into one skin
+    raws: Vec<Raw>
+    names: Vec<str>
+    parents: Vec<i64>
+    at: Vec<V3>
+    plan: Plan
+    look: MonsterLook
+    chest: u64
+    hand: u64
+    /// the body that stands on the floor is finished
+    body_done: bool
+}
+
+pub fn clay(gait: Gait, reach: f32, body: V3, look: MonsterLook) -> Clay {
+    let pal = [c for c in look.palette]
+    let c = Clay { raws: [], m: CharMesh { verts: [], tris: [], palette: pal, body_verts: 0u64, detail: look.style.detail, facets: look.style.facets, hide: look.made, coat: look.made, base_hide: look.made, base_coat: look.made }, names: [], parents: [], at: [], plan: plan(gait, reach), look: look.clone(), chest: 1u64, hand: 1u64, body_done: false }
+    let _ = bone(mut c, "root", -1, v3_zero())
+    let _ = bone(mut c, "body", 0, body)
+    c
+}
+
+pub fn bone(mut c: Clay, name: str, parent: i64, at: V3) -> u64 {
+    c.names.push(name.clone())
+    c.parents.push(parent)
+    c.at.push(at)
+    c.at.len() - 1u64
+}
+
+/// Bones in a row through `pts`, the first one on `parent`.
+pub fn bone_row(mut c: Clay, name: str, parent: u64, pts: [V3]) -> u64 {
+    let first = c.at.len()
+    for i in 0u64..pts.len() { let _ = bone(mut c, "$name.${i + 1u64}", if i == 0u64 { parent.to_i64() } else { (first + i - 1u64).to_i64() }, pts[i]) }
+    first
+}
+
+pub fn row_ids(first: u64, n: u64) -> Vec<u64> { [first + i for i in 0u64..n] }
+
+/// Skin and hide melt; metal, horn, light and everything with edges does not.
+priv fn melts(c: Clay, a: Part, pal: u32, crease: f32) -> bool {
+    // what changes colour towards its tip stays a piece of its own
+    if c.look.style.blend <= 0.0 || crease < 54.0 || !is_flesh(a) || a.along.len() > 0u64 { return false }
+    pal == PAL_PRIMARY || pal == PAL_SECONDARY || stuff_of(c.m, pal) == PAL_SKIN
+}
+
+/// The part on one bone.
+pub fn on(mut c: Clay, a: Part, pal: u32, joint: u64, crease: f32) {
+    if a.t.len() == 0u64 { return }
+    // what hangs on the root lies still on the floor while the body moves: it is no part of it
+    if joint != 0u64 && melts(c, a, pal, crease) {
+        c.raws.push(Raw { part: a.clone(), pal, bones: [joint], soft: 0.0, crease, ground: !c.body_done })
+        return
+    }
+    emit_at(mut c.m, a, m4_id(), pal, joint, crease)
+}
+
+/// The part along bones that follow each other.
+pub fn along(mut c: Clay, a: Part, pal: u32, bones: [u64], soft: f32, crease: f32) {
+    if a.t.len() == 0u64 { return }
+    if melts(c, a, pal, crease) {
+        c.raws.push(Raw { part: a.clone(), pal, bones: [b for b in bones], soft, crease, ground: !c.body_done })
+        return
+    }
+    let at = [c.at[b] for b in bones]
+    let binds = [chain_bind(bones, at.view_of(), p, soft) for p in a.p]
+    emit_world(mut c.m, a, a.p.view_of(), binds.view_of(), pal, crease)
+}
+
+/// A sheet that lies on the skin: a paler belly, lips. When the skin is melted it rises with it.
+pub fn cover(mut c: Clay, a: Part, pal: u32, bones: [u64], soft: f32, crease: f32) {
+    if c.look.style.blend <= 0.0 { return along(mut c, a, pal, bones, soft, crease) }
+    c.raws.push(Raw { part: a.clone(), pal, bones: [b for b in bones], soft, crease, ground: false, cover: true })
+}
+
+/// From here on: wings, horns and other things that need not touch the floor.
+pub fn body_done(mut c: Clay) {
+    if !c.body_done { c.m.body_verts = c.m.verts.len() }
+    c.body_done = true
+}
+
+/// Everything to its size in metres, lowest point of the body on the floor.
+pub fn finish_clay(name: str, move c0: Clay, height: f32) -> Character needs { std.tasks.Tasks } {
+    let c = c0
+    body_done(mut c)
+    melt(mut c, c.look.style.blend)
+    let lo: f32 = 1.0e9
+    let hi: f32 = -1.0e9
+    for i in 0u64..c.m.verts.len() {
+        let y = c.m.verts[i].pos.y
+        if i < c.m.body_verts { lo = std.f32.min(lo, y) }
+        hi = std.f32.max(hi, y)
+    }
+    lo -= c.plan.hover
+    let s = height / (hi - lo)
+    for i in 0u64..c.m.verts.len() {
+        let p = c.m.verts[i].pos
+        c.m.verts[i].pos = v3(p.x * s, (p.y - lo) * s, p.z * s)
+    }
+    for i in 0u64..c.m.loose.len() { for r in 0u64..c.m.loose[i].rows.len() { for k in 0u64..c.m.loose[i].rows[r].len() {
+        let p = c.m.loose[i].rows[r][k]
+        c.m.loose[i].rows[r][k] = v3(p.x * s, (p.y - lo) * s, p.z * s)
+    } } }
+    let bones: Vec<Bone> = []
+    let world: Vec<Mat4> = []
+    let inv: Vec<Mat4> = []
+    for i in 0u64..c.at.len() {
+        let p = if i == 0u64 { v3_zero() } else { v3((c.at[i].x) * s, (c.at[i].y - lo) * s, c.at[i].z * s) }
+        let q = c.parents[i]
+        bones.push(Bone { name: c.names[i].clone(), parent: q, rest_t: if q < 0 { p } else { v3_sub(p, world[q.to_u64()].c3) }, rest_r: q_id() })
+        let w = m4_trs(p, q_id(), v3(1.0, 1.0, 1.0))
+        world.push(w)
+        inv.push(m4_inv_rigid(w))
+    }
+    let skel = Skeleton {
+        bones, bind_world: world, inv_bind: inv, chest: c.chest, hand: c.hand
+        cape_1: -1, cape_2: -1
+        scale: s, total_h: height, lift: lo
+    }
+    Character { name: name.clone(), style: c.look.style, being: .Monster(c.plan.clone()), skel, mesh: c.m.clone() }
+}
+
+// ---- pieces many monsters share
+
+/// A smooth bar through any points: thick, thin, round.
+pub fn add_limb(mut a: Part, pts: [V3], radii: [f32], segs: i32, sub: i32) {
+    let rs: Vec<Seg> = []
+    for i in 0u64..pts.len() { rs.push(Seg { at: pts[i], w: radii[i], h: radii[i] }) }
+    add_body(mut a, rs.view_of(), segs, sub, 2.2)
+}
+
+/// A claw, tooth or thorn from `p` to its point `q`, bent by `bow`.
+pub fn add_claw(mut a: Part, p: V3, q: V3, r: f32, bow: V3) {
+    add_tube(mut a, [p, v3_add(v3_lerp(p, q, 0.5), bow), q], [r, r * 0.68, r * 0.05], 7, 1.0)
+}
+
+/// A bone that eyes hang on, so they can close.
+pub fn eye_bone(mut c: Clay, joint: u64, at: V3) -> u64 {
+    let j = bone(mut c, "eyes.${c.plan.eyes.len() + 1u64}", joint.to_i64(), at)
+    c.plan.eyes.push(j)
+    j
+}
+
+/// Eyes on both sides: dark with a light in them, or lit.
+pub fn put_eyes(mut c: Clay, joint: u64, at: V3, r: f32, out: V3) {
+    let glow = c.look.eyes == "glow"
+    let lid = eye_bone(mut c, joint, v3(0.0, at.y, at.z))
+    let p = part()
+    let hl = part()
+    for s in SIDES {
+        let q = v3(at.x * s, at.y, at.z)
+        let n = v3_norm(v3(out.x * s, out.y, out.z))
+        let from = p.p.len()
+        add_ball(mut p, v3_zero(), r * 0.78, r, r * 0.46, 12, 8)
+        move_part(mut p, from, m4_trs(q, q_arc(v3(0.0, 0.0, 1.0), n), v3(1.0, 1.0, 1.0)))
+        add_ball(mut hl, v3_add(q, v3_add(v3_mul(n, r * 0.42), v3(r * 0.20, r * 0.38, 0.0))), r * 0.20, r * 0.22, r * 0.12, 7, 5)
+    }
+    on(mut c, p, if glow { PAL_GLOW } else { PAL_DARK }, lid, 60.0)
+    if !glow { on(mut c, hl, PAL_WHITE, lid, 60.0) }
+}
+
+/// Crown for a boss, standing on `at`.
+pub fn put_crown(mut c: Clay, joint: u64, at: V3, r: f32) {
+    let p = part()
+    add_shell(mut p, 48, 2, true, r * 0.13, { u, v =>
+        let a = u * TAU
+        let saw = std.f32.abs(std.f32.fract(u * 6.0) * 2.0 - 1.0)
+        let q = r * (1.0 + 0.14 * v)
+        v3(at.x + std.f32.sin(a) * q, at.y + v * r * (0.34 + 0.62 * std.f32.pow(saw, 1.3)), at.z + std.f32.cos(a) * q)
+    })
+    on(mut c, p, PAL_TRIM, joint, 30.0)
+    p = part()
+    for i in 0i32..6i32 {
+        let a = (i.to_f32() + 0.5) / 6.0 * TAU
+        add_ball(mut p, v3(at.x + std.f32.sin(a) * r * 1.05, at.y + r * 0.20, at.z + std.f32.cos(a) * r * 1.05), r * 0.10, r * 0.12, r * 0.10, 6, 4)
+    }
+    on(mut c, p, PAL_GLOW, joint, 25.0)
+}
+
+/// Horns on a head: `at` is where the left one starts, `k` its size.
+pub fn put_horns(mut c: Clay, joint: u64, kind: str, at: V3, k: f32) {
+    let p = part()
+    if kind == "unicorn" {
+        add_tube(mut p, [v3(0.0, at.y, at.z), v3(0.0, at.y + 0.34 * k, at.z + 0.16 * k), v3(0.0, at.y + 0.72 * k, at.z + 0.34 * k)], [0.085 * k, 0.055 * k, 0.003], 9, 1.0)
+        on(mut c, p, PAL_TRIM, joint, 30.0)
+        return
+    }
+    for s in SIDES {
+        if kind == "bull" {
+            add_tube(mut p, [h_at(at, s, k, -0.05, -0.04, 0.0), h_at(at, s, k, 0.20, 0.02, 0.02), h_at(at, s, k, 0.36, 0.16, 0.08), h_at(at, s, k, 0.36, 0.38, 0.16)], [0.105 * k, 0.095 * k, 0.066 * k, 0.004], 9, 1.0)
+        } else if kind == "ram" {
+            let pts: Vec<V3> = []
+            let rad: Vec<f32> = []
+            for i in 0i32..11i32 {
+                let t = i.to_f32() / 10.0
+                let a = 1.9 - t * 5.4
+                pts.push(h_at(at, s, k, 0.05 + 0.24 * t, std.f32.sin(a) * 0.20 * (1.0 - 0.25 * t) - 0.12, std.f32.cos(a) * 0.22 * (1.0 - 0.25 * t) - 0.10))
+                rad.push((0.105 * (1.0 - t) + 0.006) * k)
+            }
+            add_tube(mut p, pts.view_of(), rad.view_of(), 9, 1.0)
+        } else if kind == "antlers" {
+            add_tube(mut p, [h_at(at, s, k, 0.0, -0.04, 0.0), h_at(at, s, k, 0.12, 0.24, -0.08), h_at(at, s, k, 0.30, 0.46, -0.06), h_at(at, s, k, 0.32, 0.72, 0.04)], [0.050 * k, 0.046 * k, 0.038 * k, 0.004], 7, 1.0)
+            add_tube(mut p, [h_at(at, s, k, 0.11, 0.22, -0.08), h_at(at, s, k, 0.10, 0.34, 0.08), h_at(at, s, k, 0.12, 0.48, 0.16)], [0.036 * k, 0.030 * k, 0.004], 6, 1.0)
+            add_tube(mut p, [h_at(at, s, k, 0.28, 0.44, -0.06), h_at(at, s, k, 0.44, 0.52, 0.02), h_at(at, s, k, 0.56, 0.66, 0.04)], [0.034 * k, 0.028 * k, 0.004], 6, 1.0)
+        } else {
+            // swept back, as a dragon has them
+            add_tube(mut p, [h_at(at, s, k, 0.0, -0.05, 0.06), h_at(at, s, k, 0.07, 0.16, -0.08), h_at(at, s, k, 0.12, 0.30, -0.26), h_at(at, s, k, 0.13, 0.36, -0.52)], [0.090 * k, 0.078 * k, 0.052 * k, 0.004], 8, 1.0)
+        }
+    }
+    on(mut c, p, PAL_BONE, joint, 45.0)
+}
+
+priv fn h_at(at: V3, s: f32, k: f32, x: f32, y: f32, z: f32) -> V3 { v3(s * (at.x + x * k), at.y + y * k, at.z + z * k) }
+
+/// A pair of wings on `joint`, growing from `at` (left side). Bat wings have fingers with skin between them, feathered ones three rows.
+pub fn put_wings(mut c: Clay, joint: u64, kind: str, at: V3, k: f32, fold: f32) {
+    body_done(mut c)
+    for s in SIDES {
+        let tag = if s > 0.0 { "l" } else { "r" }
+        let j1 = bone(mut c, "wing.$tag.1", joint.to_i64(), v3(at.x * s, at.y, at.z))
+        let j2 = bone(mut c, "wing.$tag.2", j1.to_i64(), h_at(at, s, k, 0.62, 0.52, -0.16))
+        c.plan.wings.push(Wing { root: j1, tip: j2, side: s, fold })
+        if kind == "bat" { bat_wing(mut c, at, s, k, j1, j2) } else { bird_wing(mut c, at, s, k, j1, j2) }
+    }
+}
+
+priv fn bat_wing(mut c: Clay, at: V3, s: f32, k: f32, j1: u64, j2: u64) {
+    let ids = [j1, j2]
+    // finger tips along the edge, first one is the point of the wing
+    let hand = v3(0.62, 0.52, -0.16)
+    let tips: [V3; 4] = [v3(1.62, 0.62, -0.30), v3(1.34, -0.06, -0.36), v3(0.92, -0.34, -0.36), v3(0.46, -0.36, -0.30)]
+    let p = part()
+    add_limb(mut p, [h_at(at, s, k, -0.06, -0.04, 0.02), h_at(at, s, k, 0.28, 0.32, -0.06), h_at(at, s, k, hand.x, hand.y, hand.z)], [0.085 * k, 0.066 * k, 0.056 * k], 9, 3)
+    for t in tips {
+        let mid = v3_add(v3_lerp(hand, t, 0.55), v3(0.05, 0.10, 0.02))
+        add_tube(mut p, [h_at(at, s, k, hand.x, hand.y, hand.z), h_at(at, s, k, mid.x, mid.y, mid.z), h_at(at, s, k, t.x, t.y, t.z)], [0.046 * k, 0.034 * k, 0.008 * k], 7, 1.0)
+    }
+    along(mut c, p, PAL_PRIMARY, ids, 0.10 * k, 50.0)
+    p = part()
+    add_claw(mut p, h_at(at, s, k, hand.x, hand.y, hand.z), h_at(at, s, k, 0.66, 0.74, -0.06), 0.040 * k, v3(0.0, 0.0, 0.04 * k))
+    on(mut c, p, PAL_BONE, j2, 45.0)
+    // skin: from the arm to a hem that hangs between the fingers
+    p = part()
+    for i in 0u64..4u64 {
+        let a = tips[i]
+        let b = if i < 3u64 { tips[i + 1u64] } else { v3(0.02, -0.30, -0.06) }
+        add_shell(mut p, 6, 6, false, 0.016 * k, { u, v =>
+            let sag = std.f32.sin(u * PI)
+            let edge = v3_add(v3_lerp(a, b, u), v3(-0.02 * sag, 0.17 * sag, 0.0))
+            let q = if i < 3u64 { v3_lerp(hand, edge, v) } else { v3_lerp(v3_lerp(hand, v3(0.0, 0.0, 0.0), u), edge, v) }
+            h_at(at, s, k, q.x, q.y, q.z - 0.075 * sag * std.f32.sin(v * PI))
+        })
+    }
+    along(mut c, p, PAL_SECONDARY, ids, 0.16 * k, 60.0)
+}
+
+priv fn bird_wing(mut c: Clay, at: V3, s: f32, k: f32, j1: u64, j2: u64) {
+    let ids = [j1, j2]
+    let arm: [V3; 5] = [v3(-0.05, -0.02, 0.0), v3(0.26, 0.36, -0.08), v3(0.62, 0.52, -0.16), v3(0.98, 0.48, -0.20), v3(1.26, 0.34, -0.22)]
+    let line = [Seg { at: q, w: 1.0, h: 1.0 } for q in arm]
+    for row in 0i32..3i32 {
+        let p = part()
+        let n: i32 = 12 - row * 2
+        for i in 0i32..n {
+            let t = i.to_f32() / (n - 1).to_f32()
+            let root = seg_between(line.view_of(), t * 4.0).at
+            let long = (if row == 0 { 0.80 } else if row == 1 { 0.50 } else { 0.28 }) * (0.68 + 0.42 * std.f32.sin((0.18 + t * 0.74) * PI))
+            let ang = lerp(-0.12, 1.22, std.f32.pow(t, 1.4))
+            let from = p.p.len()
+            let w: f32 = 0.088
+            add_plate(mut p, [v2(-w * 0.5, 0.02), v2(w * 0.5, 0.02), v2(w, -long * 0.40), v2(w * 0.94, -long * 0.78), v2(w * 0.35, -long * 0.98), v2(-w * 0.28, -long), v2(-w * 0.88, -long * 0.82), v2(-w, -long * 0.42)], 0.016, 0.006, 0.82)
+            for q in from..p.p.len() {
+                let g = p.p[q]
+                let x = root.x + g.x * std.f32.cos(ang) - g.y * std.f32.sin(ang)
+                let y = root.y + g.x * std.f32.sin(ang) + g.y * std.f32.cos(ang)
+                p.p[q] = h_at(at, s, k, x, y, root.z + g.z + 0.036 * row.to_f32() - 0.014 * (i % 2).to_f32() - 0.05 * clamp01(-g.y))
+            }
+        }
+        along(mut c, p, if row == 0 { PAL_SECONDARY } else if row == 1 { PAL_PRIMARY } else { PAL_TRIM }, ids, 0.14 * k, 35.0)
+    }
+    let p = part()
+    let pts = [h_at(at, s, k, q.x, q.y, q.z + 0.045) for q in arm]
+    add_limb(mut p, pts.view_of(), [0.075 * k, 0.080 * k, 0.072 * k, 0.050 * k, 0.012 * k], 9, 3)
+    along(mut c, p, PAL_PRIMARY, ids, 0.12 * k, 60.0)
+}

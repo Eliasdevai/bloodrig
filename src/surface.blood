@@ -1,0 +1,408 @@
+/// What things are made of: woven cloth, hammered metal, creased leather, fur, scales. Every material is a tile without a seam
+/// that holds its height, how light it is and how much it shines. Tiles lie on the figure at rest from three sides, so they go
+/// along when it moves. `web/artist.js` has the same ones: change both.
+namespace bloodrig
+
+pub const MATERIALS: str = "smooth|cloth|metal|leather|skin|fur|bone|wood|scales|stone|slime"
+/// what a recipe can say a body is made of
+pub const OPT_MADE: str = "smooth|skin|fur|scales|stone|bone|wood|metal|slime|cloth|leather"
+pub const MADE_SMOOTH: u32 = 0u32
+pub const MADE_CLOTH: u32 = 1u32
+pub const MADE_METAL: u32 = 2u32
+pub const MADE_LEATHER: u32 = 3u32
+pub const MADE_SKIN: u32 = 4u32
+pub const MADE_FUR: u32 = 5u32
+pub const MADE_BONE: u32 = 6u32
+pub const MADE_WOOD: u32 = 7u32
+pub const MADE_SCALES: u32 = 8u32
+pub const MADE_STONE: u32 = 9u32
+pub const MADE_SLIME: u32 = 10u32
+
+/// The number of a material by its name.
+pub fn made_named(name: str) -> u32 {
+    let all = MATERIALS.split("|")
+    for i in 0u64..all.len() { if all[i] == name { return i.to_u32() } }
+    MADE_SMOOTH
+}
+
+const TILE: i32 = 256
+/// sizes of one tile: 256, 128 ... 1
+const STEPS: i32 = 9
+
+/// Tiles to a metre, depth of the relief in millimetres, how much of the colour and of the shine it changes.
+@derive(Copy)
+pub struct Feel {
+    pub size: f32
+    pub deep: f32
+    pub tint: f32
+    pub shine: f32
+}
+
+pub const FEELS: [Feel; 11] = [
+    Feel { size: 1.0, deep: 0.0, tint: 0.0, shine: 0.0 }
+    Feel { size: 3.2, deep: 5.5, tint: 0.85, shine: 0.5 }
+    Feel { size: 2.2, deep: 5.0, tint: 0.55, shine: 1.0 }
+    Feel { size: 3.4, deep: 6.0, tint: 0.9, shine: 1.0 }
+    Feel { size: 3.0, deep: 1.6, tint: 0.5, shine: 0.5 }
+    Feel { size: 2.6, deep: 11.0, tint: 1.0, shine: 0.6 }
+    Feel { size: 2.4, deep: 6.0, tint: 0.9, shine: 0.4 }
+    Feel { size: 2.4, deep: 6.0, tint: 1.0, shine: 0.4 }
+    Feel { size: 2.6, deep: 11.0, tint: 0.95, shine: 1.0 }
+    Feel { size: 1.7, deep: 15.0, tint: 0.9, shine: 0.4 }
+    Feel { size: 1.4, deep: 7.0, tint: 0.0, shine: 1.0 }
+]
+
+/// The tiles of the materials a figure has, each in all its sizes.
+pub struct Tiles {
+    /// by material: where it starts, or NOTHING
+    pub at: Vec<u32> = []
+    pub px: Vec<V3> = []
+    /// in the same places: how much of each point is a crack (x)
+    pub cracks: Vec<V3> = []
+    /// a giant has larger scales than a lizard, though not as much larger as the giant is
+    pub scale: f32 = 1.0
+}
+
+@overflow(wrap)
+priv fn rnd(x: i32, y: i32, k: i32) -> f32 {
+    let h = (x.wrapping_mul(374761393i32) ^ y.wrapping_mul(668265263i32) ^ k.wrapping_mul(1274126177i32)).cast_unsigned()
+    h = (h ^ (h >> 13u32)).wrapping_mul(1103515245u32)
+    (h ^ (h >> 16u32)).to_f32() / 4294967296.0
+}
+
+priv fn wrap_at(a: i32, n: i32) -> i32 { ((a % n) + n) % n }
+
+/// Soft spots, nx by ny to a tile.
+priv fn dots(u: f32, v: f32, nx: i32, ny: i32, k: i32) -> f32 {
+    let x = u * nx.to_f32()
+    let y = v * ny.to_f32()
+    let i = std.f32.floor(x).to_i32()
+    let j = std.f32.floor(y).to_i32()
+    let a = smoothstep(x - i.to_f32())
+    let b = smoothstep(y - j.to_f32())
+    let x0 = wrap_at(i, nx)
+    let x1 = wrap_at(i + 1, nx)
+    let y0 = wrap_at(j, ny)
+    let y1 = wrap_at(j + 1, ny)
+    lerp(lerp(rnd(x0, y0, k), rnd(x1, y0, k), a), lerp(rnd(x0, y1, k), rnd(x1, y1, k), a), b)
+}
+
+priv fn many(u: f32, v: f32, nx: i32, ny: i32, k: i32, times: i32) -> f32 {
+    let sum: f32 = 0.0
+    let w: f32 = 0.5
+    let all: f32 = 0.0
+    let q: i32 = 1
+    for i in 0i32..times {
+        sum += w * dots(u, v, nx * q, ny * q, k + i)
+        all += w
+        w = w / 2.0
+        q = q * 2
+    }
+    sum / all
+}
+
+/// Cells: distance to the nearest middle, to the edge, and a number of the cell.
+priv fn cells(u: f32, v: f32, n: i32, k: i32) -> V3 {
+    let x = u * n.to_f32()
+    let y = v * n.to_f32()
+    let i = std.f32.floor(x).to_i32()
+    let j = std.f32.floor(y).to_i32()
+    let a: f32 = 9.0
+    let b: f32 = 9.0
+    let id: f32 = 0.0
+    for p in -1i32..2i32 {
+        for q in -1i32..2i32 {
+            let m = wrap_at(i + p, n)
+            let o = wrap_at(j + q, n)
+            let dx = (i + p).to_f32() + 0.15 + 0.7 * rnd(m, o, k) - x
+            let dy = (j + q).to_f32() + 0.15 + 0.7 * rnd(m, o, k + 1) - y
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            if d < a {
+                b = a
+                a = d
+                id = rnd(m, o, k + 2)
+            } else if d < b { b = d }
+        }
+    }
+    v3(a, b - a, id)
+}
+
+
+/// One point of a tile: height, how light, how shiny.
+priv fn grain_of(made: u32, u: f32, v: f32) -> V3 {
+    if made == MADE_CLOTH {
+        // threads over and under each other, no two as thick
+        let n: i32 = 28
+        let x = u * 28.0
+        let y = v * 28.0
+        let i = std.f32.floor(x).to_i32()
+        let j = std.f32.floor(y).to_i32()
+        let over = (i + j) % 2 == 1
+        let a = std.f32.sin(PI * (x - i.to_f32()))
+        let b = std.f32.sin(PI * (y - j.to_f32()))
+        let h = if over { a * (0.55 + 0.45 * b) } else { b * (0.55 + 0.45 * a) }
+        let t = if over { rnd(wrap_at(i, n), 0, 3) } else { rnd(0, wrap_at(j, n), 5) }
+        return v3(h * (0.8 + 0.2 * t), 0.28 + 0.28 * h + 0.16 * t + 0.14 * many(u, v, 3, 3, 7, 4), 0.4 + 0.2 * h)
+    }
+    if made == MADE_METAL {
+        // hammered, brushed, and scratched here and there
+        let dent = many(u, v, 5, 5, 11, 2)
+        let brush = dots(u, v, 4, 128, 13) * 0.6 + dots(u, v, 7, 200, 14) * 0.4
+        let cut: f32 = 0.0
+        for i in 0i32..9i32 {
+            let a = std.f32.floor(rnd(i, 1, 17) * 5.0) - 2.0
+            let q = v + a * u - rnd(i, 2, 17) + 0.5
+            let d = std.f32.abs(q - std.f32.floor(q) - 0.5) / std.f32.sqrt(1.0 + a * a)
+            let w = u - rnd(i, 3, 17)
+            let on = w - std.f32.floor(w)
+            if on < 0.35 { cut = std.f32.max(cut, clamp01(1.0 - d * 210.0) * std.f32.sin(PI * on / 0.35)) }
+        }
+        return v3(0.35 + 0.5 * dent + 0.09 * brush - 0.3 * cut, 0.44 + 0.1 * dent + 0.1 * (brush - 0.5) + 0.22 * cut, 0.42 + 0.3 * brush + 0.2 * many(u, v, 4, 4, 23, 4) - 0.3 * cut)
+    }
+    if made == MADE_LEATHER {
+        // small cushions with creases between them
+        let c = cells(u, v, 22, 31)
+        let f = cells(u, v, 7, 37)
+        let h = std.f32.pow(clamp01(c.y * 2.6), 0.6) * 0.75 + clamp01(f.y * 5.0) * 0.25
+        return v3(h, 0.34 + 0.2 * h + 0.06 * c.z + 0.12 * many(u, v, 3, 3, 41, 4), 0.3 + 0.35 * h)
+    }
+    if made == MADE_SKIN {
+        let h = 0.6 + 0.25 * clamp01(cells(u, v, 40, 43).x * 2.4) + 0.15 * many(u, v, 6, 6, 47, 4)
+        return v3(h, 0.46 + 0.08 * many(u, v, 4, 4, 53, 4), 0.45 + 0.15 * many(u, v, 12, 12, 55, 4))
+    }
+    if made == MADE_FUR {
+        // strands that lean on each other
+        let w = u + 0.012 * std.f32.sin(TAU * (v * 2.0 + many(u, v, 3, 2, 59, 4)))
+        let a = dots(w, v, 52, 7, 61)
+        let h = 0.4 * a + 0.25 * dots(w, v, 110, 9, 67) + 0.35 * many(w, v, 14, 6, 71, 2)
+        return v3(h, 0.26 + 0.48 * h, 0.3 + 0.4 * a)
+    }
+    if made == MADE_BONE {
+        // pits and hair cracks
+        let c = cells(u, v, 18, 73)
+        let pit = if c.z > 0.6 { clamp01(1.0 - c.x * 4.5) } else { 0.0 }
+        let crack = if many(u, v, 4, 4, 83, 4) > 0.5 { clamp01(1.0 - cells(u, v, 5, 79).y * 26.0) } else { 0.0 }
+        let h = 0.75 + 0.2 * many(u, v, 6, 6, 89, 4) - 0.5 * pit - 0.45 * crack
+        return v3(h, 0.3 + 0.22 * h + 0.04 * many(u, v, 3, 8, 97, 4), 0.5)
+    }
+    if made == MADE_WOOD {
+        let w = u * 9.0 + 1.6 * many(u, v, 3, 1, 101, 3)
+        let h = 0.5 + 0.21 * std.f32.sin(TAU * w) + 0.3 * (dots(u, v, 90, 4, 103) - 0.5)
+        return v3(h, 0.34 + 0.2 * h + 0.1 * many(u, v, 4, 2, 107, 4), 0.4)
+    }
+    if made == MADE_SCALES {
+        // rows that lie over the next
+        let y = v * 12.0
+        for k in [1i32, 0i32, -1i32] {
+            let j = std.f32.floor(y).to_i32() + k
+            let x = u * 12.0 + wrap_at(j, 2).to_f32() * 0.5
+            let i = std.f32.floor(x).to_i32()
+            let px = (x - i.to_f32() - 0.5) * 1.05
+            let py = y - j.to_f32() - 0.35
+            let d = std.f32.sqrt(px * px + py * py * 0.7396)
+            if d < 0.62 {
+                let h = std.f32.sqrt(clamp01(1.0 - d / 0.62)) * 0.6 + 0.4 * clamp01(0.6 + py * 0.7)
+                return v3(h, 0.3 + 0.24 * h + 0.09 * rnd(wrap_at(i, 12), wrap_at(j, 12), 109), 0.35 + 0.4 * h)
+            }
+        }
+        return v3(0.0, 0.3, 0.3)
+    }
+    if made == MADE_STONE {
+        // broken faces
+        let c = cells(u, v, 6, 113)
+        let h = 0.25 + 0.4 * clamp01(c.y * 5.0) + 0.15 * clamp01(cells(u, v, 15, 127).y * 6.0) + 0.2 * many(u, v, 8, 8, 131, 4)
+        return v3(h, 0.3 + 0.2 * h + 0.08 * c.z + 0.06 * many(u, v, 30, 30, 137, 2), 0.35)
+    }
+    v3(many(u, v, 4, 4, 139, 2), 0.5, 0.8)
+}
+
+/// Strips of a tile, so that all cores have something to do.
+const BANDS: i32 = 16
+
+priv fn band_of(made: u32, band: i32) -> Vec<V3> {
+    let high = TILE / BANDS
+    let out: Vec<V3> = Vec.with_capacity<V3>((TILE * high).to_u64())
+    for y in band * high..(band + 1) * high { for x in 0i32..TILE { out.push(grain_of(made, (x.to_f32() + 0.5) / 256.0, (y.to_f32() + 0.5) / 256.0)) } }
+    out
+}
+
+/// Where the lowest parts of a tile are: its cracks, seams and gaps. The same share of every material, however deep it is.
+priv fn cracks_of(tile: [V3]) -> Vec<V3> {
+    let all = Vec.filled<u32>(256u64, 0u32)
+    let n = (TILE * TILE).to_u64()
+    for i in 0u64..n { all[(clamp01(tile[i].x) * 255.0).to_u64()] += 1u32 }
+    let sum: u32 = 0u32
+    let low: f32 = -1.0
+    let high: f32 = -1.0
+    for i in 0u64..256u64 {
+        sum += all[i]
+        if low < 0.0 && sum >= 3277u32 { low = i.to_f32() / 255.0 }
+        if high < 0.0 && sum >= 11796u32 { high = i.to_f32() / 255.0 }
+    }
+    let out: Vec<V3> = Vec.with_capacity<V3>(87381u64)
+    for i in 0u64..n { out.push(v3(1.0 - smoothstep((tile[i].x - low) / std.f32.max(0.02, high - low)), 0.0, 0.0)) }
+    smaller(mut out)
+    out
+}
+
+/// Adds all smaller sizes, each point the mean of four.
+priv fn smaller(mut out: Vec<V3>) {
+    let from: u64 = 0u64
+    let n: i32 = TILE
+    for _s in 1i32..STEPS {
+        let h = n / 2
+        for y in 0i32..h {
+            for x in 0i32..h {
+                let i = from + (y * 2 * n + x * 2).to_u64()
+                out.push(v3_mul(v3_add(v3_add(out[i], out[i + 1u64]), v3_add(out[i + n.to_u64()], out[i + n.to_u64() + 1u64])), 0.25))
+            }
+        }
+        from += (n * n).to_u64()
+        n = h
+    }
+}
+
+priv fn any_crack(m: CharMesh) -> bool {
+    if m.all_over.crack_glow >= 0.0 { return true }
+    for f in m.finish { if f.crack_glow >= 0.0 { return true } }
+    false
+}
+
+/// The tiles for what this figure is made of. They take a few milliseconds each, so only what is needed is made, and once.
+pub fn tiles_for(m: CharMesh, st: Style, tall: f32) -> Tiles needs { std.tasks.Tasks } {
+    let t = Tiles { at: Vec.filled<u32>(FEELS.len(), NOTHING), px: [], scale: std.f32.pow(1.75 / std.f32.max(0.05, tall), 0.7) }
+    if st.relief <= 0.0 || st.bands >= 1.0 || st.pixels >= 16.0 { return t }
+    let has = Vec.filled<bool>(FEELS.len(), false)
+    for v in m.verts { has[made_of(m, (v.u * PAL_COUNT.to_f32()).to_u32()).to_u64()] = true }
+    let need = [i.to_u32() for i in 1u64..FEELS.len() if has[i]]
+    let jobs: Vec<(u32, i32)> = []
+    for q in need { for b in 0i32..BANDS { jobs.push((q, b)) } }
+    let strips = std.tasks.par_map(jobs.view_of(), { j => band_of(j.0, j.1) })
+    let ids = [i for i in 0u64..need.len()]
+    let all = std.tasks.par_map(ids.view_of(), { i =>
+        let out: Vec<V3> = Vec.with_capacity<V3>(87381u64)
+        for b in 0u64..BANDS.to_u64() { for p in strips[i * BANDS.to_u64() + b] { out.push(p) } }
+        smaller(mut out)
+        out
+    })
+    let lit = any_crack(m)
+    let deep = if lit { std.tasks.par_map(all.view_of(), { q => cracks_of(q.view_of()) }) } else { [] }
+    for i in 0u64..need.len() {
+        t.at[need[i].to_u64()] = t.px.len().to_u32()
+        for q in all[i] { t.px.push(q) }
+        if lit { for q in deep[i] { t.cracks.push(q) } }
+    }
+    t
+}
+
+/// Between the four nearest points of one size of a tile.
+@inline(always)
+priv fn point(px: [V3], from: u64, n: i32, u: f32, v: f32) -> V3 {
+    let x = (u - std.f32.floor(u)) * n.to_f32() - 0.5 + n.to_f32()
+    let y = (v - std.f32.floor(v)) * n.to_f32() - 0.5 + n.to_f32()
+    let i = x.to_i32()
+    let j = y.to_i32()
+    let a = x - i.to_f32()
+    let b = y - j.to_f32()
+    let x0 = i % n
+    let x1 = (i + 1) % n
+    let r0 = from + ((j % n) * n).to_u64()
+    let r1 = from + (((j + 1) % n) * n).to_u64()
+    let p = px[r0 + x0.to_u64()]
+    let q = px[r0 + x1.to_u64()]
+    let r = px[r1 + x0.to_u64()]
+    let s = px[r1 + x1.to_u64()]
+    let k0 = (1.0 - a) * (1.0 - b)
+    let k1 = a * (1.0 - b)
+    let k2 = (1.0 - a) * b
+    let k3 = a * b
+    v3(p.x * k0 + q.x * k1 + r.x * k2 + s.x * k3, p.y * k0 + q.y * k1 + r.y * k2 + s.y * k3, p.z * k0 + q.z * k1 + r.z * k2 + s.z * k3)
+}
+
+/// How a material feels at `home`: from three sides, `w` says how much of each; `level` is the size of tile that fits the picture.
+pub fn touch(t: Tiles, made: u32, home: V3, w: V3, level: f32) -> V3 { looked_up(t, t.px.view_of(), made, home, w, level) }
+
+/// How much of a crack there is at `home`, 0 to 1.
+pub fn crack_at(t: Tiles, made: u32, home: V3, w: V3, level: f32) -> f32 { if t.cracks.len() == 0u64 { 0.0 } else { looked_up(t, t.cracks.view_of(), made, home, w, level).x } }
+
+/// How much of what fills the cracks lies at `home`: in patches, with cold places between.
+pub fn heat_at(home: V3, scale: f32, patches: f32) -> f32 {
+    if patches <= 0.0 { return 1.0 }
+    lerp(1.0, 1.3 * smoothstep((spots(v3_mul(home, 2.4 * scale)) - 0.38) / 0.24), patches)
+}
+
+priv fn looked_up(t: Tiles, px: [V3], made: u32, home: V3, w: V3, level: f32) -> V3 {
+    let k = FEELS[made.to_u64()].size * t.scale
+    let s = std.num.min(STEPS - 2, std.f32.max(0.0, level).to_i32())
+    let mix = clamp01(level - s.to_f32())
+    let from = t.at[made.to_u64()].to_u64()
+    let n: i32 = TILE
+    for _i in 0i32..s {
+        from += (n * n).to_u64()
+        n = n / 2
+    }
+    let next = from + (n * n).to_u64()
+    let sum = v3_zero()
+    for side in 0i32..3i32 {
+        let part = if side == 0 { w.x } else if side == 1 { w.y } else { w.z }
+        if part <= 0.0 { continue }
+        let u = (if side == 0 { home.z } else { home.x }) * k
+        let v = (if side == 1 { home.z } else { home.y }) * k
+        let q = point(px, from, n, u, v)
+        if mix > 0.02 { q = v3_lerp(q, point(px, next, n / 2, u, v), mix) }
+        sum = v3_add(sum, v3_mul(q, part))
+    }
+    sum
+}
+
+/// How much of each of the three sides counts for a surface that faces `n`.
+pub fn sides_of(n: V3) -> V3 {
+    let a = v3(n.x * n.x * n.x * n.x, n.y * n.y * n.y * n.y, n.z * n.z * n.z * n.z)
+    let s = std.f32.max(1.0e-9, a.x + a.y + a.z)
+    let b = v3(std.f32.max(0.0, a.x / s - 0.04), std.f32.max(0.0, a.y / s - 0.04), std.f32.max(0.0, a.z / s - 0.04))
+    v3_mul(b, 1.0 / (b.x + b.y + b.z))
+}
+
+/// Makes the shape itself rugged where a part asks for it: every place moves a little its own way, so nothing tears open.
+pub fn roughen(mut m: CharMesh, tall: f32) {
+    let some: bool = false
+    for f in m.finish { if f.crag > 0.0 { some = true } }
+    if !some { return }
+    let k = 11.0 / tall
+    let turned = Vec.filled<bool>(m.verts.len(), false)
+    for i in 0u64..m.verts.len() {
+        let c = finish_of(m, (m.verts[i].u * PAL_COUNT.to_f32()).to_u32()).crag
+        if c <= 0.0 { continue }
+        let p = m.verts[i].pos
+        let q = v3_mul(p, k)
+        let d = v3(spots(v3_add(q, v3(3.1, 7.7, 1.3))) - 0.5, spots(v3_add(q, v3(17.0, 2.9, 9.4))) - 0.5, spots(v3_add(q, v3(5.6, 23.0, 14.2))) - 0.5)
+        m.verts[i].pos = v3_add(p, v3_mul(d, c * tall * 0.055))
+        turned[i] = true
+    }
+    // the light follows the new shape
+    let sum = Vec.filled<V3>(m.verts.len(), v3_zero())
+    for t in 0u64..(m.tris.len() / 3u64) {
+        let a = m.tris[t * 3u64].to_u64()
+        let b = m.tris[t * 3u64 + 1u64].to_u64()
+        let c = m.tris[t * 3u64 + 2u64].to_u64()
+        if !turned[a] && !turned[b] && !turned[c] { continue }
+        let n = v3_cross(v3_sub(m.verts[b].pos, m.verts[a].pos), v3_sub(m.verts[c].pos, m.verts[a].pos))
+        sum[a] = v3_add(sum[a], n)
+        sum[b] = v3_add(sum[b], n)
+        sum[c] = v3_add(sum[c], n)
+    }
+    for i in 0u64..m.verts.len() { if turned[i] && v3_len(sum[i]) > 1.0e-14 { m.verts[i].norm = v3_norm(sum[i]) } }
+}
+
+test "surface: a tile goes on where it ends, and stays within bounds" {
+    for made in 1u32..11u32 {
+        for i in 0i32..64i32 {
+            let q = (i.to_f32() + 0.37) / 64.0
+            let a = grain_of(made, q, 0.4137)
+            let b = grain_of(made, q + 1.0, 0.4137)
+            let c = grain_of(made, q, 1.4137)
+            assert std.f32.abs(a.y - b.y) < 0.02 && std.f32.abs(a.y - c.y) < 0.02
+            assert a.x > -0.3 && a.x < 1.3 && a.y > 0.0 && a.y < 1.0
+        }
+    }
+}

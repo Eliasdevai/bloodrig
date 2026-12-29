@@ -1,0 +1,831 @@
+/// Modelling tools: a `Part` is a closed set of triangles in base units; `emit` warps it to the body, works out which way
+/// is out, gives it smooth normals with hard edges where it bends more than `crease` degrees, and binds it to the bones.
+namespace bloodrig
+
+pub const PAL_PRIMARY: u32 = 0u32
+pub const PAL_SECONDARY: u32 = 1u32
+pub const PAL_TRIM: u32 = 2u32
+pub const PAL_CLOTH: u32 = 3u32
+pub const PAL_LEATHER: u32 = 4u32
+pub const PAL_SKIN: u32 = 5u32
+pub const PAL_GLOW: u32 = 6u32
+pub const PAL_METAL: u32 = 7u32
+pub const PAL_HAIR: u32 = 8u32
+pub const PAL_DARK: u32 = 9u32
+pub const PAL_BONE: u32 = 10u32
+pub const PAL_LIP: u32 = 11u32
+pub const PAL_WHITE: u32 = 12u32
+pub const PAL_WOOD: u32 = 13u32
+pub const PAL_BLUSH: u32 = 14u32
+/// Swatches from here on are the recipe's own colours
+pub const PAL_OWN: u32 = 16u32
+pub const PAL_COUNT: u32 = 128u32
+
+@derive(Copy)
+pub struct V2 {
+    pub x: f32
+    pub y: f32
+}
+
+pub fn v2(x: f32, y: f32) -> V2 { V2 { x, y } }
+
+@derive(Copy)
+pub struct Vertex {
+    pub pos: V3
+    pub norm: V3
+    /// place in the palette texture: swatch, and light (0) to dark (1)
+    pub u: f32
+    pub v: f32
+    pub j0: u16
+    pub j1: u16
+    pub w0: f32
+    pub w1: f32
+    /// two more bones, where a melted skin has several near
+    pub j2: u16 = 0u16
+    pub j3: u16 = 0u16
+    pub w2: f32 = 0.0
+    pub w3: f32 = 0.0
+    pub ao: f32
+    /// from the root (0) to the tip (1) of a part that changes colour on the way
+    pub t: f32 = 0.0
+    /// which loose part it belongs to (loose.blood), from 1; 0 = none
+    pub loose: u16 = 0u16
+}
+
+pub struct CharMesh {
+    pub verts: Vec<Vertex>
+    pub tris: Vec<u32>
+    pub palette: Vec<Rgb>
+    /// what the recipe's own colours are made of: the swatch each behaves like
+    pub stuff: Vec<u32> = []
+    /// and their material (surface.blood)
+    pub made: Vec<u32> = []
+    /// the material of skin, and of what is primary and secondary: a wolf has fur there, a golem stone. `base_`: of the figure as a whole
+    pub hide: u32 = MADE_SKIN
+    pub coat: u32 = MADE_CLOTH
+    pub base_hide: u32 = MADE_SKIN
+    pub base_coat: u32 = MADE_CLOTH
+    /// what goes on top of the own swatches: cracks, another colour at the tip; and what the style gives to all
+    pub finish: Vec<Finish> = []
+    pub all_over: Finish = Finish {}
+    pub tiles: Tiles = Tiles {}
+    /// chains, cloth and other things that wait for bones of their own
+    pub loose: Vec<Loose> = []
+    /// the first so many vertices are the body that stands on the floor; gear, cape, tail and wings follow
+    pub body_verts: u64
+    /// vertices of eyes that can close: from, to, and the height and depth of their middle
+    pub eyes_from: u64 = 0u64
+    /// parts of face and hands that get a small bone of their own
+    pub groups: Vec<Group> = []
+    /// part of the triangles that is kept, and whether every triangle shows as a flat face
+    pub detail: f32 = 1.0
+    pub facets: bool = false
+    /// gear in the hands gets lines of light
+    pub runes: bool = false
+    pub eyes_to: u64 = 0u64
+    pub eyes_at: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+/// The swatch that `idx` behaves like: metal, cloth, light.
+pub fn stuff_of(m: CharMesh, idx: u32) -> u32 { if idx < PAL_OWN { idx } else { m.stuff[(idx - PAL_OWN).to_u64()] } }
+
+/// What a surface has besides one colour. A glow below 0 means: not at all.
+@derive(Copy)
+pub struct Finish {
+    /// what fills its cracks, and how much light that gives
+    pub crack: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub crack_glow: f32 = -1.0
+    /// the colour at its tip, and how much light
+    pub end: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub end_glow: f32 = -1.0
+    /// how rugged its shape is
+    pub crag: f32 = 0.0
+}
+
+pub fn same_finish(a: Finish, b: Finish) -> bool {
+    a.crack_glow == b.crack_glow && a.end_glow == b.end_glow && a.crag == b.crag && v3_len(v3_sub(a.crack, b.crack)) < 1.0e-6 && v3_len(v3_sub(a.end, b.end)) < 1.0e-6
+}
+
+/// The finish of swatch `idx`: its own, and what the style says for all that has none.
+pub fn finish_of(m: CharMesh, idx: u32) -> Finish {
+    let f = if idx >= PAL_OWN { m.finish[(idx - PAL_OWN).to_u64()] } else { Finish {} }
+    let s = stuff_of(m, idx)
+    if f.crack_glow < 0.0 && m.all_over.crack_glow >= 0.0 && s != PAL_GLOW && s != PAL_DARK && s != PAL_WHITE && made_of(m, idx) != MADE_CLOTH {
+        f.crack = m.all_over.crack
+        f.crack_glow = m.all_over.crack_glow
+    }
+    f
+}
+
+/// The material that goes with a swatch in the part that is being made now.
+pub fn made_for(m: CharMesh, stuff: u32) -> u32 {
+    if stuff == PAL_PRIMARY || stuff == PAL_SECONDARY { return m.coat }
+    if stuff == PAL_SKIN || stuff == PAL_BLUSH || stuff == PAL_LIP { return m.hide }
+    if stuff == PAL_CLOTH { return MADE_CLOTH }
+    if stuff == PAL_TRIM || stuff == PAL_METAL { return MADE_METAL }
+    if stuff == PAL_LEATHER { return MADE_LEATHER }
+    if stuff == PAL_HAIR { return MADE_FUR }
+    if stuff == PAL_BONE { return MADE_BONE }
+    if stuff == PAL_WOOD { return MADE_WOOD }
+    MADE_SMOOTH
+}
+
+/// What swatch `idx` of the finished figure is made of.
+pub fn made_of(m: CharMesh, idx: u32) -> u32 {
+    if idx >= PAL_OWN { return m.made[(idx - PAL_OWN).to_u64()] }
+    if idx == PAL_PRIMARY || idx == PAL_SECONDARY { return m.base_coat }
+    if idx == PAL_SKIN || idx == PAL_BLUSH || idx == PAL_LIP { return m.base_hide }
+    made_for(m, idx)
+}
+
+/// A swatch for a colour of the recipe; the same colour of the same stuff is used again.
+pub fn own_swatch(mut m: CharMesh, c: Rgb, stuff: u32) -> Option<u32> { own_made(mut m, c, stuff, made_for(m, stuff), Finish {}) }
+
+pub fn own_made(mut m: CharMesh, c: Rgb, stuff: u32, made: u32, finish: Finish) -> Option<u32> {
+    for i in 0u64..m.stuff.len() {
+        let q = m.palette[PAL_OWN.to_u64() + i]
+        if m.stuff[i] == stuff && m.made[i] == made && same_finish(m.finish[i], finish) && q.r == c.r && q.g == c.g && q.b == c.b { return .Some(PAL_OWN + i.to_u32()) }
+    }
+    if m.stuff.len() >= (PAL_COUNT - PAL_OWN).to_u64() { return .None }
+    m.palette.push(c)
+    m.stuff.push(stuff)
+    m.made.push(made)
+    m.finish.push(finish)
+    .Some(PAL_OWN + m.stuff.len().to_u32() - 1u32)
+}
+
+/// Vertices from..to that hang on a new bone `name` at `at` (metres), on bone `parent`.
+pub struct Group {
+    pub name: str
+    pub parent: u64
+    pub at: V3
+    pub from: u64
+    pub to: u64
+}
+
+pub fn pal_u(idx: u32) -> f32 { (idx.to_f32() + 0.5) / PAL_COUNT.to_f32() }
+
+/// Bones along a line from `o` in direction `d`: the bone changes at each cut, blended over `w` to both sides.
+@derive(Copy)
+pub struct Skin {
+    pub o: V3
+    pub d: V3
+    pub w: f32
+    pub n: u32
+    pub j0: u64
+    pub j1: u64
+    pub j2: u64
+    pub c0: f32
+    pub c1: f32
+}
+
+pub fn rigid(j: u64) -> Skin { Skin { o: v3_zero(), d: v3_zero(), w: 0.0, n: 1u32, j0: j, j1: j, j2: j, c0: 0.0, c1: 0.0 } }
+pub fn chain2(o: V3, d: V3, j0: u64, j1: u64, cut: f32, w: f32) -> Skin { Skin { o, d, w, n: 2u32, j0, j1, j2: j1, c0: cut, c1: 0.0 } }
+pub fn chain3(o: V3, d: V3, j0: u64, j1: u64, j2: u64, c0: f32, c1: f32, w: f32) -> Skin { Skin { o, d, w, n: 3u32, j0, j1, j2, c0, c1 } }
+
+pub struct Part {
+    pub p: Vec<V3>
+    pub t: Vec<u32>
+    /// outlines of the round bodies in it, so they can melt together (melt.blood)
+    pub flesh: Vec<Flesh> = []
+    /// how far each point is on the way to the tip; empty = it does not matter
+    pub along: Vec<f32> = []
+}
+
+pub fn part() -> Part { Part { p: [], t: [] } }
+
+priv fn tri(mut a: Part, i: u32, j: u32, k: u32) {
+    a.t.push(i)
+    a.t.push(j)
+    a.t.push(k)
+}
+
+priv fn quad(mut a: Part, i: u32, j: u32, k: u32, l: u32) {
+    tri(mut a, i, j, k)
+    tri(mut a, i, k, l)
+}
+
+/// Turns the triangles from `t0` on outward: each primitive is closed, so its volume must be positive.
+priv fn orient(mut a: Part, t0: u64) {
+    let vol: f32 = 0.0
+    let o = a.p[a.t[t0].to_u64()]
+    let t = t0
+    while t < a.t.len() {
+        let p0 = v3_sub(a.p[a.t[t].to_u64()], o)
+        vol += v3_dot(p0, v3_cross(v3_sub(a.p[a.t[t + 1u64].to_u64()], o), v3_sub(a.p[a.t[t + 2u64].to_u64()], o)))
+        t += 3u64
+    }
+    if vol >= 0.0 { return }
+    t = t0
+    while t < a.t.len() {
+        let k = a.t[t + 1u64]
+        a.t[t + 1u64] = a.t[t + 2u64]
+        a.t[t + 2u64] = k
+        t += 3u64
+    }
+}
+
+/// Point of a rounded square ("squircle") at angle `a`: 0 = front (+Z), a quarter = left (+X). `e` 2 = ellipse, 4 = boxy.
+pub fn squircle(a: f32, rx: f32, rf: f32, rb: f32, e: f32) -> V2 {
+    let s = std.f32.sin(a)
+    let c = std.f32.cos(a)
+    let k = 2.0 / e
+    let x = std.f32.copysign(std.f32.pow(std.f32.abs(s) + 1.0e-9, k), s) * rx
+    let z = std.f32.copysign(std.f32.pow(std.f32.abs(c) + 1.0e-9, k), c) * (if c > 0.0 { rf } else { rb })
+    v2(x, z)
+}
+
+/// One slice of a loft: height, half width, front and back depth, and where its middle is.
+@derive(Copy)
+pub struct Ring {
+    pub y: f32
+    pub rx: f32
+    pub rf: f32
+    pub rb: f32
+    pub cx: f32
+    pub cz: f32
+}
+
+pub fn ring(y: f32, rx: f32, rf: f32, rb: f32) -> Ring { Ring { y, rx, rf, rb, cx: 0.0, cz: 0.0 } }
+pub fn ring_at(y: f32, rx: f32, rf: f32, rb: f32, cx: f32, cz: f32) -> Ring { Ring { y, rx, rf, rb, cx, cz } }
+
+priv fn cat(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+}
+
+/// A ring at `t` in 0..n-1 on a smooth line through all rings.
+pub fn ring_between(rs: [Ring], t: f32) -> Ring {
+    let n = rs.len().to_i32()
+    let i = std.num.min(std.num.max(t.to_i32(), 0), n - 2)
+    let f = t - i.to_f32()
+    let a = rs[std.num.max(i - 1, 0).to_u64()]
+    let b = rs[i.to_u64()]
+    let c = rs[(i + 1).to_u64()]
+    let d = rs[std.num.min(i + 2, n - 1).to_u64()]
+    Ring {
+        y: cat(a.y, b.y, c.y, d.y, f), rx: std.f32.max(0.0, cat(a.rx, b.rx, c.rx, d.rx, f))
+        rf: std.f32.max(0.0, cat(a.rf, b.rf, c.rf, d.rf, f)), rb: std.f32.max(0.0, cat(a.rb, b.rb, c.rb, d.rb, f))
+        cx: cat(a.cx, b.cx, c.cx, d.cx, f), cz: cat(a.cz, b.cz, c.cz, d.cz, f)
+    }
+}
+
+/// A closed body through the rings, `sub` steps between two of them (1 = straight), flat lids on both ends.
+pub fn add_loft(mut a: Part, rs: [Ring], segs: i32, sub: i32, e: f32) {
+    let t0 = a.t.len()
+    let rows = (rs.len().to_i32() - 1) * sub
+    let base = a.p.len().to_u32()
+    let su = segs.to_u32()
+    for r in 0i32..=rows {
+        let q = if sub == 1 { rs[r.to_u64()] } else { ring_between(rs, r.to_f32() / sub.to_f32()) }
+        for s in 0i32..segs {
+            let c = squircle((s.to_f32() / segs.to_f32()) * TAU, q.rx, q.rf, q.rb, e)
+            a.p.push(v3(q.cx + c.x, q.y, q.cz + c.y))
+        }
+    }
+    for r in 0u32..rows.to_u32() {
+        for s in 0u32..su {
+            let n = (s + 1u32) % su
+            quad(mut a, base + r * su + s, base + r * su + n, base + (r + 1u32) * su + n, base + (r + 1u32) * su + s)
+        }
+    }
+    let q0 = rs[0]
+    let q1 = rs[rs.len() - 1u64]
+    let c0 = a.p.len().to_u32()
+    a.p.push(v3(q0.cx, q0.y, q0.cz))
+    a.p.push(v3(q1.cx, q1.y, q1.cz))
+    let top = base + rows.to_u32() * su
+    for s in 0u32..su {
+        let n = (s + 1u32) % su
+        tri(mut a, c0, base + n, base + s)
+        tri(mut a, c0 + 1u32, top + s, top + n)
+    }
+    orient(mut a, t0)
+}
+
+pub fn add_ball(mut a: Part, c: V3, rx: f32, ry: f32, rz: f32, segs: i32, rows: i32) {
+    let t0 = a.t.len()
+    let base = a.p.len().to_u32()
+    let su = segs.to_u32()
+    a.p.push(v3(c.x, c.y - ry, c.z))
+    for r in 1i32..rows {
+        let ph = (r.to_f32() / rows.to_f32()) * PI
+        for s in 0i32..segs {
+            let th = (s.to_f32() / segs.to_f32()) * TAU
+            a.p.push(v3(c.x + std.f32.sin(ph) * std.f32.sin(th) * rx, c.y - std.f32.cos(ph) * ry, c.z + std.f32.sin(ph) * std.f32.cos(th) * rz))
+        }
+    }
+    let last = a.p.len().to_u32()
+    a.p.push(v3(c.x, c.y + ry, c.z))
+    a.flesh.push(flesh_of(a, base.to_u64(), [c], [v3(rx, 0.0, 0.0)], [v3(0.0, ry, 0.0)], v3(0.0, 0.0, rz)))
+    for s in 0u32..su {
+        let n = (s + 1u32) % su
+        tri(mut a, base, base + 1u32 + n, base + 1u32 + s)
+        for r in 0u32..(rows.to_u32() - 2u32) {
+            let i = base + 1u32 + r * su
+            quad(mut a, i + s, i + n, i + su + n, i + su + s)
+        }
+        tri(mut a, last, last - su + s, last - su + n)
+    }
+    orient(mut a, t0)
+}
+
+/// A box with its edges cut off by `cut`.
+pub fn add_box(mut a: Part, c: V3, hx: f32, hy: f32, hz: f32, cut: f32) {
+    let t0 = a.t.len()
+    let base = a.p.len().to_u32()
+    let ys: [f32; 4] = [-hy, -hy + cut, hy - cut, hy]
+    for r in 0u64..4u64 {
+        let d: f32 = if r == 0u64 || r == 3u64 { cut } else { 0.0 }
+        let x = hx - d
+        let z = hz - d
+        let pts: [V2; 8] = [v2(x - cut, z), v2(x, z - cut), v2(x, cut - z), v2(x - cut, -z), v2(cut - x, -z), v2(-x, cut - z), v2(-x, z - cut), v2(cut - x, z)]
+        for q in pts { a.p.push(v3(c.x + q.x, c.y + ys[r], c.z + q.y)) }
+    }
+    for r in 0u32..3u32 {
+        for s in 0u32..8u32 {
+            let n = (s + 1u32) % 8u32
+            quad(mut a, base + r * 8u32 + s, base + r * 8u32 + n, base + (r + 1u32) * 8u32 + n, base + (r + 1u32) * 8u32 + s)
+        }
+    }
+    for s in 1u32..7u32 {
+        tri(mut a, base, base + s + 1u32, base + s)
+        tri(mut a, base + 24u32, base + 24u32 + s, base + 25u32 + s)
+    }
+    orient(mut a, t0)
+}
+
+/// A round bar along `path` with a radius at each point; `flat` squeezes it along the second axis.
+pub fn add_tube(mut a: Part, path: [V3], radii: [f32], segs: i32, flat: f32) {
+    let t0 = a.t.len()
+    let n = path.len()
+    let base = a.p.len().to_u32()
+    let su = segs.to_u32()
+    let side = v3(1.0, 0.0, 0.0)
+    for i in 0u64..n {
+        let d = v3_norm(v3_sub(path[if i + 1u64 < n { i + 1u64 } else { i }], path[if i > 0u64 { i - 1u64 } else { 0u64 }]))
+        if i == 0u64 && std.f32.abs(d.x) > 0.8 { side = v3(0.0, 1.0, 0.0) }
+        // carry the first axis along, so the bar does not twist
+        side = v3_norm(v3_sub(side, v3_mul(d, v3_dot(side, d))))
+        let other = v3_cross(d, side)
+        for s in 0i32..segs {
+            let th = (s.to_f32() / segs.to_f32()) * TAU
+            a.p.push(v3_add(path[i], v3_add(v3_mul(side, std.f32.cos(th) * radii[i]), v3_mul(other, std.f32.sin(th) * radii[i] * flat))))
+        }
+    }
+    for r in 0u32..(n.to_u32() - 1u32) {
+        for s in 0u32..su {
+            let m = (s + 1u32) % su
+            quad(mut a, base + r * su + s, base + r * su + m, base + (r + 1u32) * su + m, base + (r + 1u32) * su + s)
+        }
+    }
+    let c = a.p.len().to_u32()
+    a.p.push(path[0])
+    a.p.push(path[n - 1u64])
+    let top = base + (n.to_u32() - 1u32) * su
+    for s in 0u32..su {
+        let m = (s + 1u32) % su
+        tri(mut a, c, base + m, base + s)
+        tri(mut a, c + 1u32, top + s, top + m)
+    }
+    orient(mut a, t0)
+}
+
+/// A slice of a body along any line: where, half its width (across, X) and half its height.
+@derive(Copy)
+pub struct Seg {
+    pub at: V3
+    pub w: f32
+    pub h: f32
+}
+
+pub fn seg(x: f32, y: f32, z: f32, w: f32, h: f32) -> Seg { Seg { at: v3(x, y, z), w, h } }
+
+priv fn seg_between(rs: [Seg], t: f32) -> Seg {
+    let n = rs.len().to_i32()
+    let i = std.num.min(std.num.max(t.to_i32(), 0), n - 2)
+    let f = t - i.to_f32()
+    let a = rs[std.num.max(i - 1, 0).to_u64()]
+    let b = rs[i.to_u64()]
+    let c = rs[(i + 1).to_u64()]
+    let d = rs[std.num.min(i + 2, n - 1).to_u64()]
+    seg(cat(a.at.x, b.at.x, c.at.x, d.at.x, f), cat(a.at.y, b.at.y, c.at.y, d.at.y, f), cat(a.at.z, b.at.z, c.at.z, d.at.z, f), std.f32.max(0.0, cat(a.w, b.w, c.w, d.w, f)), std.f32.max(0.0, cat(a.h, b.h, c.h, d.h, f)))
+}
+
+/// Across and up at `t`. For a line that never climbs steeply up is simply up. Otherwise across stays with X, the same way
+/// for the whole line, so no part of it twists.
+priv fn seg_axes(rs: [Seg], t: f32) -> (V3, V3) {
+    let n = rs.len() - 1u64
+    let end = n.to_f32()
+    let d = v3_norm(v3_sub(seg_between(rs, std.f32.min(end, t + 0.08)).at, seg_between(rs, std.f32.max(0.0, t - 0.08)).at))
+    let steep: f32 = 0.0
+    let far = v2(0.0, 0.0)
+    for i in 0u64..n {
+        let e = v3_sub(rs[i + 1u64].at, rs[i].at)
+        let l = v3_len(e)
+        if l < 1.0e-6 { continue }
+        steep = std.f32.max(steep, std.f32.abs(e.y) / l)
+        far = v2(std.f32.max(far.x, std.f32.abs(e.x) / l), std.f32.max(far.y, std.f32.abs(e.z) / l))
+    }
+    let side = if steep < 0.90 && std.f32.abs(d.y) < 0.97 {
+        v3_norm(v3_cross(v3(0.0, 1.0, 0.0), d))
+    } else {
+        // X, or Z for a line that runs to the side
+        let back: f32 = if rs[n].at.z < rs[0].at.z - 0.0001 { -1.0 } else { 1.0 }
+        let right: f32 = if rs[n].at.x < rs[0].at.x { 1.0 } else { -1.0 }
+        let x = if far.x > 0.90 && far.x > far.y { v3(0.0, 0.0, right) } else { v3(back, 0.0, 0.0) }
+        v3_norm(v3_sub(x, v3_mul(d, v3_dot(x, d))))
+    }
+    (side, v3_cross(d, side))
+}
+
+/// On the skin of such a body: `t` in 0..n-1 along it, `a` round it (0 = top; the front of a line that climbs is its underside), `off` above it.
+pub fn seg_point(rs: [Seg], t: f32, a: f32, off: f32, e: f32) -> V3 {
+    let q = seg_between(rs, t)
+    let (side, up) = seg_axes(rs, t)
+    let c = squircle(a, q.w + off, q.h + off, q.h + off, e)
+    v3_add(q.at, v3_add(v3_mul(side, c.x), v3_mul(up, c.y)))
+}
+
+/// One smooth skin along a line; it closes in a round end when the first and last slice are small.
+pub fn add_body(mut a: Part, rs: [Seg], segs: i32, sub: i32, e: f32) {
+    let t0 = a.t.len()
+    let rows = (rs.len().to_i32() - 1) * sub
+    let base = a.p.len().to_u32()
+    let su = segs.to_u32()
+    for r in 0i32..=rows {
+        for s in 0i32..segs { a.p.push(seg_point(rs, r.to_f32() / sub.to_f32(), s.to_f32() / segs.to_f32() * TAU, 0.0, e)) }
+    }
+    for r in 0u32..rows.to_u32() {
+        for s in 0u32..su {
+            let n = (s + 1u32) % su
+            quad(mut a, base + r * su + s, base + r * su + n, base + (r + 1u32) * su + n, base + (r + 1u32) * su + s)
+        }
+    }
+    let c = a.p.len().to_u32()
+    a.p.push(rs[0].at)
+    a.p.push(rs[rs.len() - 1u64].at)
+    let top = base + rows.to_u32() * su
+    for s in 0u32..su {
+        let n = (s + 1u32) % su
+        tri(mut a, c, base + n, base + s)
+        tri(mut a, c + 1u32, top + s, top + n)
+    }
+    orient(mut a, t0)
+    let at: Vec<V3> = []
+    let side: Vec<V3> = []
+    let up: Vec<V3> = []
+    let steps = (rs.len().to_i32() - 1) * std.num.min(sub, 2)
+    for r in 0i32..=steps {
+        let t = r.to_f32() / std.num.min(sub, 2).to_f32()
+        let q = seg_between(rs, t)
+        let (x, y) = seg_axes(rs, t)
+        at.push(q.at)
+        side.push(v3_mul(x, std.f32.max(q.w, 1.0e-4)))
+        up.push(v3_mul(y, std.f32.max(q.h, 1.0e-4)))
+    }
+    a.flesh.push(flesh_of(a, base.to_u64(), at, side, up, v3_zero()))
+}
+
+/// The outline of what `a` got since point `first`, with one of its points to notice later changes.
+priv fn flesh_of(a: Part, first: u64, at: Vec<V3>, side: Vec<V3>, up: Vec<V3>, fore: V3) -> Flesh {
+    let count = a.p.len() - first
+    Flesh { first, count, at: at.clone(), side: side.clone(), up: up.clone(), fore, probe: a.p[first + count / 3u64] }
+}
+
+/// A plate in the X-Y plane with the outline `pts` (seen from its middle every point is visible) and a slanted edge:
+/// the outline lies at `z` 0 +- `edge`, the faces at +- `half`, shrunk to `inset`.
+pub fn add_plate(mut a: Part, pts: [V2], half: f32, edge: f32, inset: f32) {
+    let t0 = a.t.len()
+    let n = pts.len().to_u32()
+    let c = v2(0.0, 0.0)
+    for p in pts { c = v2(c.x + p.x / n.to_f32(), c.y + p.y / n.to_f32()) }
+    let base = a.p.len().to_u32()
+    let zs: [f32; 4] = [-half, -edge, edge, half]
+    for r in 0u64..4u64 {
+        let k: f32 = if r == 0u64 || r == 3u64 { inset } else { 1.0 }
+        for p in pts { a.p.push(v3(c.x + (p.x - c.x) * k, c.y + (p.y - c.y) * k, zs[r])) }
+    }
+    a.p.push(v3(c.x, c.y, -half))
+    a.p.push(v3(c.x, c.y, half))
+    let mid = base + 4u32 * n
+    for s in 0u32..n {
+        let m = (s + 1u32) % n
+        for r in 0u32..3u32 { quad(mut a, base + r * n + s, base + r * n + m, base + (r + 1u32) * n + m, base + (r + 1u32) * n + s) }
+        tri(mut a, mid, base + m, base + s)
+        tri(mut a, mid + 1u32, base + 3u32 * n + s, base + 3u32 * n + m)
+    }
+    orient(mut a, t0)
+}
+
+/// Index in a net of points, stopping at its borders or going round.
+priv fn net(base: u32, cols: i32, rows: i32, closed: bool, c: i32, r: i32) -> u64 {
+    let cc = if closed { (c + cols) % cols } else { std.num.min(std.num.max(c, 0), cols - 1) }
+    base.to_u64() + (std.num.min(std.num.max(r, 0), rows - 1) * cols + cc).to_u64()
+}
+
+/// A sheet with thickness `th`: `f(u, v)` is its outside. `closed` joins u = 1 to u = 0. For hoods, helmets, hair, skirts, capes.
+pub fn add_shell(mut a: Part, nu: i32, nv: i32, closed: bool, th: f32, f: (f32, f32) -> V3) {
+    let t0 = a.t.len()
+    let cols = if closed { nu } else { nu + 1 }
+    let rows = nv + 1
+    let base = a.p.len().to_u32()
+    for r in 0i32..rows {
+        for c in 0i32..cols { a.p.push(f(c.to_f32() / nu.to_f32(), r.to_f32() / nv.to_f32())) }
+    }
+    // the middle, to know which side of the sheet is out
+    let mid = v3_zero()
+    for i in base.to_u64()..a.p.len() { mid = v3_add(mid, a.p[i]) }
+    mid = v3_mul(mid, 1.0 / (rows * cols).to_f32())
+    let out: Vec<V3> = []
+    let sign: f32 = 0.0
+    for r in 0i32..rows {
+        for c in 0i32..cols {
+            let du = v3_sub(a.p[net(base, cols, rows, closed, c + 1, r)], a.p[net(base, cols, rows, closed, c - 1, r)])
+            let dv = v3_sub(a.p[net(base, cols, rows, closed, c, r + 1)], a.p[net(base, cols, rows, closed, c, r - 1)])
+            let n = v3_cross(du, dv)
+            // at a pole all of a row is one point: take the row beside it
+            if v3_len(du) < 1.0e-5 {
+                let rr = if r == 0 { 1 } else { r - 1 }
+                n = v3_cross(v3_sub(a.p[net(base, cols, rows, closed, c + 1, rr)], a.p[net(base, cols, rows, closed, c - 1, rr)]), dv)
+            }
+            let l = v3_len(n)
+            let q = if l > 1.0e-9 { v3_mul(n, 1.0 / l) } else { v3_zero() }
+            sign += v3_dot(q, v3_sub(a.p[net(base, cols, rows, closed, c, r)], mid))
+            out.push(q)
+        }
+    }
+    let k = if sign >= 0.0 { -th } else { th }
+    // one normal for a pole, or its inside would be torn
+    for r in 0i32..rows {
+        let i = (r * cols).to_u64()
+        if v3_len(v3_sub(a.p[net(base, cols, rows, closed, 0, r)], a.p[net(base, cols, rows, closed, cols / 2, r)])) < 1.0e-5 && v3_len(v3_sub(a.p[net(base, cols, rows, closed, 0, r)], a.p[net(base, cols, rows, closed, cols / 4, r)])) < 1.0e-5 {
+            let sum = v3_zero()
+            for c in 0u64..cols.to_u64() { sum = v3_add(sum, out[i + c]) }
+            for c in 0u64..cols.to_u64() { out[i + c] = v3_norm(sum) }
+        }
+    }
+    for i in 0u64..out.len() { a.p.push(v3_add(a.p[base.to_u64() + i], v3_mul(out[i], k))) }
+    let inner = (rows * cols).to_u32()
+    let cu = cols.to_u32()
+    let wide = nu.to_u32()
+    for r in 0u32..nv.to_u32() {
+        for c in 0u32..wide {
+            let n = (c + 1u32) % (if closed { cu } else { cu + 1u32 })
+            let i = base + r * cu + c
+            let j = base + r * cu + n
+            quad(mut a, i, j, j + cu, i + cu)
+            quad(mut a, i + inner + cu, j + inner + cu, j + inner, i + inner)
+        }
+        if !closed {
+            let i = base + r * cu
+            let j = i + cu - 1u32
+            quad(mut a, i, i + cu, i + inner + cu, i + inner)
+            quad(mut a, j + inner, j + inner + cu, j + cu, j)
+        }
+    }
+    for c in 0u32..wide {
+        let n = (c + 1u32) % (if closed { cu } else { cu + 1u32 })
+        let top = base + nv.to_u32() * cu
+        quad(mut a, base + n, base + c, base + inner + c, base + inner + n)
+        quad(mut a, top + c, top + n, top + inner + n, top + inner + c)
+    }
+    orient(mut a, t0)
+}
+
+/// Turns, moves and sizes everything the part has from vertex `from` on.
+pub fn move_part(mut a: Part, from: u64, m: Mat4) {
+    for i in from..a.p.len() { a.p[i] = m4_pt(m, a.p[i]) }
+    for i in 0u64..a.flesh.len() { if a.flesh[i].first >= from { flesh_moved(mut a.flesh[i], m) } }
+}
+
+/// Where a part goes: through the warp of a body zone, or straight with a matrix (gear in the hand).
+@derive(Copy)
+pub struct Place {
+    pub body: BodySpec
+    pub scale: f32
+}
+
+pub fn emit(mut m: CharMesh, a: Part, at: Place, zone: Zone, pal: u32, skin: Skin, crease: f32) {
+    let world: Vec<V3> = Vec.with_capacity<V3>(a.p.len())
+    for p in a.p { world.push(v3_mul(warp(at.body, zone, p), at.scale)) }
+    let binds = [skin_bind(skin, p) for p in a.p]
+    emit_world(mut m, a, world.view_of(), binds.view_of(), pal, crease)
+}
+
+/// Same, for a part made in the space of a bone or slot.
+pub fn emit_at(mut m: CharMesh, a: Part, xf: Mat4, pal: u32, joint: u64, crease: f32) {
+    let world: Vec<V3> = Vec.with_capacity<V3>(a.p.len())
+    for p in a.p { world.push(m4_pt(xf, p)) }
+    let binds = Vec.filled<Bind>(a.p.len(), Bind { j0: joint, j1: joint, w0: 1.0 })
+    emit_world(mut m, a, world.view_of(), binds.view_of(), pal, crease)
+}
+
+pub fn emit_world(mut m: CharMesh, a: Part, world: [V3], binds: [Bind], pal: u32, crease: f32) {
+    // same place = same point, also over the seams of a part
+    let ids: Vec<u32> = Vec.with_capacity<u32>(world.len())
+    let seen: Map<u64, u32> = Map.new()
+    let count: u32 = 0u32
+    let lo: f32 = 1.0e9
+    let hi: f32 = -1.0e9
+    for p in world {
+        let key = ((p.x + 40.0) * 20000.0).to_u64() * 4398046511104u64 + ((p.y + 40.0) * 20000.0).to_u64() * 2097152u64 + ((p.z + 40.0) * 20000.0).to_u64()
+        match seen.lookup(key) {
+            .Some(i) => { ids.push(i) }
+            .None => {
+                seen.insert(key, count)
+                ids.push(count)
+                count += 1u32
+            }
+        }
+        lo = std.f32.min(lo, p.y)
+        hi = std.f32.max(hi, p.y)
+    }
+    // one triangle list over welded points, thinned when asked; `ts` names corners by a vertex of the part
+    let ts: Vec<u32> = []
+    if m.detail < 0.999 && a.t.len() > 60u64 {
+        let spot = Vec.filled<V3>(count.to_u64(), v3_zero())
+        let some = Vec.filled<u32>(count.to_u64(), 0u32)
+        for i in 0u64..world.len() {
+            spot[ids[i].to_u64()] = world[i]
+            some[ids[i].to_u64()] = i.to_u32()
+        }
+        let welded: Vec<u32> = []
+        for t in 0u64..(a.t.len() / 3u64) {
+            let i0 = ids[a.t[t * 3u64].to_u64()]
+            let i1 = ids[a.t[t * 3u64 + 1u64].to_u64()]
+            let i2 = ids[a.t[t * 3u64 + 2u64].to_u64()]
+            if i0 == i1 || i1 == i2 || i2 == i0 { continue }
+            welded.push(i0)
+            welded.push(i1)
+            welded.push(i2)
+        }
+        for q in thin(spot.view_of(), welded.view_of(), m.detail) { ts.push(some[q.to_u64()]) }
+    } else {
+        for q in a.t { ts.push(q) }
+    }
+    let nt = ts.len() / 3u64
+    let fnorm: Vec<V3> = Vec.with_capacity<V3>(nt)
+    let volume: f32 = 0.0
+    let o = world[0]
+    for t in 0u64..nt {
+        let p0 = v3_sub(world[ts[t * 3u64].to_u64()], o)
+        let p1 = v3_sub(world[ts[t * 3u64 + 1u64].to_u64()], o)
+        let p2 = v3_sub(world[ts[t * 3u64 + 2u64].to_u64()], o)
+        let n = v3_cross(v3_sub(p1, p0), v3_sub(p2, p0))
+        volume += v3_dot(p0, n)
+        fnorm.push(n)
+    }
+    let flip = volume < 0.0
+    // corners round each point
+    let first = Vec.filled<u32>(count.to_u64() + 1u64, 0u32)
+    let real: Vec<bool> = Vec.with_capacity<bool>(nt)
+    for t in 0u64..nt {
+        let i = ids[ts[t * 3u64].to_u64()]
+        let j = ids[ts[t * 3u64 + 1u64].to_u64()]
+        let k = ids[ts[t * 3u64 + 2u64].to_u64()]
+        let ok = i != j && j != k && k != i
+        real.push(ok)
+        if ok {
+            first[i.to_u64() + 1u64] += 1u32
+            first[j.to_u64() + 1u64] += 1u32
+            first[k.to_u64() + 1u64] += 1u32
+        }
+    }
+    for i in 0u64..count.to_u64() { first[i + 1u64] += first[i] }
+    let fill = first.clone()
+    let round = Vec.filled<u32>(first[count.to_u64()].to_u64(), 0u32)
+    for t in 0u64..nt {
+        if !real[t] { continue }
+        for c in 0u64..3u64 {
+            let i = ids[ts[t * 3u64 + c].to_u64()].to_u64()
+            round[fill[i].to_u64()] = t.to_u32()
+            fill[i] += 1u32
+        }
+    }
+    let limit = if m.facets { 0.9995 } else { std.f32.cos(crease * PI / 180.0) }
+    let made: Vec<u32> = Vec.filled<u32>(round.len(), 0u32)
+    let start = m.verts.len()
+    let span = std.f32.max(hi - lo, 0.12)
+    let mid = (hi + lo) * 0.5
+    let sgn: f32 = if flip { -1.0 } else { 1.0 }
+    for t in 0u64..nt {
+        if !real[t] { continue }
+        let fl = v3_len(fnorm[t])
+        if fl < 1.0e-12 { continue }
+        let fu = v3_mul(fnorm[t], 1.0 / fl)
+        let idx: [u32; 3] = [0u32, 0u32, 0u32]
+        for c in 0u64..3u64 {
+            let src = ts[t * 3u64 + c].to_u64()
+            let i = ids[src].to_u64()
+            let sum = v3_zero()
+            for q in first[i].to_u64()..first[i + 1u64].to_u64() {
+                let g = fnorm[round[q].to_u64()]
+                let gl = v3_len(g)
+                if gl > 1.0e-12 && v3_dot(g, fu) >= limit * gl { sum = v3_add(sum, g) }
+            }
+            let n = v3_mul(v3_norm(sum), sgn)
+            // the same point with the same normal is one vertex
+            let found: u32 = 0u32
+            for q in first[i].to_u64()..first[i + 1u64].to_u64() {
+                if made[q] == 0u32 {
+                    let q0 = bound(world[src], n, pal, binds[src], 0.5 - (world[src].y - mid) / span)
+                    if a.along.len() > 0u64 { q0.t = a.along[src] }
+                    m.verts.push(q0)
+                    made[q] = (m.verts.len() - start).to_u32()
+                    found = m.verts.len().to_u32() - 1u32
+                    break
+                }
+                let at = start + made[q].to_u64() - 1u64
+                if v3_dot(m.verts[at].norm, n) > 0.9995 {
+                    found = at.to_u32()
+                    break
+                }
+            }
+            idx[c] = found
+        }
+        m.tris.push(idx[0])
+        m.tris.push(if flip { idx[2] } else { idx[1] })
+        m.tris.push(if flip { idx[1] } else { idx[2] })
+    }
+}
+
+/// The one or two bones a vertex hangs on.
+@derive(Copy)
+pub struct Bind {
+    pub j0: u64
+    pub j1: u64
+    pub w0: f32
+}
+
+priv fn skin_bind(k: Skin, base: V3) -> Bind {
+    if k.n <= 1u32 { return Bind { j0: k.j0, j1: k.j0, w0: 1.0 } }
+    let x = v3_dot(v3_sub(base, k.o), k.d)
+    if k.n == 3u32 && x > (k.c0 + k.c1) * 0.5 { return Bind { j0: k.j1, j1: k.j2, w0: 1.0 - smoothstep((x - k.c1 + k.w) / (2.0 * k.w)) } }
+    Bind { j0: k.j0, j1: k.j1, w0: 1.0 - smoothstep((x - k.c0 + k.w) / (2.0 * k.w)) }
+}
+
+/// Bones in a row, each reaching from its own joint to the next: a point follows the nearest one, blended over `soft` at the joints.
+pub fn chain_bind(bones: [u64], at: [V3], p: V3, soft: f32) -> Bind {
+    let n = bones.len()
+    if n == 1u64 { return Bind { j0: bones[0], j1: bones[0], w0: 1.0 } }
+    let best: f32 = 1.0e9
+    let which: u64 = 0
+    let along: f32 = 0.0
+    let long: f32 = 1.0
+    for i in 0u64..n {
+        let a = at[i]
+        let last = i + 1u64 == n
+        let b = if last { v3_add(a, v3_sub(a, at[i - 1u64])) } else { at[i + 1u64] }
+        let d = v3_sub(b, a)
+        let l = v3_len(d)
+        if l < 1.0e-6 { continue }
+        let x = v3_dot(v3_sub(p, a), d) / l
+        let c = std.f32.max(0.0, if last { x } else { std.f32.min(x, l) })
+        let away = v3_len(v3_sub(p, v3_add(a, v3_mul(d, c / l))))
+        if away < best {
+            best = away
+            which = i
+            along = c
+            long = l
+        }
+    }
+    if along < soft && which > 0u64 { return Bind { j0: bones[which - 1u64], j1: bones[which], w0: 0.5 - 0.5 * along / soft } }
+    if long - along < soft && which + 1u64 < n { return Bind { j0: bones[which], j1: bones[which + 1u64], w0: 0.5 + 0.5 * (long - along) / soft } }
+    Bind { j0: bones[which], j1: bones[which], w0: 1.0 }
+}
+
+priv fn bound(pos: V3, norm: V3, pal: u32, k: Bind, shade: f32) -> Vertex {
+    let j0 = k.j0
+    let w0 = if k.j0 == k.j1 { 1.0 } else { k.w0 }
+    if w0 < 0.004 {
+        j0 = k.j1
+        w0 = 1.0
+    }
+    if w0 > 0.996 {
+        // the validator wants joint 0 where the weight is 0
+        return Vertex { pos, norm, u: pal_u(pal), v: clamp01(shade), j0: j0.to_u16(), j1: 0u16, w0: 1.0, w1: 0.0, ao: 1.0 }
+    }
+    Vertex { pos, norm, u: pal_u(pal), v: clamp01(shade), j0: j0.to_u16(), j1: k.j1.to_u16(), w0, w1: 1.0 - w0, ao: 1.0 }
+}
+
+test "build: parts come out closed, facing out, with unit normals" {
+    let m = CharMesh { verts: [], tris: [], palette: [], body_verts: 0u64 }
+    let a = part()
+    add_loft(mut a, [ring(0.0, 0.3, 0.3, 0.3), ring(0.5, 0.4, 0.4, 0.3), ring(1.0, 0.2, 0.2, 0.2)], 12, 3, 2.6)
+    add_ball(mut a, v3(2.0, 0.0, 0.0), 0.3, 0.2, 0.3, 10, 6)
+    add_box(mut a, v3(4.0, 0.0, 0.0), 0.3, 0.2, 0.3, 0.03)
+    add_tube(mut a, [v3(6.0, 0.0, 0.0), v3(6.0, 1.0, 0.0), v3(6.5, 1.5, 0.0)], [0.2, 0.2, 0.01], 8, 1.0)
+    add_plate(mut a, [v2(-1.0, -5.0), v2(1.0, -5.0), v2(0.0, -3.0)], 0.1, 0.05, 0.8)
+    add_shell(mut a, 16, 6, true, 0.05, { u, v => v3(std.f32.sin(u * TAU) * std.f32.cos(v * 1.5), std.f32.sin(v * 1.5) + 4.0, std.f32.cos(u * TAU) * std.f32.cos(v * 1.5)) })
+    emit_at(mut m, a, m4_id(), PAL_METAL, 0u64, 40.0)
+    let wrong: u64 = 0u64
+    for t in 0u64..(m.tris.len() / 3u64) {
+        let p = m.verts[m.tris[t * 3u64].to_u64()]
+        let q = m.verts[m.tris[t * 3u64 + 1u64].to_u64()]
+        let r = m.verts[m.tris[t * 3u64 + 2u64].to_u64()]
+        let n = v3_cross(v3_sub(q.pos, p.pos), v3_sub(r.pos, p.pos))
+        if v3_dot(n, v3_add(p.norm, v3_add(q.norm, r.norm))) < 0.0 { wrong += 1u64 }
+        assert std.f32.abs(v3_len(p.norm) - 1.0) < 0.001
+    }
+    assert wrong == 0u64
+}

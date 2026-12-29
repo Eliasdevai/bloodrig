@@ -1,0 +1,7 @@
+.blood/
+target/
+out/
+*.glb
+*.png
+*.mp4
+!docs/**/*.png

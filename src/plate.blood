@@ -1,0 +1,387 @@
+/// Full plate: layered steel with trimmed edges and, when asked, runes that glow. Made for tall figures, but it goes through
+/// the same warp as everything else, so it fits any body.
+namespace bloodrig
+
+/// A line of light that lies on a surface.
+priv fn add_rune(mut p: Part, line: [V3], r: f32) {
+    let radii = Vec.filled<f32>(line.len(), r)
+    radii[0] = r * 0.3
+    radii[line.len() - 1u64] = r * 0.3
+    add_tube(mut p, line, radii.view_of(), 5, 1.0)
+}
+
+// ---- torso
+
+priv fn breast_low(a: f32) -> f32 { 0.735 - 0.055 * bump(a, 0.40) }
+priv fn breast_high(a: f32) -> f32 { 1.115 - 0.050 * bump(a, 0.45) }
+
+/// How far the breastplate stands off the body: two broad muscles and a keel between them.
+priv fn breast_off(a: f32, v: f32) -> f32 {
+    let x = std.f32.abs(a)
+    0.040 + 0.046 * bump(x - 0.52, 0.34) * std.f32.sin(clamp01(v * 0.95 + 0.05) * PI) + 0.034 * bump(a, 0.075) * (1.0 - 0.4 * v)
+}
+
+priv fn breast_pt(a: f32, v: f32, off: f32) -> V3 { torso_pt(a, lerp(breast_low(a), breast_high(a), v), breast_off(a, v) + off) }
+
+pub fn plate_torso(mut k: Maker, l: LookSpec) {
+    let sk = torso_skin()
+    // hoops round the belly, each over the one below
+    let p = part()
+    for i in 0i32..4i32 {
+        let y = 0.575 + 0.050 * i.to_f32()
+        torso_sheet(mut p, 0.0, TAU, 40, 2, 0.022, { a => y - 0.012 - 0.026 * bump(std.f32.sin(a * 0.5), 0.22) }, { a => y + 0.052 - 0.026 * bump(std.f32.sin(a * 0.5), 0.22) }, { _, v => 0.030 - 0.018 * v })
+    }
+    put(mut k, p, .Torso, PAL_METAL, sk, 36.0)
+    p = part()
+    torso_sheet(mut p, -1.40, 1.40, 44, 10, 0.035, { a => breast_low(a) }, { a => breast_high(a) }, { a, v => breast_off(a, v) })
+    put(mut k, p, .Torso, PAL_METAL, sk, 46.0)
+    p = part()
+    torso_sheet(mut p, 1.62, TAU - 1.62, 30, 7, 0.03, { _ => 0.735 }, { _ => 1.110 }, { a, v => 0.030 + 0.026 * bump(std.f32.abs(a - PI) - 0.55, 0.35) * std.f32.sin(v * PI) - 0.012 * bump(a - PI, 0.10) })
+    put(mut k, p, .Torso, PAL_METAL, sk, 46.0)
+
+    // trimmed edges
+    p = part()
+    torso_sheet(mut p, -1.42, 1.42, 44, 1, 0.040, { a => breast_low(a) - 0.014 }, { a => breast_low(a) + 0.022 }, { a, _ => breast_off(a, 0.03) + 0.012 })
+    torso_sheet(mut p, -1.42, 1.42, 44, 1, 0.040, { a => breast_high(a) - 0.020 }, { a => breast_high(a) + 0.012 }, { a, _ => breast_off(a, 0.97) + 0.012 })
+    for s in SIDES {
+        // down the side of each muscle to the keel
+        let line: Vec<V3> = []
+        for i in 0i32..9i32 {
+            let t = i.to_f32() / 8.0
+            line.push(breast_pt(s * lerp(1.18, 0.16, std.f32.pow(t, 0.8)), lerp(0.93, 0.13, std.f32.pow(t, 1.5)), 0.004))
+        }
+        add_tube(mut p, line.view_of(), [0.010, 0.017, 0.018, 0.018, 0.018, 0.018, 0.018, 0.016, 0.008], 6, 1.0)
+    }
+    put(mut k, p, .Torso, PAL_TRIM, sk, 42.0)
+
+    // gorget: two rising collars
+    p = part()
+    add_shell(mut p, 32, 3, true, 0.03, { u, v =>
+        let a = u * TAU
+        let r = lerp(0.330, 0.245, v)
+        let c = squircle(a, r * 1.05, r, r, 2.2)
+        v3(c.x, 1.075 + 0.070 * v, c.y)
+    })
+    add_shell(mut p, 32, 3, true, 0.028, { u, v =>
+        let a = u * TAU
+        let r = lerp(0.232, 0.262, v * v)
+        let c = squircle(a, r * 1.05, r, r, 2.2)
+        v3(c.x, 1.115 + v * (0.125 - 0.040 * bump(std.f32.sin(a * 0.5), 0.35)), c.y)
+    })
+    put(mut k, p, .Torso, PAL_METAL, rigid(B_CHEST), 42.0)
+    p = part()
+    add_shell(mut p, 32, 1, true, 0.040, { u, v =>
+        let a = u * TAU
+        let c = squircle(a, 0.268 * 1.05, 0.268, 0.268, 2.2)
+        v3(c.x, 1.222 - 0.040 * bump(std.f32.sin(a * 0.5), 0.35) + 0.026 * v, c.y)
+    })
+    put(mut k, p, .Torso, PAL_TRIM, rigid(B_CHEST), 42.0)
+
+    // a jewel in a setting on the keel
+    let c = breast_pt(0.0, 0.66, 0.0)
+    gem(mut k, v3(0.0, c.y, c.z), 1.0, sk)
+    if l.runes {
+        p = part()
+        for s in SIDES {
+            // branches from the jewel to the shoulders and down to the belly
+            add_rune(mut p, [breast_pt(s * 0.17, 0.74, 0.004), breast_pt(s * 0.34, 0.80, 0.004), breast_pt(s * 0.52, 0.72, 0.004), breast_pt(s * 0.74, 0.80, 0.004), breast_pt(s * 0.92, 0.80, 0.004)], 0.0095)
+            add_rune(mut p, [breast_pt(s * 0.17, 0.58, 0.004), breast_pt(s * 0.34, 0.50, 0.004), breast_pt(s * 0.40, 0.36, 0.004)], 0.0095)
+            add_rune(mut p, [breast_pt(s * 0.34, 0.50, 0.004), breast_pt(s * 0.52, 0.52, 0.004), breast_pt(s * 0.62, 0.62, 0.004)], 0.0085)
+            add_rune(mut p, [breast_pt(s * 0.52, 0.72, 0.004), breast_pt(s * 0.56, 0.88, 0.004)], 0.0080)
+        }
+        put(mut k, p, .Torso, PAL_GLOW, sk, 60.0)
+    }
+
+    plate_skirt(mut k, l)
+}
+
+/// A diamond that glows in a metal frame, standing out to the front at `c`.
+priv fn gem(mut k: Maker, c: V3, size: f32, sk: Skin) {
+    let p = part()
+    add_plate(mut p, [v2(-0.082, 0.0), v2(-0.030, -0.055), v2(0.0, -0.112), v2(0.030, -0.055), v2(0.082, 0.0), v2(0.030, 0.055), v2(0.0, 0.112), v2(-0.030, 0.055)], 0.030, 0.008, 0.66)
+    move_part(mut p, 0u64, m4_trs(c, q_id(), v3(size, size, 1.0)))
+    put(mut k, p, .Torso, PAL_TRIM, sk, 30.0)
+    p = part()
+    add_ball(mut p, v3(c.x, c.y, c.z + 0.022), 0.034 * size, 0.046 * size, 0.030, 8, 4)
+    put(mut k, p, .Torso, PAL_GLOW, sk, 30.0)
+}
+
+/// Belt, plates over the hips in two layers, and a banner of cloth in front and behind.
+priv fn plate_skirt(mut k: Maker, l: LookSpec) {
+    let hips = rigid(B_HIPS)
+    let p = part()
+    for i in 0i32..6i32 {
+        // three on each side, open in front and behind for the cloth
+        let s: f32 = if i < 3 { 1.0 } else { -1.0 }
+        let c = s * (0.62 + 0.94 * (i % 3).to_f32())
+        torso_sheet(mut p, c - 0.46, c + 0.46, 9, 3, 0.024, { a => 0.335 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.46, 2.0) }, { _ => 0.450 }, { a, v => 0.100 - 0.030 * v + 0.012 * bump(a - c, 0.10) })
+        torso_sheet(mut p, c - 0.50, c + 0.50, 9, 3, 0.024, { a => 0.420 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.50, 2.0) }, { _ => 0.545 }, { a, v => 0.098 - 0.050 * v + 0.012 * bump(a - c, 0.10) })
+    }
+    put(mut k, p, .Torso, PAL_METAL, hips, 40.0)
+    p = part()
+    for i in 0i32..6i32 {
+        let s: f32 = if i < 3 { 1.0 } else { -1.0 }
+        let c = s * (0.62 + 0.94 * (i % 3).to_f32())
+        torso_sheet(mut p, c - 0.47, c + 0.47, 9, 1, 0.030, { a => 0.329 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.46, 2.0) }, { a => 0.345 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.46, 2.0) }, { a, _ => 0.107 + 0.012 * bump(a - c, 0.10) })
+        torso_sheet(mut p, c - 0.51, c + 0.51, 9, 1, 0.030, { a => 0.414 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.50, 2.0) }, { a => 0.431 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.50, 2.0) }, { a, _ => 0.105 + 0.012 * bump(a - c, 0.10) })
+    }
+    // belt
+    torso_sheet(mut p, 0.0, TAU, 40, 1, 0.045, { _ => 0.530 }, { _ => 0.590 }, { _, _ => 0.058 })
+    put(mut k, p, .Torso, PAL_TRIM, hips, 42.0)
+    let b = torso_pt(0.0, 0.560, 0.066)
+    gem(mut k, v3(0.0, 0.552, b.z), 0.86, hips)
+
+    p = part()
+    for back in [0.0f32, PI] {
+        torso_sheet(mut p, back - 0.40, back + 0.40, 12, 8, 0.018, { a =>
+            let x = (a - back) / 0.40
+            (if l.torn { 0.205 + torn(x * 2.2 + back) * 0.9 } else { 0.175 + 0.045 * std.f32.abs(x) })
+        }, { _ => 0.545 }, { a, v =>
+            // under the plates on both sides, over them nowhere
+            let under = smoothstep((std.f32.abs(a - back) - 0.08) / 0.12) * smoothstep(v / 0.35)
+            0.050 + 0.045 * (1.0 - v) + 0.010 * std.f32.cos((a - back) * 15.0) * (1.0 - v) - 0.034 * under
+        })
+    }
+    put(mut k, p, .Torso, PAL_CLOTH, hips, 50.0)
+}
+
+// ---- arms
+
+pub fn plate_arms(mut k: Maker, l: LookSpec) {
+    sleeves(mut k, PAL_SECONDARY, 50.0, [[0.12, 0.085, 0.085], [0.18, 0.108, 0.110], [0.32, 0.104, 0.104], [0.44, 0.090, 0.090], [0.56, 0.092, 0.092], [0.74, 0.074, 0.074]], 14, 2)
+    sleeves(mut k, PAL_METAL, 40.0, [[0.300, 0.106, 0.106], [0.308, 0.122, 0.122], [0.360, 0.124, 0.126], [0.415, 0.108, 0.110], [0.421, 0.092, 0.092]], 18, 1)
+    let el = chain2(v3_zero(), v3(1.0, 0.0, 0.0), B_UPPERARM_L, B_LOWERARM_L, 0.454, 0.03)
+    let er = chain2(v3_zero(), v3(-1.0, 0.0, 0.0), B_UPPERARM_R, B_LOWERARM_R, 0.454, 0.03)
+    put_pair(mut k, .ArmL, .ArmR, PAL_METAL, el, er, 45.0, { mut p => add_ball(mut p, v3(0.462, BASE_ARM_Y, -0.030), 0.062, 0.108, 0.100, 14, 8) })
+    // a fin at the elbow
+    put_pair(mut k, .ArmL, .ArmR, PAL_TRIM, el, er, 40.0, { mut p =>
+        add_tube(mut p, [v3(0.462, BASE_ARM_Y + 0.075, -0.060), v3(0.458, BASE_ARM_Y + 0.110, -0.125), v3(0.440, BASE_ARM_Y + 0.105, -0.205)], [0.046, 0.036, 0.004], 8, 0.5)
+        add_sleeve(mut p, [[0.448, 0.108, 0.106], [0.451, 0.116, 0.112], [0.473, 0.116, 0.112], [0.476, 0.108, 0.106]], 18, 1)
+    })
+    // gauntlet with a wide cuff that runs to a point
+    sleeves(mut k, PAL_METAL, 40.0, [[0.520, 0.100, 0.100], [0.530, 0.132, 0.134], [0.575, 0.128, 0.130], [0.660, 0.104, 0.106], [0.725, 0.096, 0.096], [0.738, 0.080, 0.080]], 20, 1)
+    sleeves(mut k, PAL_TRIM, 40.0, [[0.514, 0.112, 0.112], [0.518, 0.148, 0.150], [0.540, 0.146, 0.148], [0.545, 0.124, 0.124]], 20, 1)
+    sleeves(mut k, PAL_TRIM, 40.0, [[0.700, 0.092, 0.092], [0.704, 0.108, 0.108], [0.722, 0.106, 0.106], [0.726, 0.088, 0.088]], 18, 1)
+    hands(mut k, PAL_METAL, PAL_SECONDARY, 0.030, PAL_METAL, NOTHING)
+    if l.runes {
+        put_pair(mut k, .ArmL, .ArmR, PAL_GLOW, rigid(B_LOWERARM_L), rigid(B_LOWERARM_R), 60.0, { mut p =>
+            let y = BASE_ARM_Y
+            add_rune(mut p, [v3(0.560, y + 0.130, 0.0), v3(0.595, y + 0.124, 0.0), v3(0.625, y + 0.106, 0.045), v3(0.665, y + 0.095, 0.045)], 0.009)
+            add_rune(mut p, [v3(0.595, y + 0.124, 0.0), v3(0.625, y + 0.106, -0.045), v3(0.665, y + 0.095, -0.045)], 0.009)
+            add_rune(mut p, [v3(0.640, y + 0.111, 0.0), v3(0.690, y + 0.102, 0.0)], 0.009)
+        })
+    }
+}
+
+/// On the upper plate of the shoulder, at `x` along the arm.
+priv fn shoulder_pt(x: f32, a: f32) -> V3 {
+    let v = clamp01((x - 0.060) / 0.290)
+    let q = 0.262 * std.f32.pow(std.f32.sin((0.16 + 0.84 * v) * PI * 0.5), 0.52) + 0.004
+    v3(x, BASE_ARM_Y + 0.012 + std.f32.cos(a) * q, std.f32.sin(a) * q * 1.04)
+}
+
+/// Shoulders in three layers under a standing ridge.
+pub fn plate_pauldrons(mut k: Maker, l: LookSpec) {
+    let sl = rigid(B_UPPERARM_L)
+    let sr = rigid(B_UPPERARM_R)
+    put_pair(mut k, .ArmL, .ArmR, PAL_METAL, sl, sr, 44.0, { mut p =>
+        add_lame(mut p, 0.300, 0.500, 0.178, 0.30)
+        add_lame(mut p, 0.220, 0.430, 0.214, 0.36)
+        add_lame(mut p, 0.060, 0.350, 0.262, 0.52)
+    })
+    put_pair(mut k, .ArmL, .ArmR, PAL_TRIM, sl, sr, 42.0, { mut p =>
+        for q in [v3(0.350, 0.270, 0.026), v3(0.430, 0.222, 0.020), v3(0.500, 0.186, 0.018)] {
+            add_shell(mut p, 18, 1, false, 0.030, { u, v =>
+                let a = lerp(-1.98, 1.98, u)
+                v3(q.x - q.z + v * q.z * 1.4, BASE_ARM_Y + 0.012 + std.f32.cos(a) * q.y, std.f32.sin(a) * q.y * 1.04)
+            })
+        }
+        // the ridge that keeps a blade from the neck
+        add_shell(mut p, 16, 3, false, 0.022, { u, v =>
+            let a = lerp(-1.15, 1.15, u)
+            let r = 0.215 + 0.125 * v * bump(a, 0.85)
+            v3(0.170 - 0.030 * v, BASE_ARM_Y + 0.012 + std.f32.cos(a) * r, std.f32.sin(a) * r * 1.04)
+        })
+        for s in SIDES { add_ball(mut p, v3(0.268, BASE_ARM_Y + 0.012 + std.f32.cos(s * 1.45) * 0.250, std.f32.sin(s * 1.45) * 0.258), 0.024, 0.024, 0.020, 8, 5) }
+    })
+    if l.pauldrons == "spiked" {
+        put_pair(mut k, .ArmL, .ArmR, PAL_METAL, sl, sr, 45.0, { mut p =>
+            for a in [-0.75f32, 0.0, 0.75] {
+                let c = std.f32.cos(a)
+                let s = std.f32.sin(a)
+                add_tube(mut p, [v3(0.26, BASE_ARM_Y + c * 0.235, s * 0.24), v3(0.30, BASE_ARM_Y + c * 0.340, s * 0.34), v3(0.35, BASE_ARM_Y + c * 0.440, s * 0.43)], [0.050, 0.030, 0.003], 7, 1.0)
+            }
+        })
+    }
+    if l.runes {
+        put_pair(mut k, .ArmL, .ArmR, PAL_GLOW, sl, sr, 60.0, { mut p =>
+            add_rune(mut p, [shoulder_pt(0.282, -0.95), shoulder_pt(0.282, -0.60), shoulder_pt(0.250, -0.42), shoulder_pt(0.282, -0.24), shoulder_pt(0.282, 0.0), shoulder_pt(0.282, 0.24), shoulder_pt(0.250, 0.42), shoulder_pt(0.282, 0.60), shoulder_pt(0.282, 0.95)], 0.0095)
+            add_rune(mut p, [shoulder_pt(0.250, 0.0), shoulder_pt(0.215, 0.12), shoulder_pt(0.250, 0.24)], 0.008)
+            add_rune(mut p, [shoulder_pt(0.250, 0.0), shoulder_pt(0.215, -0.12), shoulder_pt(0.250, -0.24)], 0.008)
+        })
+    }
+}
+
+// ---- legs
+
+priv fn shin_pt(y: f32, a: f32) -> V3 {
+    let v = (y - 0.150) / 0.125
+    let r = 0.118 + 0.022 * std.f32.sin(clamp01(v * 0.8 + 0.1) * PI) + 0.026 * bump(a, 0.12) + 0.003
+    v3(BASE_LEG_X + std.f32.sin(a) * r, y, std.f32.cos(a) * r)
+}
+
+pub fn plate_legs(mut k: Maker, l: LookSpec) {
+    let ul = rigid(B_UPPERLEG_L)
+    let ur = rigid(B_UPPERLEG_R)
+    let ll = rigid(B_LOWERLEG_L)
+    let lr = rigid(B_LOWERLEG_R)
+    let x = BASE_LEG_X
+    if l.feet == "boots" { boots(mut k, PAL_METAL, PAL_SECONDARY) }
+    // thigh, front and side
+    put_pair(mut k, .LegL, .LegR, PAL_METAL, ul, ur, 42.0, { mut p =>
+        add_shell(mut p, 18, 4, false, 0.022, { u, v =>
+            let a = lerp(-1.9, 1.9, u)
+            let r = 0.132 + 0.012 * v + 0.014 * bump(a, 0.12)
+            v3(x + std.f32.sin(a) * r, 0.322 + 0.165 * v, std.f32.cos(a) * r)
+        })
+    })
+    // shin with a keel, calf behind it
+    put_pair(mut k, .LegL, .LegR, PAL_METAL, ll, lr, 42.0, { mut p =>
+        add_shell(mut p, 18, 5, false, 0.022, { u, v =>
+            let a = lerp(-1.75, 1.75, u)
+            let r = 0.118 + 0.022 * std.f32.sin(clamp01(v * 0.8 + 0.1) * PI) + 0.026 * bump(a, 0.12)
+            v3(x + std.f32.sin(a) * r, 0.150 + v * 0.125, std.f32.cos(a) * r)
+        })
+        add_shell(mut p, 12, 4, false, 0.020, { u, v =>
+            let a = PI + lerp(-1.35, 1.35, u)
+            let r = 0.116 + 0.030 * std.f32.sin(clamp01(v * 0.75 + 0.12) * PI)
+            v3(x + std.f32.sin(a) * r, 0.155 + v * 0.110, std.f32.cos(a) * r)
+        })
+        // knee cap
+        add_ball(mut p, v3(x, 0.297, 0.050), 0.116, 0.032, 0.108, 16, 8)
+    })
+    put_pair(mut k, .LegL, .LegR, PAL_TRIM, ll, lr, 40.0, { mut p =>
+        for q in [v2(0.150, 0.122), v2(0.268, 0.138)] {
+            add_shell(mut p, 20, 1, true, 0.026, { u, v => v3(x + std.f32.sin(u * TAU) * q.y * 1.06, q.x + 0.011 * v, std.f32.cos(u * TAU) * (q.y * 1.06 + 0.024 * bump(std.f32.sin(u * PI), 0.10))) })
+        }
+        // a point that stands up over the knee and wings beside it
+        add_tube(mut p, [v3(x, 0.284, 0.148), v3(x, 0.302, 0.172), v3(x, 0.334, 0.170)], [0.040, 0.038, 0.003], 7, 0.45)
+        add_tube(mut p, [v3(x + 0.100, 0.298, 0.045), v3(x + 0.135, 0.300, 0.010), v3(x + 0.150, 0.306, -0.060)], [0.024, 0.030, 0.003], 8, 0.5)
+    })
+    if l.feet == "boots" {
+        // plates over the foot
+        put_pair(mut k, .LegL, .LegR, PAL_TRIM, rigid(B_FOOT_L), rigid(B_FOOT_R), 40.0, { mut p =>
+            for i in 0i32..3i32 {
+                let z = 0.085 + 0.070 * i.to_f32()
+                let r = 0.128 - 0.008 * i.to_f32()
+                let h = 0.150 - 0.024 * i.to_f32()
+                add_shell(mut p, 12, 1, false, 0.016, { u, v =>
+                    let a = lerp(-1.45, 1.45, u)
+                    v3(x + 0.004 + std.f32.sin(a) * r, 0.028 + std.f32.cos(a) * (h - 0.028) - 0.006 * v, z + 0.026 * v)
+                })
+            }
+        })
+    }
+    if l.runes {
+        put_pair(mut k, .LegL, .LegR, PAL_GLOW, ll, lr, 60.0, { mut p =>
+            for s in SIDES {
+                add_rune(mut p, [shin_pt(0.255, s * 0.30), shin_pt(0.232, s * 0.30), shin_pt(0.220, s * 0.55), shin_pt(0.190, s * 0.55), shin_pt(0.178, s * 0.34)], 0.0085)
+            }
+        })
+        put_pair(mut k, .LegL, .LegR, PAL_GLOW, ul, ur, 60.0, { mut p =>
+            for s in SIDES { add_rune(mut p, [v3(x + std.f32.sin(s * 0.42) * 0.139, 0.350, std.f32.cos(s * 0.42) * 0.139), v3(x + std.f32.sin(s * 0.42) * 0.142, 0.385, std.f32.cos(s * 0.42) * 0.142), v3(x + std.f32.sin(s * 0.18) * 0.148, 0.400, std.f32.cos(s * 0.18) * 0.148)], 0.0085) }
+        })
+    }
+}
+
+// ---- war helm: closed, with eyes that burn in the slit
+
+priv const HELM: [[f32; 4]; 9] = [
+    [1.215, 0.255, 0.330, 0.290], [1.310, 0.330, 0.430, 0.360], [1.460, 0.390, 0.492, 0.415], [1.640, 0.425, 0.512, 0.460], [1.820, 0.440, 0.490, 0.480]
+    [1.980, 0.418, 0.440, 0.462], [2.110, 0.345, 0.355, 0.385], [2.205, 0.210, 0.215, 0.235], [2.245, 0.020, 0.020, 0.020]
+]
+
+priv fn helm_pt(a: f32, y: f32, off: f32) -> V3 {
+    let rs: Vec<Ring> = []
+    for q in HELM { rs.push(ring(q[0], q[1], q[2], q[3])) }
+    let i: u64 = 0
+    while i < 7u64 && y > HELM[i + 1u64][0] { i += 1 }
+    let q = ring_between(rs.view_of(), i.to_f32() + clamp01((y - HELM[i][0]) / (HELM[i + 1u64][0] - HELM[i][0])))
+    // pressed to an edge in front
+    let c = squircle(a, q.rx, q.rf + 0.050 * bump(a, 0.13), q.rb, 2.25)
+    let n = v3_norm(v3(c.x / (q.rx + 0.01), 0.0, c.y / (q.rf + 0.01)))
+    v3(c.x + n.x * off, y, c.y + n.z * off)
+}
+
+priv fn helm_sheet(mut p: Part, a0: f32, a1: f32, nu: i32, nv: i32, th: f32, low: f32 -> f32, high: f32 -> f32, off: (f32, f32) -> f32) {
+    add_shell(mut p, nu, nv, a1 - a0 > 6.28, th, { u, v =>
+        let a = lerp(a0, a1, u)
+        helm_pt(a, lerp(low(a), high(a), v), off(a, v))
+    })
+}
+
+/// Lower and upper edge of the slit: it rises to the temples.
+priv fn slit_y(a: f32) -> f32 { 1.655 + 0.085 * smoothstep(std.f32.abs(a) / 0.95) }
+
+pub fn warhelm(mut k: Maker, l: LookSpec) {
+    let sk = head_skin()
+    let p = part()
+    helm_sheet(mut p, 0.0, TAU, 48, 18, 0.03, { _ => 1.215 }, { _ => 2.244 }, { _, _ => 0.0 })
+    put(mut k, p, .Head, PAL_METAL, sk, 44.0)
+    // cheeks: a second plate from the slit to the chin, split down the middle
+    p = part()
+    for s in SIDES {
+        helm_sheet(mut p, if s > 0.0 { 0.085 } else { -1.75 }, if s > 0.0 { 1.75 } else { -0.085 }, 20, 6, 0.03, { a => 1.200 + 0.150 * smoothstep((std.f32.abs(a) - 0.7) / 0.9) }, { a => slit_y(a) - 0.050 }, { a, v => 0.034 + 0.018 * std.f32.sin(v * PI) + 0.012 * bump(std.f32.abs(a) - 0.60, 0.2) })
+    }
+    // brow: a hood over the slit
+    helm_sheet(mut p, -1.75, 1.75, 40, 4, 0.03, { a => slit_y(a) + 0.045 - 0.030 * bump(a, 0.14) }, { a => 1.960 + 0.050 * bump(a, 0.4) }, { a, v => 0.050 * (1.0 - v) + 0.010 + 0.022 * bump(a, 0.14) })
+    put(mut k, p, .Head, PAL_METAL, sk, 40.0)
+    p = part()
+    helm_sheet(mut p, -1.20, 1.20, 30, 1, 0.012, { a => slit_y(a) - 0.052 }, { a => slit_y(a) + 0.052 }, { _, _ => 0.008 })
+    helm_sheet(mut p, -0.075, 0.075, 4, 3, 0.012, { _ => 1.270 }, { _ => 1.640 }, { _, _ => 0.010 })
+    for s in SIDES {
+        for i in 0i32..3i32 {
+            let y = 1.330 + 0.070 * i.to_f32()
+            add_tube(mut p, [helm_pt(s * 0.32, y - 0.012, 0.050), helm_pt(s * 0.45, y, 0.058), helm_pt(s * 0.58, y + 0.016, 0.058)], [0.006, 0.016, 0.006], 6, 1.0)
+        }
+    }
+    put(mut k, p, .Head, PAL_DARK, sk, 50.0)
+    // trim round the brow and down the cheeks
+    p = part()
+    let line: Vec<V3> = []
+    for i in 0i32..21i32 {
+        let a = lerp(-1.72, 1.72, i.to_f32() / 20.0)
+        line.push(helm_pt(a, slit_y(a) + 0.052 - 0.030 * bump(a, 0.14), 0.060 + 0.024 * bump(a, 0.14)))
+    }
+    add_tube(mut p, line.view_of(), Vec.filled<f32>(21u64, 0.024).view_of(), 7, 1.0)
+    for s in SIDES {
+        add_tube(mut p, [helm_pt(s * 0.095, 1.600, 0.046), helm_pt(s * 0.095, 1.440, 0.050), helm_pt(s * 0.100, 1.300, 0.044), helm_pt(s * 0.100, 1.205, 0.036)], [0.016, 0.020, 0.020, 0.016], 7, 1.0)
+    }
+    // comb from the brow to the neck
+    add_shell(mut p, 18, 3, false, 0.045, { u, v =>
+        let a = lerp(0.95, -1.35, u)
+        let r = 1.0 + (0.10 + 0.14 * std.f32.sin(u * PI)) * v
+        v3(-0.0225, 1.760 + std.f32.cos(a) * 0.475 * r, std.f32.sin(a) * 0.475 * r)
+    })
+    if l.horns == "none" {
+        // three blades of a wing on each side
+        for s in SIDES {
+            for i in 0i32..3i32 {
+                let t = i.to_f32()
+                let up = 0.52 - 0.15 * t
+                add_tube(mut p, [v3(s * 0.440, 1.800 - 0.060 * t, 0.080 - 0.040 * t), v3(s * 0.520, 1.860 + 0.10 * up - 0.060 * t, -0.060 - 0.050 * t), v3(s * 0.575, 1.850 + 0.60 * up - 0.050 * t, -0.230 - 0.060 * t), v3(s * 0.565, 1.850 + 1.05 * up - 0.040 * t, -0.420 - 0.070 * t)], [0.050, 0.082, 0.070, 0.004], 8, 0.34)
+            }
+        }
+    }
+    put(mut k, p, .Head, PAL_TRIM, sk, 40.0)
+    p = part()
+    for s in SIDES { add_tube(mut p, [helm_pt(s * 0.150, slit_y(0.15) - 0.006, 0.014), helm_pt(s * 0.300, slit_y(0.30), 0.018), helm_pt(s * 0.480, slit_y(0.48) + 0.012, 0.014)], [0.012, 0.032, 0.008], 8, 1.0) }
+    k.m.eyes_from = k.m.verts.len()
+    put(mut k, p, .Head, PAL_GLOW, sk, 60.0)
+    close_range(mut k, v3(0.0, 1.680, 0.46))
+    if l.runes {
+        p = part()
+        for s in SIDES { add_rune(mut p, [helm_pt(s * 0.22, 1.800, 0.046), helm_pt(s * 0.50, 1.850, 0.032), helm_pt(s * 0.74, 1.815, 0.040), helm_pt(s * 1.05, 1.870, 0.030)], 0.014) }
+        put(mut k, p, .Head, PAL_GLOW, sk, 60.0)
+    }
+}
