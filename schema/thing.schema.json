@@ -55,7 +55,7 @@
       "color_end": {"type": "string", "pattern": "^#?[0-9A-Fa-f]{6}$"}, "glow_end": {"type": "number", "minimum": 0, "maximum": 6, "description": "Tube, lathe, plate: colour and light at the tip"},
       "crack": {"type": "string", "pattern": "^#?[0-9A-Fa-f]{6}$"}, "crack_glow": {"type": "number", "minimum": 0, "maximum": 6, "description": "Colour and light in the cracks of its material"},
       "crag": {"type": "number", "minimum": 0, "maximum": 2, "description": "How rugged the shape is"},
-      "physics": {"type": "string", "enum": ["chain", "cloth", "soft"], "description": "Hangs loose and swings: a tube, a sheet or a row of copies"},
+      "physics": {"type": "string", "enum": ["chain", "cloth", "soft", "none"], "description": "Leave out: cloth and chains that hang get bones by themselves. none = stays stiff"},
       "points": {"type": "array", "maxItems": 48, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3}},
       "radii": {"type": "array", "items": {"type": "number", "minimum": 0}},
       "widths": {"type": "array", "items": {"type": "number", "minimum": 0}},

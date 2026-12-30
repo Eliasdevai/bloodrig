@@ -80,11 +80,13 @@ movements fit, own_weapon true (so nothing ready is drawn), and build it from pa
     rust or verdigris in metal (no crack_glow), blood in skin, frost in bone. Far better than thin glowing tubes laid on top. For lava between plates: cracks in the body underneath, dark slabs without them on top. `style.crack` does it for everything.
   color_end #RRGGBB with glow_end 0..6 (tube, lathe, plate): the colour at the tip, fading from the root. Embers at the tips of horns, bloody claws, a blade that glows.
   crag 0..2: makes the shape itself rugged, for rock, bark, old hide: 0.4 is worn, 1 is a crag. Give such a part enough sides.
-  physics chain, cloth or soft: it hangs loose and swings with every movement, by real weight. chain = no strength of its own (chains, ropes, straps, beads),
-    cloth = a sheet that hangs from its first two corners (capes, banners, tabards, rags), soft = springs back (hair, tongues, tentacles, antennae). For a tube with some points,
-    a sheet, or a row of copies: a chain of links is a ring with count, step and turn_step [0,90,0]. Draw it as it hangs at rest. What is at its end (an anchor, a
-    lantern, a spiked ball): give the chain a name and set on of the other part to that name.
-    The ready-made robe, tunic, loincloth, hip plates and cape need no physics: they already swing, and legs push them aside.
+  physics: **mostly leave it out.** What hangs is seen from its shape and its stuff and gets bones by itself: a skirt, kilt, apron, tabard, cape, banner or rag
+    (sheet, plate, lathe or tube of stuff cloth or leather whose lower end is free), a braid of fur, hip plates in a circle (count with around), a hanging chain
+    (ring with count, step down and turn_step [0,90,0]). Legs and arms push it aside, and pockets, buttons and trims on it go along. So always give the stuff, draw
+    things as they hang at rest, and just clear of the body. The ready-made robe, tunic, loincloth, hip plates and cape do the same.
+    Say it only to get something else: none = stays stiff (a frozen cloak, a cape of stone), chain = no strength of its own (ropes, straps, beads), soft = springs back
+    (tongues, tentacles, antennae), cloth = a sheet that hangs from its first two corners. What is at the end of a chain (an anchor, a lantern, a spiked ball): give
+    the chain a name and set on of the other part to that name.
   smooth false = hard edges. sides 3..64 = how round. mirror true = also on the other side.
   Copies: count, with step [x,y,z] and turn_step [deg] between copies and grow (factor per copy); or around R = in a circle of radius R looking
   outward; or scatter [x,y,z] = anywhere within that half size, with jitter 0..1 for different turns and sizes.

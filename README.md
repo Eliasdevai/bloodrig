@@ -20,7 +20,7 @@ Three.js, sprite sheets, or a web page to turn it round in. You can also write t
 
 ![Eight models made with bloodrig](docs/figures.jpg)
 
-One program without dependencies, written in [Blood](https://github.com/anomalyco/blood). No Blender, no Python, no GPU farm.
+One program without dependencies. No Blender, no Python, no GPU farm.
 
 ## Why a recipe
 
@@ -31,7 +31,7 @@ another player. The model follows from it in a fraction of a second, and it is t
 - **Real materials.** Cloth, hammered metal, leather, skin, fur, bone, wood, scales, stone, slime. Lava or rust in the cracks.
 - **Common sense.** A spear stands on the floor, two fists meet on one shaft, a laptop comes to rest on the open palm. What floats, falls over or goes through a head is
   measured and goes back to the AI before you see it.
-- **Weight.** Robes, capes, chains and hair swing, and legs push the cloth aside. It is worked out while the movement is baked and stored as plain keys, so every engine plays it, for nothing.
+- **Weight, without asking.** What hangs is seen from its shape and its stuff: a cloak on a spider, an apron, a lantern on a chain. It gets bones of its own, legs push it aside, and the buttons on it go along. It is worked out while the movement is baked and stored as plain keys, so every engine plays it, for nothing.
 - **Strict.** An unknown word in a recipe is an error that names the choices. bloodrig never guesses.
 
 ## What it makes
@@ -56,6 +56,16 @@ On Linux (x86-64), download the program:
 curl -LO https://github.com/Eliasdevai/bloodrig/releases/latest/download/bloodrig-linux-x86_64.tar.gz
 tar xzf bloodrig-linux-x86_64.tar.gz && ./bloodrig --version
 ```
+
+On a Mac, on Windows or anywhere else with [Node](https://nodejs.org) 18 or newer, no build needed:
+
+```sh
+git clone https://github.com/Eliasdevai/bloodrig && cd bloodrig
+node tools/bloodrig.mjs make "a vampire with a spear"      # with Claude Code, or --ai "another command"
+node tools/bloodrig.mjs build my.json --glb my.glb
+```
+
+That is the same engine as WebAssembly and gives the same `.glb`, byte for byte. Pictures, sprites, crowds and spells need the program itself.
 
 Or build it. You need Docker, for the Blood toolchain:
 
@@ -103,6 +113,12 @@ var orc := Bloodrig.build({"preset": "orc"})
 add_child(orc)
 Bloodrig.player(orc).play("walk")
 ```
+
+## Why Blood
+
+The whole engine is [Blood](https://github.com/anomalyco/blood) without a single dependency: mesh, bones, animation, cloth, renderer, the glTF writer. What a function
+needs from the world stands in its type: `make_character` says `needs { std.tasks.Tasks }` and nothing else, so it cannot touch a file, a clock or the network. The
+program runs that on all processor threads, a web page one after the other, with the same code, and both give the same `.glb`, byte for byte.
 
 ## Speed
 

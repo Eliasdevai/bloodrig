@@ -59,6 +59,8 @@ pub struct Shape {
     pub finish: Finish
     /// how it hangs (loose.blood); 0 = it does not
     pub physics: u32
+    /// it stays stiff, whatever it looks like
+    pub still: bool
     pub stuff: str
     pub points: Vec<V3>
     pub radii: Vec<f32>
@@ -158,7 +160,7 @@ pub fn shapes_of(input: Option<Vec<ShapeInput>>) -> Vec<Shape> fails { SpecError
         size = v3(std.f32.max(size.x, 0.001), std.f32.max(size.y, 0.001), std.f32.max(size.z, 0.001))
         out.push(Shape {
             role: q.role.clone(), name: q.name.clone(), on: q.on.clone(), kind, color
-            finish: finish_from(q, kind, place)?, physics: physics_from(q, kind, place)?
+            finish: finish_from(q, kind, place)?, physics: physics_from(q, kind, place)?, still: q.physics == "none"
             stuff: if q.stuff.is_empty() { "" } else { one_of("$place.stuff", q.stuff, OPT_STUFF)? }
             radii: spread(q.radii ?? [], pts.len(), 0.05, "$place.radii")?, widths: if q.widths is .Some(w) { spread(w, pts.len(), 0.05, "$place.widths")? } else { [] }
             points: pts, at: triple(q.at, v3_zero(), "$place.at")?, size
@@ -174,7 +176,7 @@ pub fn shapes_of(input: Option<Vec<ShapeInput>>) -> Vec<Shape> fails { SpecError
 }
 
 priv fn physics_from(q: ShapeInput, kind: str, place: str) -> u32 fails { SpecError } {
-    if q.physics.is_empty() { return 0u32 }
+    if q.physics.is_empty() || q.physics == "none" { return 0u32 }
     let name = one_of("$place.physics", q.physics, OPT_PHYSICS)?
     if q.role != "detail" { fail bad("$place.physics: only a detail can hang loose; a tail or sway moves by itself") }
     if kind != "tube" && kind != "sheet" && (q.count < 2 || q.step is .None) { fail bad("$place.physics needs a tube, a sheet, or a row of copies (count and step): a single $kind cannot hang loose. To hang it at the end of a chain, give the chain a name and put this one on that name") }
@@ -458,9 +460,12 @@ pub fn put_shapes(mut c: Character, list: [Shape]) fails { SpecError } {
         let hangs = c.mesh.loose.view_of()
         let on = q.on.clone()
         for l in hangs { if !q.on.is_empty() && l.name == q.on { on = l.on.clone() } }
-        for job in 0i32..(if q.physics > 0u32 && (q.kind == "tube" || q.kind == "sheet") { q.count } else { 1 }) {
-        let p = if q.physics > 0u32 && (q.kind == "tube" || q.kind == "sheet") { skin_of_copy(q, job, 1.0) } else { shape_part(q) }
-        let rows = if q.physics > 0u32 { rows_of(q, job) } else { [] }
+        // a part can hang on a part: it goes where that one is
+        if !on.is_empty() && !(c.being is .Person { .. } && is_in(on, PERSON_SPOTS)) && bone_named(c.skel, on).is_none() { for e in c.mesh.pieces { if e.name == q.on { on = e.on.clone() } } }
+        let part = next_part(c.mesh)
+        for job in 0i32..(if one_by_one(q) { q.count } else { 1 }) {
+        let p = if one_by_one(q) { skin_of_copy(q, job, 1.0) } else { shape_part(q) }
+        let rows = if q.physics > 0u32 || pull_of(q) == PULL_LINKS { rows_of(q, job) } else { [] }
         match c.being {
             .Person { spec, .. } => {
                 let name = one_of("parts[$i].on", if on.is_empty() { "chest" } else { on }, PERSON_SPOTS)?
@@ -469,10 +474,12 @@ pub fn put_shapes(mut c: Character, list: [Shape]) fails { SpecError } {
                     let xf = grip_of(spec, c.skel, j)
                     let from = c.mesh.verts.len()
                     emit_at(mut c.mesh, p, xf, pal, j, crease)
-                    hang_up(mut c.mesh, q, name, 0.0, j, from, [[m4_pt(xf, e) for e in r] for r in rows])
+                    hang_up(mut c.mesh, q, part, name, 0.0, j, from, [[m4_pt(xf, e) for e in r] for r in rows])
                     if q.mirror ?? false {
                         flip_part(mut p)
+                        let from = c.mesh.verts.len()
                         emit_at(mut c.mesh, p, xf, pal, j, crease)
+                        hang_up(mut c.mesh, q, part, name, 0.0, j, from, [[m4_pt(xf, v3(-e.x, e.y, e.z)) for e in r] for r in rows])
                     }
                     continue
                 }
@@ -486,7 +493,7 @@ pub fn put_shapes(mut c: Character, list: [Shape]) fails { SpecError } {
                     let w = Part { p: [v3_add(e, s.at) for e in p.p], t: p.t.clone(), along: p.along.clone() }
                     let from = c.mesh.verts.len()
                     emit(mut c.mesh, w, place, s.zone, pal, rigid(s.bone), crease)
-                    hang_up(mut c.mesh, q, name, if !two { 0.0 } else if right { -1.0 } else { 1.0 }, s.bone, from, [[v3_mul(warp(place.body, s.zone, v3_add(if right { v3(-e.x, e.y, e.z) } else { e }, s.at)), place.scale) for e in r] for r in rows])
+                    hang_up(mut c.mesh, q, part, name, if !two { 0.0 } else if right { -1.0 } else { 1.0 }, s.bone, from, [[v3_mul(warp(place.body, s.zone, v3_add(if right { v3(-e.x, e.y, e.z) } else { e }, s.at)), place.scale) for e in r] for r in rows])
                 }
             }
             .Monster(_) => {
@@ -495,13 +502,13 @@ pub fn put_shapes(mut c: Character, list: [Shape]) fails { SpecError } {
                 let o = c.skel.bind_world[j].c3
                 let from = c.mesh.verts.len()
                 emit_at(mut c.mesh, p, m4_trs(o, q_id(), v3(k, k, k)), pal, j, crease)
-                hang_up(mut c.mesh, q, on, if q.mirror ?? false { 1.0 } else { 0.0 }, j, from, [[v3_add(o, v3_mul(e, k)) for e in r] for r in rows])
+                hang_up(mut c.mesh, q, part, on, if q.mirror ?? false { 1.0 } else { 0.0 }, j, from, [[v3_add(o, v3_mul(e, k)) for e in r] for r in rows])
                 if q.mirror ?? false {
                     let r = bone_named(c.skel, on.replace(".l", ".r")) ?? j
                     flip_part(mut p)
                     let from = c.mesh.verts.len()
                     emit_at(mut c.mesh, p, m4_trs(v3(-o.x, o.y, o.z), q_id(), v3(k, k, k)), pal, r, crease)
-                    hang_up(mut c.mesh, q, on, -1.0, r, from, [[v3(-o.x - e.x * k, o.y + e.y * k, o.z + e.z * k) for e in w] for w in rows])
+                    hang_up(mut c.mesh, q, part, on, -1.0, r, from, [[v3(-o.x - e.x * k, o.y + e.y * k, o.z + e.z * k) for e in w] for w in rows])
                 }
             }
         }
@@ -510,7 +517,7 @@ pub fn put_shapes(mut c: Character, list: [Shape]) fails { SpecError } {
 }
 
 /// Remembers that the points from `from` on hang loose, or that they hang at the end of what `q` is on.
-pub fn hang_up(mut m: CharMesh, q: Shape, on: str, side: f32, root: u64, from: u64, rows: Vec<Vec<V3>>) {
+pub fn hang_up(mut m: CharMesh, q: Shape, part: u64, on: str, side: f32, root: u64, from: u64, rows: Vec<Vec<V3>>) {
     let tag: u16 = 0
     if q.physics > 0u32 {
         m.loose.push(Loose { name: if q.name.is_empty() { "loose${m.loose.len() + 1u64}" } else { q.name.clone() }, kind: q.physics, root, side, on: on.clone(), rows: rows.clone() })
@@ -519,7 +526,13 @@ pub fn hang_up(mut m: CharMesh, q: Shape, on: str, side: f32, root: u64, from: u
         for i in 0u64..m.loose.len() { if tag == 0u16 && m.loose[i].name == q.on && (side == 0.0 || m.loose[i].side == 0.0 || m.loose[i].side == side) { tag = (i + 1u64).to_u16() + AT_THE_END } }
     }
     if tag > 0u16 { for i in from..m.verts.len() { m.verts[i].loose = tag } }
+    m.pieces.push(Worked { name: q.name.clone(), on: on.clone(), asked: q.on.clone(), root, pull: pull_of(q), part, round: q.around != 0.0, rows: rows.clone() })
+    let piece = m.pieces.len().to_u16()
+    for i in from..m.verts.len() { m.verts[i].piece = piece }
 }
+
+/// The number of the next part of a recipe.
+pub fn next_part(m: CharMesh) -> u64 { if m.pieces.is_empty() { 1u64 } else { m.pieces[m.pieces.len() - 1u64].part + 1u64 } }
 
 priv fn bone_named(s: Skeleton, name: str) -> Option<u64> {
     for i in 0u64..s.bones.len() { if s.bones[i].name == name { return .Some(i) } }

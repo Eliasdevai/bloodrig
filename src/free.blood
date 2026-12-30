@@ -96,6 +96,11 @@ pub fn wear(mut c: Character, i: Item) {
         for l in i.model.mesh.loose {
             c.mesh.loose.push(Loose { name: l.name.clone(), kind: l.kind, root: bone, side: l.side, on: w.on.clone(), rows: [[m4_pt(m, v3(if right { -p.x } else { p.x }, p.y + lift * i.model.skel.scale, p.z)) for p in r] for r in l.rows] })
         }
+        let pieces = c.mesh.pieces.len().to_u16()
+        let part = next_part(c.mesh)
+        for e in i.model.mesh.pieces {
+            c.mesh.pieces.push(Worked { name: e.name.clone(), on: w.on.clone(), asked: e.asked.clone(), root: bone, pull: e.pull, part: part + e.part, round: e.round, rows: [[m4_pt(m, v3(if right { -p.x } else { p.x }, p.y + lift * i.model.skel.scale, p.z)) for p in r] for r in e.rows] })
+        }
         for v in i.model.mesh.verts {
             let idx = (v.u * PAL_COUNT.to_f32()).to_u64()
             if swatches[idx] == NOTHING { swatches[idx] = nearest_swatch(mut c.mesh, i.model.mesh.palette[idx], stuff_of(i.model.mesh, idx.to_u32()), made_of(i.model.mesh, idx.to_u32()), finish_of(i.model.mesh, idx.to_u32())) }
@@ -116,6 +121,7 @@ pub fn wear(mut c: Character, i: Item) {
             q.w2 = 0.0
             q.w3 = 0.0
             if q.loose > 0u16 { q.loose += loose }
+            if q.piece > 0u16 { q.piece += pieces }
             c.mesh.verts.push(q)
         }
         for t in 0u64..(i.model.mesh.tris.len() / 3u64) {
@@ -406,20 +412,23 @@ priv fn add_free(mut c: Clay, mut made: Vec<Made>, mut legs: Vec<V3>, q: Shape, 
         if role == "detail" { body_done_if(mut c, thing) }
         let hung = false
         for l in c.m.loose { if l.name == on_name { hung = true } }
-        if q.physics > 0u32 || hung {
+        // hair and hide of a creature melt into it; what is made of cloth may hang
+        let pulls = !thing && role == "detail" && pull_of(q) > 0u32 && !(q.stuff == "fur" || q.kind == "tube" && q.stuff == "leather")
+        let part = next_part(c.m)
+        if q.physics > 0u32 || hung || pulls {
             for side in SIDES {
                 if side < 0.0 && !two { continue }
-                let one = q.physics > 0u32 && (q.kind == "tube" || q.kind == "sheet")
+                let one = one_by_one(q)
                 for job in 0i32..(if one { q.count } else { 1 }) {
                     let p = if one { skin_of_copy(q, job, 1.0) } else { shape_part(q) }
                     if side < 0.0 { flip_part(mut p) }
-                    let rows: Vec<Vec<V3>> = if q.physics > 0u32 { rows_of(q, job) } else { [] }
+                    let rows: Vec<Vec<V3>> = if q.physics > 0u32 || pull_of(q) == PULL_LINKS { rows_of(q, job) } else { [] }
                     if side < 0.0 { for r in 0u64..rows.len() { for i in 0u64..rows[r].len() { rows[r][i].x = -rows[r][i].x } } }
                     let at = if rows.len() > 0u64 { rows[0][0] } else { placed(q, 0, side)[0] }
                     let j = nearest(c, made.view_of(), on_name, if two { side } else { 0.0 }, at) ?? 1u64
                     let from = c.m.verts.len()
                     emit_at(mut c.m, p, m4_id(), pal, j, crease)
-                    hang_up(mut c.m, q, on_name, if two { side } else { 0.0 }, j, from, rows)
+                    hang_up(mut c.m, q, part, on_name, if two { side } else { 0.0 }, j, from, rows)
                     if !q.name.is_empty() && job == 0 { made.push(Made { name: name.clone(), side: if two { side } else { 0.0 }, bones: [j] }) }
                 }
             }
@@ -441,7 +450,9 @@ priv fn add_free(mut c: Clay, mut made: Vec<Made>, mut legs: Vec<V3>, q: Shape, 
                     made.push(Made { name: name.clone(), side: if two { side } else { 0.0 }, bones: [b] })
                     j = b
                 }
+                let from = c.m.verts.len()
                 on(mut c, p, pal, j, crease)
+                if role == "detail" && c.m.verts.len() > from { hang_up(mut c.m, q, part, "", 0.0, j, from, []) }
                 if role == "detail" && !q.name.is_empty() { made.push(Made { name: name.clone(), side: if two { side } else { 0.0 }, bones: [j] }) }
             }
         }

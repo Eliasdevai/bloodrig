@@ -50,6 +50,8 @@ pub struct Vertex {
     pub t: f32 = 0.0
     /// which loose part it belongs to (loose.blood), from 1; 0 = none
     pub loose: u16 = 0u16
+    /// which part of the recipe it is (drape.blood), from 1; 0 = ready-made
+    pub piece: u16 = 0u16
 }
 
 pub struct CharMesh {
@@ -71,6 +73,7 @@ pub struct CharMesh {
     pub tiles: Tiles = Tiles {}
     /// chains, cloth and other things that wait for bones of their own
     pub loose: Vec<Loose> = []
+    pub pieces: Vec<Worked> = []
     /// the first so many vertices are the body that stands on the floor; gear, cape, tail and wings follow
     pub body_verts: u64
     /// vertices of eyes that can close: from, to, and the height and depth of their middle

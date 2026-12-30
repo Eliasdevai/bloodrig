@@ -324,7 +324,7 @@ pub fn melt(mut c: Clay, blend: f32) needs { std.tasks.Tasks } {
     for m in whole { if !kept[m.raw] { hot.push(m.clone()) } }
     for i in 0u64..raws.len() { if kept[i] { stays.push(i) } }
 
-    let old = std.mem.replace(mut c.m, CharMesh { verts: [], tris: [], palette: c.m.palette.clone(), stuff: c.m.stuff.clone(), made: c.m.made.clone(), finish: c.m.finish.clone(), all_over: c.m.all_over, hide: c.m.hide, coat: c.m.coat, base_hide: c.m.base_hide, base_coat: c.m.base_coat, body_verts: 0u64, detail: c.m.detail, facets: c.m.facets, runes: c.m.runes, loose: c.m.loose.clone() })
+    let old = std.mem.replace(mut c.m, CharMesh { verts: [], tris: [], palette: c.m.palette.clone(), stuff: c.m.stuff.clone(), made: c.m.made.clone(), finish: c.m.finish.clone(), all_over: c.m.all_over, hide: c.m.hide, coat: c.m.coat, base_hide: c.m.base_hide, base_coat: c.m.base_coat, body_verts: 0u64, detail: c.m.detail, facets: c.m.facets, runes: c.m.runes, loose: c.m.loose.clone(), pieces: c.m.pieces.clone() })
     let n0 = if c.body_done { old.body_verts } else { old.verts.len() }
     // order: what stood on the floor, the new skin that stands on it, the other skin, the rest
     let ground = CharMesh { verts: [], tris: [], palette: [], body_verts: 0u64, detail: c.m.detail, facets: c.m.facets }

@@ -116,6 +116,10 @@ pub fn finish_clay(name: str, move c0: Clay, height: f32) -> Character needs { s
         let p = c.m.loose[i].rows[r][k]
         c.m.loose[i].rows[r][k] = v3(p.x * s, (p.y - lo) * s, p.z * s)
     } } }
+    for i in 0u64..c.m.pieces.len() { for r in 0u64..c.m.pieces[i].rows.len() { for k in 0u64..c.m.pieces[i].rows[r].len() {
+        let p = c.m.pieces[i].rows[r][k]
+        c.m.pieces[i].rows[r][k] = v3(p.x * s, (p.y - lo) * s, p.z * s)
+    } } }
     let bones: Vec<Bone> = []
     let world: Vec<Mat4> = []
     let inv: Vec<Mat4> = []

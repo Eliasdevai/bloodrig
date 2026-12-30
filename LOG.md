@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.2 — 2026-12-30
+
+- What hangs gets bones by itself, on anything: `src/drape.blood` looks at shape and stuff and finds skirts, aprons, cloaks, rags, braids, chains and hip plates in
+  the parts of a recipe. Pockets, buttons and trims go along, and so does whatever a recipe hangs on them. `physics` is only needed to get something else; new: `none`.
+- Every limb of every being is solid for cloth and chains, not only the legs of people. Flat plates of cloth can bend.
+- A part of a character can hang on another part by its name.
+- `tools/bloodrig.mjs`: the engine with Node, for Mac and Windows.
+
 ## 0.9.1 — 2026-12-30
 
 - Legs no longer go through clothes. The ready-made robe, tunic, loincloth and hip plates hang on a ring of twelve strips with bones, and the cape on five;

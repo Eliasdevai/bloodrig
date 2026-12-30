@@ -241,7 +241,7 @@ fn hang_round(mut k: Maker, l: LookSpec, from: u64, turn: Option<f32>) {
     }
     if turn is .Some(a) {
         let t = a / TAU
-        k.m.loose.push(Loose { name: "plate", kind: LOOSE_PLATE, root: B_HIPS, side: 0.0, on: "", rows: [], turn: t - std.f32.floor(t) })
+        k.m.loose.push(Loose { name: "plate", kind: LOOSE_PLATE, root: B_HIPS, side: 0.0, on: "", rows: [], turn: t - std.f32.floor(t), ring: ring - 1u64 })
         ring = k.m.loose.len()
     }
     for i in from..k.m.verts.len() { k.m.verts[i].loose = ring.to_u16() }

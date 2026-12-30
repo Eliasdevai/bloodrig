@@ -4,7 +4,7 @@ Recipes (JSON) to rigged, animated characters, creatures, things and skills, in 
 
 ## Working
 ```sh
-tools/check.sh                                       # before every commit: types, tests, schema files, recipes, same file twice
+tools/check.sh                                       # before every commit: types, tests, schema files, the samples in tests/, same file twice
 tools/blood.sh blood --all-errors check              # quick
 tools/blood.sh blood bench                           # what each step costs; compare before and after a change
 tools/blood.sh ./target/bloodrig build tests/person.json --sheet out/check.png    # look at it, always
@@ -41,7 +41,7 @@ Blood changes fast: `blood guide`, `blood guide std` and `blood map --sig 'std.j
 | creature, thing | `free`, `shapes` | parts from the recipe; bones and movement follow from their `role` |
 | skill | `skill` | layers of pieces in time |
 
-`hold.blood` puts arms and hands where they belong with what they hold (a new weapon needs a line in `way_of`). `sense.blood` looks at a finished model for what cannot be (floating, falling, in the way); its words go to an AI, so give a place, a measure and what to do. `loose.blood` swings chains, cloth and hair while a movement is baked (`physics` on a part). `mix.blood` makes recipes from recipes: crowds, morphs, lighter ones; it works on
+`hold.blood` puts arms and hands where they belong with what they hold (a new weapon needs a line in `way_of`). `sense.blood` looks at a finished model for what cannot be (floating, falling, in the way); its words go to an AI, so give a place, a measure and what to do. `drape.blood` finds out what hangs: soft parts with a free lower end, plates in a circle, chains, and what sits on them; nobody has to say so. `loose.blood` gives that its bones and swings it while a movement is baked, with every limb of the body as something solid (`physics` on a part overrules). `mix.blood` makes recipes from recipes: crowds, morphs, lighter ones; it works on
 the JSON itself, so a new option takes part by itself when it is a number, a colour or a list of them. `page.blood` fills the pages of `web/` that `tools/viewer.sh` puts into `viewer.blood`.
 
 `web.blood` + `web/bloodrig.js`: the engine in a page. `stage.blood` + `web/artist.js` draw on the graphics chip: they repeat the light of `render.blood`, so change both and
