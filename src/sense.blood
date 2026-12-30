@@ -101,7 +101,7 @@ pub fn settle(list: [Shape]) -> Vec<Shape> {
 priv fn too_far(v: f32) -> f32 { if v > 0.05 { v - 0.05 } else if v < -0.05 { v + 0.05 } else { 0.0 } }
 
 /// What is wrong with a figure as it stands there, in words and measures for whoever wrote its recipe. Empty = nothing.
-pub fn sense_of(c: Character) -> Vec<str> {
+pub fn sense_of(c: Character) -> Vec<str> needs { std.tasks.Tasks } {
     let out: Vec<str> = []
     let tall = c.skel.total_h
     let thing = if c.being is .Monster(p) { p.thing } else { false }
@@ -116,6 +116,12 @@ pub fn sense_of(c: Character) -> Vec<str> {
     if c.being is .Person { .. } {
         for (clip, u) in [("idle", 0.0f32), ("walk", 0.25), ("walk", 0.75), ("run", 0.25), ("run", 0.75)] { if clips_of(c).contains(clip) { in_the_way(c, posed_at(c, clip, u), clip, mut out) } }
         too_far_out(c, p, tall, mut out)
+        // the hands went out of the way as far as they could (touch.blood)
+        let both = c.being is .Person { spec, .. } && two_handed(spec.look.weapon_r)
+        for (clip, other, body) in clashes_of(c) {
+            if other > 3.0 && !both { out.push("in $clip the weapon goes through the other hand or what it holds: make one of them smaller") }
+            if body > 25.0 { out.push("in $clip the weapon goes through its owner: make it smaller, or choose another one") }
+        }
     }
     out
 }

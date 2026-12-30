@@ -2,7 +2,7 @@
 /// Every option list lives here once; `bloodrig schema` writes schema/*.json from the same lists.
 namespace bloodrig
 
-pub const VERSION: str = "0.9.4"
+pub const VERSION: str = "0.9.5"
 pub const SPEC_VERSION: u32 = 1u32
 
 pub const OPT_PRESET: str = "human|dwarf|orc|elf|goblin|chibi|ogre|troll|cyclops|minotaur|werewolf|gnoll|yeti|lizardfolk|dragonborn|kobold|ratfolk|birdfolk|zombie|mummy|vampire|demon|imp|gargoyle|harpy|medusa|centaur|naga|mermaid|drider"
@@ -145,6 +145,8 @@ pub struct LookSpec {
     pub under: f32 = 0.0
     /// how steeply the forearm must go down from a palm that carries something, so that a bracer stays under it
     pub cuff: f32 = 0.0
+    /// it strikes from above, for a wide sweep would go through somebody of this shape
+    pub chop: bool = false
     pub wide: f32 = 0.0
     /// what the skin is made of
     pub hide: str = "usual"

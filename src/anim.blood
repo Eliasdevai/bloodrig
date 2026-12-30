@@ -186,12 +186,14 @@ pub fn pose_of(c: Character, clip: str, u: f32) -> PoseFrame {
 
 /// The same with all that is loose still.
 pub fn pose_without(c: Character, clip: str, u: f32) -> PoseFrame {
-    if move_named(c, clip) is .Some(m) { return eval_move(c, m, u) }
-    held_pose(c, clip, u)
+    let pose = if move_named(c, clip) is .Some(m) { eval_move(c, m, u) } else { held_pose(c, clip, u) }
+    if c.dodges.len() > 0u64 { step_aside(c, clip, u, mut pose) }
+    pose
 }
 
 /// A ready-made clip with the hands where they belong.
 pub fn held_pose(c: Character, clip: str, u: f32) -> PoseFrame {
+    if clip == "attack" && c.being is .Person { spec, extra } && chops(spec) { return chop(c, spec, extra, u) }
     let pose = ready_pose(c, clip, u)
     if c.being is .Person { spec, extra } {
         hold_well(spec, extra, c.skel, clip, u, true, true, mut pose)

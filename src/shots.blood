@@ -73,6 +73,8 @@ pub struct Character {
     /// what hangs loose, and how it swings in every movement
     pub strands: Vec<Strand> = []
     pub tracks: Vec<Track> = []
+    /// how the hands keep what they hold out of each other's way (touch.blood)
+    pub dodges: Vec<Dodge> = []
 }
 
 pub fn make_person(spec: CharacterSpec) -> Character {

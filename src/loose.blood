@@ -432,7 +432,7 @@ fn meets(c: Character, solids: [Solid]) -> Vec<Vec<(u64, f32)>> {
     out
 }
 
-priv fn rod_near(a: V3, b: V3, p: V3) -> V3 {
+pub fn rod_near(a: V3, b: V3, p: V3) -> V3 {
     let d = v3_sub(b, a)
     v3_add(a, v3_mul(d, clamp01(v3_dot(v3_sub(p, a), d) / std.f32.max(1.0e-12, v3_dot(d, d)))))
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.5 — 2026-12-30
+
+- Hard things keep out of each other's way: `src/touch.blood` looks through every movement of a person for a weapon that goes through the other hand, what that
+  holds, or the body, and moves the hands round it in time.
+- A blow from above on one's own side, for whoever carries something in the other hand or has a head too big for a sweep; the better of the two is chosen by measuring.
+- `check` tells what still goes through something in a movement.
+
 ## 0.9.4 — 2026-12-30
 
 - What is held `shoulder` lies on the shoulder, wherever that is, with the edge away from the head; in a run it slants beside the body.

@@ -4,7 +4,7 @@
 
 ![A golem of rock with lava in its cracks walks, slams the floor and roars](docs/golem.gif)
 
-https://github.com/user-attachments/assets/ae80c444-19a4-42c3-bf75-8d14fc7150a0
+[Watch how it works](https://github.com/Eliasdevai/bloodrig/releases/latest/download/bloodrig.mp4) (27 seconds, no sound)
 
 ```sh
 bloodrig make "an old wizard with a cauldron on one hand and a long wooden spoon as a staff"
@@ -32,6 +32,7 @@ another player. The model follows from it in a fraction of a second, and it is t
 - **Common sense.** A spear stands on the floor, two fists meet on one shaft, a laptop comes to rest on the open palm. What floats, falls over or goes through a head is
   measured and goes back to the AI before you see it.
 - **Weight, without asking.** What hangs is seen from its shape and material: a cloak on a spider, an apron, a lantern on a chain. It gets bones of its own, legs push it aside, and the buttons on it go along. It is worked out while the animation is baked and stored as plain keys, so every engine plays it, for nothing.
+- **Nothing through anything.** Every animation is looked through before it is baked: hands move out of the way of an axe, and where a swing would hit a laptop or one's own head, another blow is chosen. Not perfect yet: a bow still touches a very big head.
 - **Strict.** An unknown word in a recipe is an error that names the choices. bloodrig never guesses.
 
 ## What it makes
@@ -134,9 +135,9 @@ Intel desktop with 12 threads, from reading the recipe to the finished file. The
 
 | | |
 |---|---:|
-| Orc, 16 000 triangles, 8 animations, `.glb` with materials | 0.12 s |
+| Orc, 16 000 triangles, 8 animations, `.glb` with materials | 0.20 s |
 | Dragon with one melted skin, `.glb` with materials | 0.07 s |
-| 50 different orcs, `.glb` with materials | 4.7 s |
+| 50 different orcs, `.glb` with materials | 6.5 s |
 | 54 sprites of 384 × 384, on the CPU | 0.75 s |
 
 ## Good to know

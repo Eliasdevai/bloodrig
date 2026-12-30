@@ -204,6 +204,8 @@ priv fn finished(move c0: Character) -> Character needs { std.tasks.Tasks } fail
     loosen(mut c)?
     c.mesh.all_over = Finish { crack: linear_of(c.style.crack), crack_glow: c.style.crack_glow }
     roughen(mut c.mesh, c.skel.total_h)
+    c.dodges = dodges_of(c, clips_of(c).view_of())
+    other_blow(mut c)
     c.tracks = tracks_of(c)
     c
 }

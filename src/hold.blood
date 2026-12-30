@@ -60,12 +60,12 @@ priv fn share(clip: str, u: f32, both: bool, hold: str) -> f32 {
 }
 
 /// Bone turns in the world, and where the bones are.
-priv struct Body {
-    q: Vec<Quat>
-    at: Vec<V3>
+pub struct Body {
+    pub q: Vec<Quat>
+    pub at: Vec<V3>
 }
 
-priv fn body_of(skel: Skeleton, pose: PoseFrame) -> Body {
+pub fn body_of(skel: Skeleton, pose: PoseFrame) -> Body {
     let b = Body { q: [], at: [] }
     for i in 0u64..CORE_BONE_COUNT {
         let t = if i == B_HIPS { pose.hips } else { skel.bones[i].rest_t }
@@ -159,6 +159,67 @@ priv fn reach_for(skel: Skeleton, b: Body, left: bool, grip: V3, y: V3, face: Op
         let was = pose.rots[up + i]
         pose.rots[up + i] = q_norm(q_nlerp(was, q_align(was, to[i]), w))
     }
+}
+
+/// Whether somebody strikes from above on his own side: with something in the other hand a wide sweep would go through it.
+pub fn chops(spec: CharacterSpec) -> bool {
+    let l = spec.look
+    l.chop || (spec.own_l || is_in(l.weapon_l, "lantern|spellbook")) && is_in(l.weapon_r, "sword|warhammer|greatsword|battleaxe|dagger") && clip_source("attack", l) == CLIP_SLICE
+}
+
+/// Turns a bone and all on it about an axis of the world.
+priv fn turn_world(skel: Skeleton, bone: u64, turn: Quat, mut pose: PoseFrame) {
+    let up = body_of(skel, pose).q[skel.bones[bone].parent.to_u64()]
+    pose.rots[bone] = q_norm(q_mul(q_mul(q_inv(up), q_mul(turn, up)), pose.rots[bone]))
+}
+
+/// A blow from above: up beside the head, down in front, with the back behind it, and back up on the same side. What the other hand
+/// has stays there. A few postures, and the joints go from one to the next.
+pub fn chop(c: Character, spec: CharacterSpec, extra: Plan, u: f32) -> PoseFrame {
+    let times: [f32; 9] = [0.0, 0.34, 0.42, 0.50, 0.59, 0.66, 0.79, 0.90, 1.0]
+    let which: [i32; 9] = [0, 1, 1, 2, 3, 3, 4, 5, 0]
+    let i: u64 = 0
+    while i < 7u64 && u > times[i + 1u64] { i += 1 }
+    let a = chop_key(c, spec, extra, which[i])
+    if which[i] == which[i + 1u64] { return a }
+    let b = chop_key(c, spec, extra, which[i + 1u64])
+    let t = clamp01((u - times[i]) / (times[i + 1u64] - times[i]))
+    // the blow itself does not slow down on its way
+    if i == 2u64 { t = t * t } else if i != 3u64 { t = smoothstep(t) }
+    for j in 0u64..a.rots.len() { a.rots[j] = q_nlerp(a.rots[j], q_align(a.rots[j], b.rots[j]), t) }
+    a.hips = v3_lerp(a.hips, b.hips, t)
+    a
+}
+
+/// The postures of that blow: 0 as he stands, 1 over the shoulder, 2 high in front, 3 low in front, 4 half way up again, 5 upright.
+priv fn chop_key(c: Character, spec: CharacterSpec, extra: Plan, key: i32) -> PoseFrame {
+    let pose = eval_clip_pose("idle", 0.0, spec, extra, c.skel, c.mesh)
+    let i = key.to_u64()
+    let deg = PI / 180.0
+    let lean = [0.0f32, -9.0, 2.0, 17.0, 8.0, 0.0][i] * deg
+    let twist = [0.0f32, -16.0, -2.0, 15.0, 7.0, 0.0][i] * deg
+    for b in [B_SPINE, B_CHEST] { turn_world(c.skel, b, q_euler(lean * 0.6, twist * 0.6, 0.0), mut pose) }
+    turn_world(c.skel, B_HEAD, q_euler(-lean * 0.7, -twist * 0.8, 0.0), mut pose)
+    hold_well(spec, extra, c.skel, "idle", 0.0, true, true, mut pose)
+    if key == 0 { return pose }
+    let b = body_of(c.skel, pose)
+    let s = b.at[B_UPPERARM_R]
+    let long = v3_len(c.skel.bones[B_LOWERARM_R].rest_t) + v3_len(c.skel.bones[B_WRIST_R].rest_t) + v3_len(c.skel.bones[B_HAND_R].rest_t) + v3_len(c.skel.bones[B_HANDSLOT_R].rest_t)
+    // at the end the shaft goes a little inward, so that what is under the hand passes the body
+    let g = [way(0.46, 0.34, 0.10, 0.22, 0.86, -0.46), way(0.42, 0.30, 0.62, 0.10, 0.80, 0.60), way(0.34, -0.30, 0.82, -0.14, -0.30, 0.94), way(0.46, -0.24, 0.72, 0.22, 0.50, 0.84), way(0.52, -0.32, 0.56, 0.30, 0.94, 0.16)][i - 1u64]
+    let d = v3(-g.points.x, g.points.y, g.points.z)
+    reach_for(c.skel, b, false, v3(s.x - g.at.x * long, s.y + g.at.y * long, s.z + g.at.z * long), d, .None, 1.0, true, mut pose)
+    // the edge goes first
+    roll_to(c.skel, B_HANDSLOT_R, v3_cross(v3(1.0, 0.0, 0.0), d), 1.0, mut pose)
+    if two_handed(spec.look.weapon_r) && spec.look.weapon_l == "none" && !spec.own_l {
+        // the second hand is on the shaft as long as it gets there
+        let b = body_of(c.skel, pose)
+        let shaft = q_rot(b.q[B_HANDSLOT_R], v3(0.0, 1.0, 0.0))
+        let spot = v3_add(b.at[B_HANDSLOT_R], v3_mul(shaft, second_hand(spec.look.weapon_r) * c.skel.scale * std.f32.sqrt(spec.body.hand_scale) * spec.body.gear))
+        let far = v3_len(v3_sub(spot, b.at[B_UPPERARM_L])) / long
+        reach_for(c.skel, b, true, spot, shaft, .None, 1.0 - smoothstep((far - 0.85) / 0.35), true, mut pose)
+    }
+    pose
 }
 
 /// Turns what a hand holds round its own shaft, until its edge looks to `to`.
@@ -369,8 +430,9 @@ pub fn hold_well(spec: CharacterSpec, extra: Plan, skel: Skeleton, clip: str, u:
     // what stands on a palm would fall off in a walk
     let tray = look.hold_l == "tray"
     let w: f32 = if tray && clip != "die" { 1.0 } else { share(clip, u, tray, "usual") }
-    if w <= 0.0 { return }
+    // the hand stays open, also when he falls
     if tray { for f in extra.fists { if f.side > 0.0 { set_fist(f, 0.06, mut pose.rots) } } }
+    if w <= 0.0 { return }
     let b = body_of(skel, pose)
     let s = b.at[B_UPPERARM_L]
     if tray {
