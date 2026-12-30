@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.3 — 2026-12-30
+
+- Cloth that a recipe draws through a body is laid over it, with its trims, before anything moves; and it rubs against the body it lies on.
+- A sheet hangs when there is air behind its lower edge, not only when it ends below the body: a cloak on the back of a spider swings now.
+- Trims bend with their cloth.
+
 ## 0.9.2 — 2026-12-30
 
 - What hangs gets bones by itself, on anything: `src/drape.blood` looks at shape and stuff and finds skirts, aprons, cloaks, rags, braids, chains and hip plates in

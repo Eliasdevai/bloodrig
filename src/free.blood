@@ -99,7 +99,7 @@ pub fn wear(mut c: Character, i: Item) {
         let pieces = c.mesh.pieces.len().to_u16()
         let part = next_part(c.mesh)
         for e in i.model.mesh.pieces {
-            c.mesh.pieces.push(Worked { name: e.name.clone(), on: w.on.clone(), asked: e.asked.clone(), root: bone, pull: e.pull, part: part + e.part, round: e.round, rows: [[m4_pt(m, v3(if right { -p.x } else { p.x }, p.y + lift * i.model.skel.scale, p.z)) for p in r] for r in e.rows] })
+            c.mesh.pieces.push(Worked { name: e.name.clone(), on: w.on.clone(), asked: e.asked.clone(), root: bone, pull: e.pull, part: part + e.part, round: e.round, flat: e.flat, rows: [[m4_pt(m, v3(if right { -p.x } else { p.x }, p.y + lift * i.model.skel.scale, p.z)) for p in r] for r in e.rows] })
         }
         for v in i.model.mesh.verts {
             let idx = (v.u * PAL_COUNT.to_f32()).to_u64()

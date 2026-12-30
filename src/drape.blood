@@ -21,6 +21,8 @@ pub struct Worked {
     /// all copies of one part have the same number
     pub part: u64
     pub round: bool
+    /// a sheet or a plate
+    pub flat: bool
     pub rows: Vec<Vec<V3>>
 }
 
@@ -257,6 +259,27 @@ priv fn refine(mut m: CharMesh, c: Hanging, long: f32) {
     }
 }
 
+/// Whether there is air behind the lower edge, so that it is not sewn on.
+priv fn in_the_air(m: CharMesh, c: Hanging, up: V3) -> bool {
+    let drop = c.hi - c.lo
+    let sum: f32 = 0.0
+    let count: f32 = 0.0
+    let every = c.ids.len() / 300u64 + 1u64
+    for n in 0u64..c.ids.len() / every {
+        let p = m.verts[c.ids[n * every]].pos
+        if v3_dot(p, up) > c.lo + 0.15 * drop { continue }
+        let best: f32 = 1.0e9
+        for v in m.verts {
+            if v.piece > 0u16 || v.loose > 0u16 { continue }
+            let d = v3_sub(v.pos, p)
+            best = std.f32.min(best, v3_dot(d, d))
+        }
+        sum += std.f32.sqrt(best)
+        count += 1.0
+    }
+    count > 0.0 && sum / count > 0.12 * drop
+}
+
 /// Whether `a` carries `b`, or is it.
 pub fn carries(s: Skeleton, a: u64, b: u64) -> bool {
     let i = b.to_i64()
@@ -329,7 +352,7 @@ pub fn find_loose(mut c: Character) {
         let cut = cut_of(c.mesh, group.view_of(), up)
         let drop = cut.hi - cut.lo
         if cut.ids.len() < 8u64 { continue }
-        let free = drop > 0.045 * tall && under - cut.lo > 0.3 * drop
+        let free = drop > 0.045 * tall && (under - cut.lo > 0.3 * drop || c.mesh.pieces[i].flat && !round && in_the_air(c.mesh, cut, up))
         if !free { continue }
         if pull == PULL_LINKS {
             c.mesh.loose.push(Loose { name: if name.is_empty() { "chain" } else { name.clone() }, kind: LOOSE_CHAIN, root, side: 0.0, on: "", rows: c.mesh.pieces[i].rows.clone() })
@@ -378,7 +401,7 @@ pub fn find_loose(mut c: Character) {
             let one = cut_of(c.mesh, [k], up)
             let drop = one.hi - one.lo
             taken[k] = true
-            if one.ids.len() < 8u64 || !(drop > 0.045 * tall && under - one.lo > 0.3 * drop) { continue }
+            if one.ids.len() < 8u64 || !(drop > 0.045 * tall && (under - one.lo > 0.3 * drop || c.mesh.pieces[k].flat && in_the_air(c.mesh, one, up))) { continue }
             let rows = strip_rows(c.mesh, one, up, tall)
             if rows.is_empty() || bones > MOST_FOUND_BONES || named_loose(c.mesh, k) || sits_on(c, root, rows[rows.len() / 2u64][0]) { continue }
             refine(mut c.mesh, one, drop / 6.0)
@@ -389,6 +412,185 @@ pub fn find_loose(mut c: Character) {
         }
     }
     ride_along(mut c)
+    // a trim must bend where its cloth bends
+    for k in 0u64..n {
+        if taken[k] { continue }
+        let tag = tag_of(c.mesh, k)
+        if tag == 0u16 || tag >= AT_THE_END { continue }
+        let rows = c.mesh.loose[tag.to_u64() - 1u64].rows.view_of()
+        if rows.len() < 2u64 { continue }
+        let last = rows[0].len() - 1u64
+        refine(mut c.mesh, cut_of(c.mesh, [k], v3(0.0, 1.0, 0.0)), 0.125 * std.f32.max(v3_len(v3_sub(rows[0][last], rows[0][0])), v3_len(v3_sub(rows[rows.len() - 1u64][last], rows[0][last]))))
+    }
+    for l in 0u64..c.mesh.loose.len() { if c.mesh.loose[l].kind == LOOSE_CLOTH && c.mesh.loose[l].rows.len() > 1u64 || c.mesh.loose[l].kind == LOOSE_SKIRT { lay_over(mut c, l) } }
+}
+
+const LAY: u64 = 36u64
+
+/// How cloth is measured: across, down (both 0 to 1 on the cloth), and how far out. For a ring, across goes round it.
+priv struct Laid {
+    round: bool
+    o: V3
+    side: V3
+    out: V3
+    lo: V3
+    size: V3
+}
+
+priv fn seen_from(f: Laid, p: V3) -> V3 {
+    let d = v3_sub(p, f.o)
+    if !f.round { return v3((v3_dot(d, f.side) - f.lo.x) / f.size.x, (d.y - f.lo.y) / f.size.y, v3_dot(d, f.out)) }
+    // once round is 0 to 1: a square stands in for the circle
+    let all = std.f32.max(1.0e-6, std.f32.abs(d.x) + std.f32.abs(d.z))
+    let a = d.x / all
+    v3((if d.z >= 0.0 { if a >= 0.0 { a } else { 4.0 + a } } else { 2.0 - a }) * 0.25, (d.y - f.lo.y) / f.size.y, std.f32.sqrt(d.x * d.x + d.z * d.z))
+}
+
+priv fn outward(f: Laid, p: V3, by: f32) -> V3 {
+    if !f.round { return v3_add(p, v3_mul(f.out, by)) }
+    v3_add(p, v3_mul(v3_norm(v3(p.x - f.o.x, 0.0, p.z - f.o.z)), by))
+}
+
+/// A cell of the field, round the back for a ring.
+priv fn cell_of(f: Laid, x: i32, y: i32) -> u64 {
+    let n = LAY.to_i32()
+    let i = if f.round { (x + n) % n } else { std.num.min(n - 1, std.num.max(0, x)) }
+    (i + n * std.num.min(n - 1, std.num.max(0, y))).to_u64()
+}
+
+/// Cloth that was drawn through a body is laid over it, with everything that is on it. A tail that really comes out stays out.
+priv fn lay_over(mut c: Character, l: u64) {
+    let tag = (l + 1u64).to_u16()
+    let mine: Vec<u64> = []
+    let with: Vec<u64> = []
+    for i in 0u64..c.mesh.verts.len() {
+        let v = c.mesh.verts[i]
+        if v.piece == 0u16 || v.loose == 0u16 || v.loose >= AT_THE_END { continue }
+        if v.loose == tag { mine.push(i) }
+        if v.loose == tag || c.mesh.loose[v.loose.to_u64() - 1u64].kind == LOOSE_RIDER && c.mesh.loose[v.loose.to_u64() - 1u64].ring == l { with.push(i) }
+    }
+    // the ready-made ones fit
+    if mine.is_empty() { return }
+    let e = c.mesh.loose[l].clone()
+    let n = e.rows[0].len()
+    let (outs, _held) = lie_of(c, e)
+    let out = v3_norm(m4_vec(c.skel.bind_world[e.root], outs[0]))
+    let f = Laid { round: e.kind == LOOSE_SKIRT, o: v3_zero(), side: v3_norm(v3_cross(v3(0.0, 1.0, 0.0), out)), out, lo: v3_zero(), size: v3(1.0, 1.0, 1.0) }
+    if f.round { for r in e.rows { f.o = v3_add(f.o, v3_mul(r[n - 1u64], 1.0 / e.rows.len().to_f32())) } }
+    f.o.y = 0.0
+    let lo = v3(1.0e9, 1.0e9, 0.0)
+    let hi = v3(-1.0e9, -1.0e9, 0.0)
+    for i in mine {
+        let d = v3_sub(c.mesh.verts[i].pos, f.o)
+        let x = v3_dot(d, f.side)
+        lo = v3(std.f32.min(lo.x, x), std.f32.min(lo.y, d.y), 0.0)
+        hi = v3(std.f32.max(hi.x, x), std.f32.max(hi.y, d.y), 0.0)
+    }
+    f.lo = lo
+    f.size = v3(std.f32.max(1.0e-4, hi.x - lo.x), std.f32.max(1.0e-4, hi.y - lo.y), 1.0)
+    let many = LAY.to_f32()
+    // how far out the cloth is at each height
+    let drawn: Vec<f32> = []
+    for i in 0u64..n {
+        let sum: f32 = 0.0
+        for r in e.rows { sum += seen_from(f, r[i]).z / e.rows.len().to_f32() }
+        drawn.push(sum)
+    }
+    let reach = 0.35 * f.size.y
+    let body = Vec.filled<f32>(LAY * LAY, -1.0e9)
+    let step = std.f32.max(1.0e-4, (if f.round { f.size.y } else { std.f32.min(f.size.x, f.size.y) }) / many * 0.8)
+    for t in 0u64..c.mesh.tris.len() / 3u64 {
+        let a = c.mesh.verts[c.mesh.tris[t * 3u64].to_u64()]
+        // all that does not hang is body here, with what is on it
+        if a.loose > 0u16 { continue }
+        let b = c.mesh.verts[c.mesh.tris[t * 3u64 + 1u64].to_u64()].pos
+        let d = c.mesh.verts[c.mesh.tris[t * 3u64 + 2u64].to_u64()].pos
+        if std.f32.max(a.pos.y, std.f32.max(b.y, d.y)) < lo.y || std.f32.min(a.pos.y, std.f32.min(b.y, d.y)) > hi.y { continue }
+        let ab = v3_sub(b, a.pos)
+        let ad = v3_sub(d, a.pos)
+        let k = std.num.min(40i32, (std.f32.max(v3_len(ab), v3_len(ad)) / step).to_i32() + 1)
+        for x in 0i32..=k {
+            for y in 0i32..=(k - x) {
+                let q = seen_from(f, v3_add(a.pos, v3_add(v3_mul(ab, x.to_f32() / k.to_f32()), v3_mul(ad, y.to_f32() / k.to_f32()))))
+                if q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0 { continue }
+                let down = (1.0 - q.y) * (n - 1u64).to_f32()
+                let i = std.num.min(down.to_u64(), n - 2u64)
+                if q.z > lerp(drawn[i], drawn[i + 1u64], down - i.to_f32()) + reach { continue }
+                let at = cell_of(f, (q.x * many).to_i32(), (q.y * many).to_i32())
+                body[at] = std.f32.max(body[at], q.z)
+            }
+        }
+    }
+    // how much each place must go out, and the cloth round it with it
+    let gap = 0.026 * c.skel.total_h
+    let push = Vec.filled<f32>(LAY * LAY, 0.0)
+    let any = false
+    for i in mine {
+        let q = seen_from(f, c.mesh.verts[i].pos)
+        let x = (q.x * many).to_i32()
+        let y = (q.y * many).to_i32()
+        let most: f32 = -1.0e9
+        // wide round what sticks out, for cloth slides a little when it swings
+        for dx in -4i32..=4i32 { for dy in -4i32..=4i32 { if dx * dx + dy * dy <= 17 { most = std.f32.max(most, body[cell_of(f, x + dx, y + dy)]) } } }
+        let need = most + gap - q.z
+        if need <= 0.0 { continue }
+        any = true
+        let at = cell_of(f, x, y)
+        push[at] = std.f32.max(push[at], need)
+    }
+    if !any { return }
+    for _round in 0i32..14i32 {
+        let next = push.clone()
+        for y in 0i32..LAY.to_i32() {
+            for x in 0i32..LAY.to_i32() {
+                let sum: f32 = 0.0
+                for dx in [-1i32, 0i32, 1i32] { for dy in [-1i32, 0i32, 1i32] { sum += push[cell_of(f, x + dx, y + dy)] } }
+                let at = cell_of(f, x, y)
+                next[at] = std.f32.max(push[at], sum / 9.0 * 0.98)
+            }
+        }
+        push = next
+    }
+    for i in with {
+        let q = seen_from(f, c.mesh.verts[i].pos)
+        c.mesh.verts[i].pos = outward(f, c.mesh.verts[i].pos, pushed(f, push.view_of(), q) * smoothstep((1.0 - q.y) / 0.12))
+    }
+    shade_again(mut c.mesh, with.view_of())
+    for r in 0u64..e.rows.len() {
+        for i in 1u64..n { c.mesh.loose[l].rows[r][i] = outward(f, e.rows[r][i], pushed(f, push.view_of(), seen_from(f, e.rows[r][i]))) }
+    }
+    for k in 0u64..c.mesh.loose.len() {
+        if c.mesh.loose[k].kind != LOOSE_RIDER || c.mesh.loose[k].ring != l { continue }
+        let p = c.mesh.loose[k].rows[0][0]
+        c.mesh.loose[k].rows[0][0] = outward(f, p, pushed(f, push.view_of(), seen_from(f, p)))
+    }
+}
+
+/// The normals of points that were moved.
+priv fn shade_again(mut m: CharMesh, ids: [u64]) {
+    let moved = Vec.filled<bool>(m.verts.len(), false)
+    for i in ids { moved[i] = true }
+    let sum = Vec.filled<V3>(m.verts.len(), v3_zero())
+    for t in 0u64..m.tris.len() / 3u64 {
+        let v = [m.tris[t * 3u64 + k].to_u64() for k in 0u64..3u64]
+        if !moved[v[0]] { continue }
+        let face = v3_cross(v3_sub(m.verts[v[1]].pos, m.verts[v[0]].pos), v3_sub(m.verts[v[2]].pos, m.verts[v[0]].pos))
+        for i in v { sum[i] = v3_add(sum[i], face) }
+    }
+    for i in ids { if v3_len(sum[i]) > 1.0e-12 { m.verts[i].norm = v3_norm(sum[i]) } }
+}
+
+/// The push between four cells.
+priv fn pushed(f: Laid, push: [f32], q: V3) -> f32 {
+    let x = q.x * LAY.to_f32() - 0.5
+    let y = clamp01(q.y) * LAY.to_f32() - 0.5
+    let i = std.f32.floor(x)
+    let j = std.f32.floor(y)
+    let u = x - i
+    let v = y - j
+    let a = i.to_i32()
+    let b = j.to_i32()
+    lerp(lerp(push[cell_of(f, a, b)], push[cell_of(f, a + 1, b)], u), lerp(push[cell_of(f, a, b + 1)], push[cell_of(f, a + 1, b + 1)], u), v)
 }
 
 priv fn tag_all(mut m: CharMesh, ids: [u64], tag: u64) { for i in ids { m.verts[i].loose = tag.to_u16() } }
@@ -532,6 +734,37 @@ test "drape: a creature too, and its legs are as solid as those of a person" {
         let c = make_character("{\"kind\": \"creature\", \"name\": \"pony\", \"height\": 1.6, \"parts\": [{\"role\": \"body\", \"name\": \"trunk\", \"shape\": \"tube\", \"points\": [[0,1.1,-0.8],[0,1.15,0],[0,1.15,0.75]], \"radii\": [0.32,0.38,0.34], \"stuff\": \"skin\"}, {\"role\": \"leg\", \"name\": \"fore\", \"shape\": \"tube\", \"points\": [[0.35,1,0.65],[0.42,0.5,0.7],[0.4,0.06,0.65]], \"radii\": [0.16,0.11,0.09], \"stuff\": \"skin\"}, {\"role\": \"leg\", \"name\": \"hind\", \"shape\": \"tube\", \"points\": [[0.35,1,-0.65],[0.42,0.5,-0.6],[0.4,0.06,-0.65]], \"radii\": [0.16,0.11,0.09], \"stuff\": \"skin\"}, {\"on\": \"trunk\", \"shape\": \"sheet\", \"stuff\": \"cloth\", \"color\": \"#A03030\", \"points\": [[0.36,1.3,-0.8],[0.36,1.3,0.8],[0.52,0.35,0.9],[0.52,0.35,-0.9]], \"mirror\": true}]}")?
         assert c.strands.len() == 2u64
         for m in meets(c, solids_of(c).view_of()) { assert m.len() >= 4u64 }
+        assert faultless(c)
+    }
+}
+
+test "drape: a cloak drawn through a body lies over it, and what is on the body stays under it too" {
+    provide { std.tasks.PoolTasks } {
+        let c = make_character("{\"kind\": \"creature\", \"name\": \"bug\", \"height\": 1.6, \"parts\": [{\"role\": \"body\", \"shape\": \"ball\", \"at\": [0,1.1,0], \"size\": [0.6,0.6,0.8], \"stuff\": \"skin\"}, {\"role\": \"leg\", \"shape\": \"tube\", \"points\": [[0.35,1,0.3],[0.8,0.5,0.4],[0.9,0.05,0.4]], \"radii\": [0.12,0.08,0.05], \"stuff\": \"skin\"}, {\"role\": \"leg\", \"shape\": \"tube\", \"points\": [[0.35,1,-0.3],[0.8,0.5,-0.4],[0.9,0.05,-0.4]], \"radii\": [0.12,0.08,0.05], \"stuff\": \"skin\"}, {\"shape\": \"tube\", \"points\": [[0,1.1,-0.75],[0,1.1,-0.9]], \"radii\": [0.06,0.02], \"stuff\": \"bone\"}, {\"name\": \"cloak\", \"shape\": \"sheet\", \"stuff\": \"cloth\", \"color\": \"#A03030\", \"points\": [[-0.6,1.75,-0.45],[0.6,1.75,-0.45],[0.7,0.55,-0.8],[-0.7,0.55,-0.8]]}, {\"on\": \"cloak\", \"shape\": \"tube\", \"points\": [[0.6,1.75,-0.45],[0.7,0.55,-0.8]], \"radii\": [0.02], \"stuff\": \"trim\", \"color\": \"trim\"}]}")?
+        // it hangs although its hem is no lower than the body
+        assert c.strands.len() == 1u64 && c.strands[0].kind == LOOSE_CLOTH
+        for clip in ["idle", "walk", "run"] {
+            for k in 0i32..12i32 {
+                let m = skin_of(c.skel, pose_of(c, clip, k.to_f32() / 12.0))
+                // straight behind the tip there is cloth, further out than the tip
+                let tip = v3_zero()
+                let far: f32 = 1.0e9
+                for v in c.mesh.verts { if v.loose == 0u16 {
+                    let p = m4_pt(m[v.j0.to_u64()], v.pos)
+                    if v.w0 > 0.99 && p.z < tip.z { tip = p }
+                } }
+                let z: f32 = 0.0
+                for v in c.mesh.verts { if v.loose > 0u16 {
+                    let p = v3_add(v3_mul(m4_pt(m[v.j0.to_u64()], v.pos), v.w0), v3_add(v3_mul(m4_pt(m[v.j1.to_u64()], v.pos), v.w1), v3_add(v3_mul(m4_pt(m[v.j2.to_u64()], v.pos), v.w2), v3_mul(m4_pt(m[v.j3.to_u64()], v.pos), v.w3))))
+                    let d = v3_len(v3(p.x - tip.x, p.y - tip.y, 0.0))
+                    if d < far {
+                        far = d
+                        z = p.z
+                    }
+                } }
+                assert z < tip.z
+            }
+        }
         assert faultless(c)
     }
 }

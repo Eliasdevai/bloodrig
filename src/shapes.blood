@@ -526,7 +526,7 @@ pub fn hang_up(mut m: CharMesh, q: Shape, part: u64, on: str, side: f32, root: u
         for i in 0u64..m.loose.len() { if tag == 0u16 && m.loose[i].name == q.on && (side == 0.0 || m.loose[i].side == 0.0 || m.loose[i].side == side) { tag = (i + 1u64).to_u16() + AT_THE_END } }
     }
     if tag > 0u16 { for i in from..m.verts.len() { m.verts[i].loose = tag } }
-    m.pieces.push(Worked { name: q.name.clone(), on: on.clone(), asked: q.on.clone(), root, pull: pull_of(q), part, round: q.around != 0.0, rows: rows.clone() })
+    m.pieces.push(Worked { name: q.name.clone(), on: on.clone(), asked: q.on.clone(), root, pull: pull_of(q), part, round: q.around != 0.0, flat: q.kind == "sheet" || q.kind == "plate", rows: rows.clone() })
     let piece = m.pieces.len().to_u16()
     for i in from..m.verts.len() { m.verts[i].piece = piece }
 }

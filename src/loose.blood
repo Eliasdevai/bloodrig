@@ -226,7 +226,7 @@ pub fn beside(rows: [Vec<V3>], round: bool, p: V3) -> (u64, u64, f32) {
 }
 
 /// Which way is away from the body for each strip, and how far down the body is behind it.
-priv fn lie_of(c: Character, l: Loose) -> (Vec<V3>, u64) {
+pub fn lie_of(c: Character, l: Loose) -> (Vec<V3>, u64) {
     let n = l.rows[0].len()
     if !is_strips(l.kind, l.rows.len()) { return ([], 0u64) }
     let inv = m4_inv_rigid(c.skel.bind_world[l.root])
@@ -377,6 +377,7 @@ fn meets(c: Character, solids: [Solid]) -> Vec<Vec<(u64, f32)>> {
         for r in rows { around += v3_len(v3_sub(r[n - 1u64], o)) / rows.len().to_f32() }
         let held = c.being is .Person { .. } && (s.root == B_HANDSLOT_L || s.root == B_HANDSLOT_R)
         for g in 0u64..solids.len() {
+            // what carries it is behind it already
             if held || carries(c.skel, solids[g].bone, s.root) { continue }
             // a shield or a sword would beat its owner's own clothes about
             if c.being is .Person { .. } && (carries(c.skel, B_HAND_L, solids[g].bone) || carries(c.skel, B_HAND_R, solids[g].bone)) { continue }
@@ -693,6 +694,7 @@ priv fn strips_step(s: Strand, h: Hold, legs: [Solid], mut now: Vec<Vec<V3>>, mu
     let pairs = if cape { many - 1u64 } else { many }
     let pull = v3_mul(if cape { v3(0.0, -9.81, -wind) } else { v3(0.0, -4.0, -0.35 * wind) }, dt * dt)
     let keep: f32 = if cape { 0.960 } else { 0.90 }
+    // what lies on a body rubs against it
     let stiff: f32 = if cape { 0.012 } else { 0.044 }
     for r in 0u64..many {
         let k = at + r
@@ -701,7 +703,7 @@ priv fn strips_step(s: Strand, h: Hold, legs: [Solid], mut now: Vec<Vec<V3>>, mu
             let p = now[k][i]
             let q = v3_add(v3_add(p, v3_mul(v3_sub(p, was[k][i]), keep)), pull)
             was[k][i] = p
-            now[k][i] = v3_lerp(q, m4_pt(h.m, s.rest[r][i]), stiff)
+            now[k][i] = v3_lerp(q, m4_pt(h.m, s.rest[r][i]), if s.kind == LOOSE_CLOTH && i < s.held { 0.06 } else { stiff })
         }
     }
     for _round in 0i32..3i32 {
@@ -729,7 +731,7 @@ priv fn strips_step(s: Strand, h: Hold, legs: [Solid], mut now: Vec<Vec<V3>>, mu
                     // the body is behind it
                     let out = v3_norm(m4_vec(h.m, s.out[r]))
                     let drawn = v3_dot(s.rest[r][i], s.out[r])
-                    let deep = v3_dot(v3_sub(p, h.m.c3), out) - drawn + 0.1 * std.f32.abs(drawn)
+                    let deep = v3_dot(v3_sub(p, h.m.c3), out) - drawn + (if s.kind == LOOSE_CAPE { 0.1 * std.f32.abs(drawn) } else { 0.002 * tall })
                     if deep < 0.0 { p = v3_sub(p, v3_mul(out, deep)) }
                 }
                 now[k][i] = v3_add(up, v3_mul(v3_norm(v3_sub(p, up)), v3_len(v3_sub(s.rest[r][i], s.rest[r][i - 1u64]))))
