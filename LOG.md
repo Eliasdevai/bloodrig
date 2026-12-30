@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.1 — 2026-12-30
+
+- Legs no longer go through clothes. The ready-made robe, tunic, loincloth and hip plates hang on a ring of twelve strips with bones, and the cape on five;
+  thighs, shins and feet (and arms, for a cape) are solid and push the cloth out before them.
+- A spear or staff is carried upright in a walk, like a walking stick, and leans ahead in a run; it used to swing round like a baton.
+- A cape over plate armour hangs clear of the shoulder blades.
+
 ## 0.9.0 — 2026-12-30
 First public version.
 - Characters, monsters, creatures, things, outfits and skills from one JSON recipe, as `.glb`, sprites, pictures or a page to turn them round in.

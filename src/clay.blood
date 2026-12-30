@@ -129,7 +129,6 @@ pub fn finish_clay(name: str, move c0: Clay, height: f32) -> Character needs { s
     }
     let skel = Skeleton {
         bones, bind_world: world, inv_bind: inv, chest: c.chest, hand: c.hand
-        cape_1: -1, cape_2: -1
         scale: s, total_h: height, lift: lo
     }
     Character { name: name.clone(), style: c.look.style, being: .Monster(c.plan.clone()), skel, mesh: c.m.clone() }

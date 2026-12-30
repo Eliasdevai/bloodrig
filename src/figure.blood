@@ -129,7 +129,7 @@ pub fn build_character_mesh(spec: CharacterSpec, skel: Skeleton) -> CharMesh {
     if of_shoulders.pauldrons != "none" { dye(mut k, of_shoulders, { mut q => pauldrons(mut q, of_shoulders) }) }
     let of_back = look_in(spec, "back")
     if of_back.collar == "high" { dye(mut k, of_back, { mut q => high_collar(mut q) }) }
-    if skel.cape_1 >= 0 { dye(mut k, of_back, { mut q => cape(mut q, skel, of_back.torn) }) }
+    if l.cape { dye(mut k, of_back, { mut q => cape(mut q, of_back.torn, if of_torso.mesh_style == "plate" { 0.055 } else { 0.0 }) }) }
     let hs = skel.scale * std.f32.sqrt(spec.body.hand_scale) * spec.body.gear
     let of_main = look_in(spec, "main")
     k.m.runes = of_main.runes
@@ -219,6 +219,34 @@ priv fn torso_sheet(mut p: Part, a0: f32, a1: f32, nu: i32, nv: i32, th: f32, lo
 priv fn hem_line(robe: bool, rags: bool, a: f32) -> f32 { (if robe { 0.17 } else { 0.345 + 0.012 * std.f32.cos(a * 4.0) }) + (if rags { torn(a) * 1.15 } else { 0.0 }) }
 priv fn skirt_out(robe: bool, a: f32, v: f32) -> f32 { 0.012 + (1.0 - v) * ((if robe { 0.085 } else { 0.060 }) + 0.010 * std.f32.cos(a * 8.0)) }
 
+priv const STRIPS: u64 = 12u64
+
+/// Hangs what was made from `from` on round the legs, in the ring of strips that all of it shares (loose.blood). With `turn` it
+/// is one stiff piece. Over an animal there are no legs to walk with, and it stays as it is.
+fn hang_round(mut k: Maker, l: LookSpec, from: u64, turn: Option<f32>) {
+    if l.lower != "legs" { return }
+    let ring: u64 = 0
+    for i in 0u64..k.m.loose.len() { if k.m.loose[i].kind == LOOSE_SKIRT { ring = i + 1u64 } }
+    if ring == 0u64 {
+        let robe = l.mesh_style == "robe"
+        let n: u64 = if robe { 4u64 } else { 3u64 }
+        let low: f32 = if robe { 0.17 } else if l.mesh_style == "plate" { 0.20 } else { 0.32 }
+        let rows: Vec<Vec<V3>> = []
+        for r in 0u64..STRIPS {
+            let a = r.to_f32() / STRIPS.to_f32() * TAU
+            rows.push([v3_mul(warp(k.at.body, .Torso, torso_pt(a, lerp(0.535, low, i.to_f32() / (n - 1u64).to_f32()), skirt_out(robe, a, 1.0 - i.to_f32() / (n - 1u64).to_f32()))), k.at.scale) for i in 0u64..n])
+        }
+        k.m.loose.push(Loose { name: "skirt", kind: LOOSE_SKIRT, root: B_HIPS, side: 0.0, on: "", rows })
+        ring = k.m.loose.len()
+    }
+    if turn is .Some(a) {
+        let t = a / TAU
+        k.m.loose.push(Loose { name: "plate", kind: LOOSE_PLATE, root: B_HIPS, side: 0.0, on: "", rows: [], turn: t - std.f32.floor(t) })
+        ring = k.m.loose.len()
+    }
+    for i in from..k.m.verts.len() { k.m.verts[i].loose = ring.to_u16() }
+}
+
 priv fn torso(mut k: Maker, l: LookSpec) {
     let style = l.mesh_style
     let sk = torso_skin()
@@ -264,12 +292,14 @@ priv fn torso(mut k: Maker, l: LookSpec) {
         torso_sheet(mut p, 1.75, TAU - 1.75, 18, 5, 0.03, { _ => 0.665 }, { _ => 1.10 }, { _, _ => 0.022 })
         put(mut k, p, .Torso, PAL_METAL, sk, 42.0)
         // plates over the hips, each one a petal
-        p = part()
         for i in 0i32..7i32 {
+            p = part()
+            let from = k.m.verts.len()
             let c = (i.to_f32() + 0.5) / 7.0 * TAU - PI + PI / 7.0
             torso_sheet(mut p, c - 0.43, c + 0.43, 8, 3, 0.03, { a => 0.345 + 0.05 * std.f32.pow(std.f32.abs(a - c) / 0.43, 2.0) }, { _ => 0.55 }, { a, v => 0.062 - 0.035 * v + 0.010 * bump(a - c, 0.22) })
+            put(mut k, p, .Torso, PAL_PRIMARY, rigid(B_HIPS), 42.0)
+            hang_round(mut k, l, from, .Some(c))
         }
-        put(mut k, p, .Torso, PAL_PRIMARY, rigid(B_HIPS), 42.0)
         // gorget: a collar that opens like a cup
         p = part()
         add_shell(mut p, 28, 4, true, 0.035, { u, v =>
@@ -282,12 +312,14 @@ priv fn torso(mut k: Maker, l: LookSpec) {
     } else {
         // skirt of the shirt or robe; over an animal it stays short
         let robe = style == "robe" && l.lower == "legs"
+        let from = k.m.verts.len()
         p = part()
         torso_sheet(mut p, 0.0, TAU, 40, 4, 0.03, { a => hem_line(robe, l.torn, a) }, { _ => 0.58 }, { a, v => skirt_out(robe, a, v) })
         put(mut k, p, .Torso, PAL_PRIMARY, rigid(B_HIPS), 45.0)
         p = part()
         torso_sheet(mut p, 0.0, TAU, 40, 1, 0.045, { a => hem_line(robe, l.torn, a) - 0.012 }, { a => hem_line(robe, l.torn, a) + 0.034 }, { a, _ => skirt_out(robe, a, 0.0) + 0.012 })
         if !l.torn { put(mut k, p, .Torso, if robe { PAL_TRIM } else { PAL_SECONDARY }, rigid(B_HIPS), 45.0) }
+        hang_round(mut k, l, from, .None)
         // collar: a soft roll, open at the front
         p = part()
         add_shell(mut p, 26, 4, false, 0.045, { u, v =>
@@ -348,9 +380,11 @@ priv fn bare_body(mut k: Maker, l: LookSpec) {
         fur(mut k, l)
     }
     if l.lower == "legs" {
+        let from = k.m.verts.len()
         p = part()
         torso_sheet(mut p, 0.0, TAU, 44, 3, 0.03, { a => 0.300 + (if l.torn || l.mesh_style == "bare" { torn(a) * 0.9 } else { 0.05 * std.f32.abs(std.f32.sin(a * 2.0)) }) }, { _ => 0.58 }, { a, v => 0.014 + (1.0 - v) * (0.052 + 0.012 * std.f32.cos(a * 7.0)) })
         put(mut k, p, .Torso, PAL_CLOTH, rigid(B_HIPS), 45.0)
+        hang_round(mut k, l, from, .None)
     }
     belt(mut k)
     if l.pauldrons != "none" {
@@ -1270,19 +1304,29 @@ priv fn high_collar(mut k: Maker) {
     }
 }
 
-priv fn cape(mut k: Maker, skel: Skeleton, rags: bool) {
+/// A cape without its folds: `x` from side to side, `v` from the shoulders to the hem, `over` what is thick on the back.
+priv fn cape_pt(x: f32, v: f32, over: f32) -> V3 {
+    let bend = 0.20 * x * x * (1.0 - 0.6 * v)
+    v3(x * lerp(0.235, 0.500, std.f32.pow(v, 0.75)), 1.205 - v * 1.055, -0.285 - 0.125 * std.f32.sin(clamp01(v * 1.6) * PI * 0.5) - 0.045 * v + bend * 0.7 - over * smoothstep(v / 0.14))
+}
+
+priv fn cape(mut k: Maker, rags: bool, over: f32) {
     let p = part()
+    let from = k.m.verts.len()
     add_shell(mut p, if rags { 60 } else { 26 }, 12, false, 0.028, { u, v =>
         let x = u * 2.0 - 1.0
-        let w = lerp(0.235, 0.500, std.f32.pow(v, 0.75))
         // folds grow towards the hem, the hem runs in points
         let fold = 0.034 * v * std.f32.cos(x * 9.4)
         let hem = 0.045 * std.f32.abs(std.f32.sin(x * 4.7)) * v * v + (if rags { 2.2 * torn(x * 3.1) * std.f32.pow(v, 5.0) } else { 0.0 })
-        let bend = 0.20 * x * x * (1.0 - 0.6 * v)
-        v3(x * w, 1.205 - v * 1.055 + hem, -0.285 - 0.125 * std.f32.sin(clamp01(v * 1.6) * PI * 0.5) - 0.045 * v + fold + bend * 0.7)
+        v3_add(cape_pt(x, v, over), v3(0.0, hem, fold))
     })
-    let sk = chain3(v3(0.0, 1.21, 0.0), v3(0.0, -1.0, 0.0), B_CHEST, skel.cape_1.to_u64(), skel.cape_2.to_u64(), 0.08, 0.52, 0.12)
-    put(mut k, p, .Torso, PAL_CLOTH, sk, 55.0)
+    put(mut k, p, .Torso, PAL_CLOTH, rigid(B_CHEST), 55.0)
+    // five strips of three bones
+    let rows: Vec<Vec<V3>> = []
+    for r in 0i32..5i32 { rows.push([v3_mul(warp(k.at.body, .Torso, cape_pt(r.to_f32() * 0.5 - 1.0, 0.04 + 0.32 * i.to_f32(), over)), k.at.scale) for i in 0i32..4i32]) }
+    k.m.loose.push(Loose { name: "cape", kind: LOOSE_CAPE, root: B_CHEST, side: 0.0, on: "", rows })
+    let tag = k.m.loose.len().to_u16()
+    for i in from..k.m.verts.len() { k.m.verts[i].loose = tag }
     // clasps on the shoulders with a cord between them
     p = part()
     for s in SIDES { add_ball(mut p, v3(s * 0.225, 1.135, 0.175), 0.048, 0.048, 0.030, 10, 6) }

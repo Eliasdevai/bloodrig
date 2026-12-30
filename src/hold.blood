@@ -171,8 +171,10 @@ pub fn hold_well(spec: CharacterSpec, extra: Plan, skel: Skeleton, clip: str, u:
     // a weapon for two hands in one: carried like a hammer
     let kind = if busy && is_in(look.weapon_r, "greatsword|battleaxe") { "warhammer" } else { look.weapon_r }
     if look.weapon_r != "none" && look.hold != "free" && right {
-        let w = share(clip, u, both, look.hold)
         let walks = clip == "walk" || clip == "run"
+        // a staff goes along like a walking stick
+        let pole = kind == "spear" || kind == "staff"
+        let w = share(clip, u, both || pole, look.hold)
         let hold = if look.hold == "usual" { if both && walks { "shoulder" } else { "ready" } } else { look.hold }
         let g = way_of(kind, hold)
         let b = body_of(skel, pose)
@@ -182,6 +184,14 @@ pub fn hold_well(spec: CharacterSpec, extra: Plan, skel: Skeleton, clip: str, u:
         if both && hold == "ready" { at.z = std.f32.max(at.z, std.f32.min(front, s.z + 0.94 * long)) }
         let d = v3(-g.points.x, g.points.y, g.points.z)
         let foot = (if look.under > 0.0 && foot_of(look.weapon_r) > 0.0 { look.under } else { foot_of(look.weapon_r) }) * size
+        if pole && walks && hold == "ready" {
+            // a little with the swing of the arm, and off the floor; in a run it leans ahead
+            let swing = clamp_f((b.at[B_HAND_R].z - s.z) / long, -1.0, 1.0)
+            let fast: f32 = if clip == "run" { 1.0 } else { 0.0 }
+            at = v3(at.x, if fast > 0.0 { s.y - 0.42 * long } else { std.f32.max(at.y, std.f32.min(foot, s.y)) + 0.07 * long }, at.z + (0.22 - 0.10 * fast) * swing * long - 0.10 * (1.0 - fast) * long)
+            d = v3_norm(v3(d.x, d.y, d.z + 0.16 * swing * (1.0 - fast) + 0.62 * fast))
+            foot = 0.0
+        }
         // a broad one keeps away from the head
         if look.wide > 0.26 && hold != "low" && hold != "shoulder" { d = v3_norm(v3(d.x - std.f32.min(0.55, (look.wide - 0.26) * 1.3), d.y, d.z + std.f32.min(0.25, (look.wide - 0.26) * 0.6))) }
         if hold == "low" {
@@ -265,6 +275,10 @@ test "hold: a spear stands, a sword points ahead, and two hands meet on one shaf
                 let m = world_of(c.skel, pose_of(c, "idle", 0.3))
                 let d = v3_norm(m4_vec(m[B_HANDSLOT_R], v3(0.0, 1.0, 0.0)))
                 assert d.y > 0.45 && (w != "sword" || d.z > 0.5)
+                if w == "spear" || w == "staff" {
+                    // and goes along upright
+                    for k in 0i32..8i32 { assert v3_norm(m4_vec(world_of(c.skel, pose_of(c, "walk", k.to_f32() / 8.0))[B_HANDSLOT_R], v3(0.0, 1.0, 0.0))).y > 0.85 }
+                }
                 if w == "greatsword" || w == "battleaxe" {
                     // the left fist is on the line of the shaft
                     let o = v3_sub(m[B_HANDSLOT_L].c3, m[B_HANDSLOT_R].c3)

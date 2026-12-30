@@ -109,28 +109,29 @@ priv fn gem(mut k: Maker, c: V3, size: f32, sk: Skin) {
 /// Belt, plates over the hips in two layers, and a banner of cloth in front and behind.
 priv fn plate_skirt(mut k: Maker, l: LookSpec) {
     let hips = rigid(B_HIPS)
-    let p = part()
     for i in 0i32..6i32 {
+        let p = part()
+        let from = k.m.verts.len()
         // three on each side, open in front and behind for the cloth
         let s: f32 = if i < 3 { 1.0 } else { -1.0 }
         let c = s * (0.62 + 0.94 * (i % 3).to_f32())
         torso_sheet(mut p, c - 0.46, c + 0.46, 9, 3, 0.024, { a => 0.335 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.46, 2.0) }, { _ => 0.450 }, { a, v => 0.100 - 0.030 * v + 0.012 * bump(a - c, 0.10) })
         torso_sheet(mut p, c - 0.50, c + 0.50, 9, 3, 0.024, { a => 0.420 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.50, 2.0) }, { _ => 0.545 }, { a, v => 0.098 - 0.050 * v + 0.012 * bump(a - c, 0.10) })
-    }
-    put(mut k, p, .Torso, PAL_METAL, hips, 40.0)
-    p = part()
-    for i in 0i32..6i32 {
-        let s: f32 = if i < 3 { 1.0 } else { -1.0 }
-        let c = s * (0.62 + 0.94 * (i % 3).to_f32())
+        put(mut k, p, .Torso, PAL_METAL, hips, 40.0)
+        p = part()
         torso_sheet(mut p, c - 0.47, c + 0.47, 9, 1, 0.030, { a => 0.329 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.46, 2.0) }, { a => 0.345 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.46, 2.0) }, { a, _ => 0.107 + 0.012 * bump(a - c, 0.10) })
         torso_sheet(mut p, c - 0.51, c + 0.51, 9, 1, 0.030, { a => 0.414 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.50, 2.0) }, { a => 0.431 + 0.040 * std.f32.pow(std.f32.abs(a - c) / 0.50, 2.0) }, { a, _ => 0.105 + 0.012 * bump(a - c, 0.10) })
+        put(mut k, p, .Torso, PAL_TRIM, hips, 42.0)
+        hang_round(mut k, l, from, .Some(c))
     }
     // belt
+    let p = part()
     torso_sheet(mut p, 0.0, TAU, 40, 1, 0.045, { _ => 0.530 }, { _ => 0.590 }, { _, _ => 0.058 })
     put(mut k, p, .Torso, PAL_TRIM, hips, 42.0)
     let b = torso_pt(0.0, 0.560, 0.066)
     gem(mut k, v3(0.0, 0.552, b.z), 0.86, hips)
 
+    let from = k.m.verts.len()
     p = part()
     for back in [0.0f32, PI] {
         torso_sheet(mut p, back - 0.40, back + 0.40, 12, 8, 0.018, { a =>
@@ -143,6 +144,7 @@ priv fn plate_skirt(mut k: Maker, l: LookSpec) {
         })
     }
     put(mut k, p, .Torso, PAL_CLOTH, hips, 50.0)
+    hang_round(mut k, l, from, .None)
 }
 
 // ---- arms

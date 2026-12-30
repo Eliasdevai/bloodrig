@@ -55,8 +55,6 @@ pub struct Skeleton {
     /// where a spell comes from
     pub chest: u64
     pub hand: u64
-    pub cape_1: i64
-    pub cape_2: i64
     /// metres for one base unit
     pub scale: f32
     pub total_h: f32
@@ -182,18 +180,12 @@ pub fn build_skeleton(spec: CharacterSpec) -> Skeleton {
         world.push(w)
     }
 
-    let cape_1: i64 = -1
-    let cape_2: i64 = -1
-    if spec.look.cape {
-        cape_1 = add_chain(mut bones, mut world, "cape.1", B_CHEST, v3_mul(warp(b, .Torso, v3(0.0, 1.16, -0.25)), s))
-        cape_2 = add_chain(mut bones, mut world, "cape.2", cape_1.to_u64(), v3_mul(warp(b, .Torso, v3(0.0, 0.70, -0.34)), s))
-    }
     let inv_bind: Vec<Mat4> = []
     for i in 0u64..world.len() { inv_bind.push(m4_inv_rigid(world[i])) }
 
     Skeleton {
         bones, bind_world: world, inv_bind, chest: B_CHEST, hand: B_HANDSLOT_R
-        cape_1, cape_2, scale: s, total_h: b.height
+        scale: s, total_h: b.height
     }
 }
 

@@ -31,7 +31,7 @@ another player. The model follows from it in a fraction of a second, and it is t
 - **Real materials.** Cloth, hammered metal, leather, skin, fur, bone, wood, scales, stone, slime. Lava or rust in the cracks.
 - **Common sense.** A spear stands on the floor, two fists meet on one shaft, a laptop comes to rest on the open palm. What floats, falls over or goes through a head is
   measured and goes back to the AI before you see it.
-- **Weight.** Chains, capes and hair are simulated while the movement is baked, then stored as plain keys: every engine plays them, for nothing.
+- **Weight.** Robes, capes, chains and hair swing, and legs push the cloth aside. It is worked out while the movement is baked and stored as plain keys, so every engine plays it, for nothing.
 - **Strict.** An unknown word in a recipe is an error that names the choices. bloodrig never guesses.
 
 ## What it makes
@@ -110,9 +110,9 @@ Intel desktop with 12 threads, from reading the recipe to the finished file. The
 
 | | |
 |---|---:|
-| Orc, 16 000 triangles, 8 movements, `.glb` with materials | 0.10 s |
+| Orc, 16 000 triangles, 8 movements, `.glb` with materials | 0.12 s |
 | Dragon with one melted skin, `.glb` with materials | 0.07 s |
-| 50 different orcs, `.glb` with materials | 2.8 s |
+| 50 different orcs, `.glb` with materials | 4.7 s |
 | 54 sprites of 384 × 384, on the processor | 0.75 s |
 
 ## Good to know
@@ -122,7 +122,11 @@ Intel desktop with 12 threads, from reading the recipe to the finished file. The
 - A `.glb` cannot fade or tear like the pictures do, so fire looks better in sprites than in a plain viewer.
 - Blood is pre-alpha, so this is pinned to v0.0.25.
 
+## Support
+
+bloodrig is free and stays free. If it saves you time, you can [buy me a coffee through GitHub Sponsors](https://github.com/sponsors/Eliasdevai).
+
 ## Thanks
 
-Skeleton and movements of the characters come from KayKit Character Pack: Adventurers by [Kay Lousberg](https://kaylousberg.com) (CC0).
-All meshes are made by bloodrig itself. MIT, see [`LICENSE`](LICENSE).
+All models are made by bloodrig itself. The bone layout and the basic movements of people started from KayKit by [Kay Lousberg](https://kaylousberg.com) (CC0).
+MIT, see [`LICENSE`](LICENSE).

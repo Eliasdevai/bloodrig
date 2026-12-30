@@ -1,6 +1,7 @@
 /// What hangs loose: chains, cloth, hair and tongues (`"physics"` on a part). It gets bones of its own, and while a movement is
 /// baked a small simulation swings them: points held together by their length, pulled by gravity and by what they hang on, kept
 /// off the floor and off the body. The answer goes into the keys of the movement, so every engine plays it and pays nothing.
+/// A skirt or robe is a ring of strips that hold on to each other, and the legs in it are solid: they push the cloth out before them.
 /// Only sums, products and roots, in a fixed order: the same everywhere.
 namespace bloodrig
 
@@ -8,6 +9,12 @@ pub const OPT_PHYSICS: str = "chain|cloth|soft"
 pub const LOOSE_CHAIN: u32 = 1u32
 pub const LOOSE_CLOTH: u32 = 2u32
 pub const LOOSE_SOFT: u32 = 3u32
+/// the clothes round the legs: a ring of strips from the front round to the left and back
+pub const LOOSE_SKIRT: u32 = 4u32
+/// a cape: strips from side to side
+pub const LOOSE_CAPE: u32 = 6u32
+/// a stiff piece that hangs on the ring: `turn` says where, from 0 to 1
+pub const LOOSE_PLATE: u32 = 5u32
 /// in `Vertex.loose`: it hangs at the end, as one piece
 pub const AT_THE_END: u16 = 32768u16
 const MOST_LOOSE_BONES: u64 = 200u64
@@ -21,6 +28,7 @@ pub struct Loose {
     pub side: f32
     pub on: str
     pub rows: Vec<Vec<V3>>
+    pub turn: f32 = 0.0
 }
 
 pub struct Strand {
@@ -77,20 +85,19 @@ pub fn rows_of(q: Shape, copy: i32) -> Vec<Vec<V3>> {
 
 /// Gives what is loose its bones and binds it to them.
 pub fn loosen(mut c: Character) fails { SpecError } {
-    if c.skel.cape_1 >= 0 {
-        let a = c.skel.cape_1.to_u64()
-        let b = c.skel.cape_2.to_u64()
-        let pa = c.skel.bind_world[a].c3
-        let pb = c.skel.bind_world[b].c3
-        let inv = m4_inv_rigid(c.skel.bind_world[B_CHEST])
-        c.strands.push(Strand { kind: LOOSE_CLOTH, root: B_CHEST, bones: [[a, b]], rest: [[m4_pt(inv, pa), m4_pt(inv, pb), m4_pt(inv, v3_add(pb, v3_sub(pb, pa)))]] })
-    }
     if c.mesh.loose.is_empty() { return }
     let total: u64 = 0
     // where the bones of each one are in the bind pose
     let at: Vec<Vec<Vec<V3>>> = []
     let ids: Vec<Vec<Vec<u64>>> = []
+    let ring: u64 = 0
     for l in c.mesh.loose {
+        if l.kind == LOOSE_PLATE {
+            at.push([])
+            ids.push([])
+            continue
+        }
+        if l.kind == LOOSE_SKIRT { ring = at.len() }
         let inv = m4_inv_rigid(c.skel.bind_world[l.root])
         let bones: Vec<Vec<u64>> = []
         let rest: Vec<Vec<V3>> = []
@@ -126,7 +133,42 @@ pub fn loosen(mut c: Character) fails { SpecError } {
         let k = (if end { tag - AT_THE_END } else { tag }).to_u64() - 1u64
         let p = c.mesh.verts[i].pos
         let pulls: Vec<(u64, f32)> = []
-        if end {
+        if c.mesh.loose[k].kind == LOOSE_PLATE {
+            // one turn for the whole of it
+            let many = ids[ring].len()
+            let x = c.mesh.loose[k].turn * many.to_f32()
+            let i = x.to_u64()
+            let t = x - i.to_f32()
+            pulls.push((ids[ring][i % many][0], if t > 0.5 { t } else { 1.0 - t }))
+            pulls.push((ids[ring][(i + 1u64) % many][0], if t > 0.5 { 1.0 - t } else { t }))
+            if t > 0.5 { pulls = [(pulls[1].0, pulls[0].1), (pulls[0].0, pulls[1].1)] }
+        } else if c.mesh.loose[k].kind == LOOSE_SKIRT || c.mesh.loose[k].kind == LOOSE_CAPE {
+            // between the two strips next to it
+            let many = at[k].len()
+            let best: u64 = 0
+            let far: f32 = 1.0e9
+            for r in 0u64..many {
+                let d = row_far(at[k][r].view_of(), p)
+                if d < far {
+                    far = d
+                    best = r
+                }
+            }
+            let round = c.mesh.loose[k].kind == LOOSE_SKIRT
+            let left = if round { (best + 1u64) % many } else if best + 1u64 < many { best + 1u64 } else { best - 1u64 }
+            let right = if round { (best + many - 1u64) % many } else if best > 0u64 { best - 1u64 } else { best + 1u64 }
+            let next = if row_far(at[k][left].view_of(), p) < row_far(at[k][right].view_of(), p) { left } else { right }
+            let a = row_near(at[k][best].view_of(), p)
+            let d = v3_sub(row_near(at[k][next].view_of(), p), a)
+            let part = 1.0 - clamp_f(v3_dot(v3_sub(p, a), d) / std.f32.max(1.0e-9, v3_dot(d, d)), 0.0, 0.5)
+            for (r, share) in [(best, part), (next, 1.0 - part)] {
+                let row = at[k][r]
+                let b = chain_bind(ids[k][r].view_of(), row.view_of(), p, 0.6 * v3_len(v3_sub(row[1], row[0])))
+                pulls.push((b.j0, share * b.w0))
+                pulls.push((b.j1, share * (1.0 - b.w0)))
+            }
+            strongest_first(mut pulls)
+        } else if end {
             pulls.push((ids[k][0][ids[k][0].len() - 1u64], 1.0))
         } else {
             let far = [row_far(r.view_of(), p) for r in at[k]]
@@ -137,16 +179,7 @@ pub fn loosen(mut c: Character) fails { SpecError } {
                 pulls.push((b.j0, part * b.w0))
                 pulls.push((b.j1, part * (1.0 - b.w0)))
             }
-            // the strongest first
-            for x in 1u64..pulls.len() {
-                let y = x
-                while y > 0u64 && pulls[y].1 > pulls[y - 1u64].1 {
-                    let was = pulls[y]
-                    pulls[y] = pulls[y - 1u64]
-                    pulls[y - 1u64] = was
-                    y -= 1
-                }
-            }
+            strongest_first(mut pulls)
         }
         while pulls.len() < 4u64 { pulls.push((0u64, 0.0)) }
         let sum = pulls[0].1 + pulls[1].1 + pulls[2].1 + pulls[3].1
@@ -162,15 +195,118 @@ pub fn loosen(mut c: Character) fails { SpecError } {
     }
 }
 
-priv fn row_far(row: [V3], p: V3) -> f32 {
+priv fn strongest_first(mut pulls: Vec<(u64, f32)>) {
+    for x in 1u64..pulls.len() {
+        let y = x
+        while y > 0u64 && pulls[y].1 > pulls[y - 1u64].1 {
+            let was = pulls[y]
+            pulls[y] = pulls[y - 1u64]
+            pulls[y - 1u64] = was
+            y -= 1
+        }
+    }
+}
+
+priv fn row_far(row: [V3], p: V3) -> f32 { v3_len(v3_sub(p, row_near(row, p))) }
+
+/// The place on a row nearest to `p`; the last piece counts on to the tip.
+priv fn row_near(row: [V3], p: V3) -> V3 {
     let best: f32 = 1.0e9
+    let near = row[0]
     for i in 0u64..row.len() {
         let a = row[i]
         let b = if i + 1u64 < row.len() { row[i + 1u64] } else if i > 0u64 { v3_add(a, v3_sub(a, row[i - 1u64])) } else { a }
         let d = v3_sub(b, a)
         let l = v3_dot(d, d)
         let u = if l > 1.0e-12 { clamp01(v3_dot(v3_sub(p, a), d) / l) } else { 0.0 }
-        best = std.f32.min(best, v3_len(v3_sub(p, v3_add(a, v3_mul(d, u)))))
+        let q = v3_add(a, v3_mul(d, u))
+        let far = v3_len(v3_sub(p, q))
+        if far < best {
+            best = far
+            near = q
+        }
+    }
+    near
+}
+
+/// Something solid that cloth cannot pass: a rounded rod along a bone, seen from that bone.
+@derive(Copy)
+pub struct Solid {
+    pub bone: u64
+    pub a: V3
+    pub b: V3
+    pub r: f32
+}
+
+/// The legs of somebody, and after them the arms, as thick as what they wear.
+pub fn solids_of(c: Character) -> Vec<Solid> {
+    let out: Vec<Solid> = []
+    if c.being is .Person { spec, extra } {
+        for bone in [B_UPPERLEG_L, B_LOWERLEG_L, B_FOOT_L, B_UPPERLEG_R, B_LOWERLEG_R, B_FOOT_R, B_UPPERARM_L, B_LOWERARM_L, B_UPPERARM_R, B_LOWERARM_R] {
+            let toes = if bone == B_FOOT_L || bone == B_FOOT_R { bone + 1u64 } else { bone }
+            let pts: Vec<V3> = []
+            let mid = v3_zero()
+            for q in c.mesh.verts {
+                if q.loose > 0u16 || q.w0 < 0.5 || (q.j0.to_u64() != bone && q.j0.to_u64() != toes) { continue }
+                pts.push(q.pos)
+                mid = v3_add(mid, q.pos)
+            }
+            if pts.len() < 12u64 { continue }
+            mid = v3_mul(mid, 1.0 / pts.len().to_f32())
+            // a foot is long to the front, a leg from top to bottom, an arm to the side
+            let long = if bone < B_HEAD { v3(1.0, 0.0, 0.0) } else if bone == B_FOOT_L || bone == B_FOOT_R { v3(0.0, 0.0, 1.0) } else { v3(0.0, 1.0, 0.0) }
+            let lo: f32 = 1.0e9
+            let hi: f32 = -1.0e9
+            let wide: f32 = 0.0
+            let most: f32 = 0.0
+            for p in pts {
+                let d = v3_sub(p, mid)
+                let x = v3_dot(d, long)
+                lo = std.f32.min(lo, x)
+                hi = std.f32.max(hi, x)
+                let q = std.f32.max(0.0, v3_dot(d, d) - x * x)
+                wide += q
+                most = std.f32.max(most, q)
+            }
+            // to the outside of the boot, but not to the tip of a spike on it; and cloth is thick itself
+            let usual = std.f32.sqrt(wide / pts.len().to_f32())
+            let r = std.f32.min(std.f32.sqrt(most), usual * 1.35) + 0.022 * c.skel.scale
+            let end = std.f32.min(r * 0.35, (hi - lo) * 0.5)
+            let inv = m4_inv_rigid(c.skel.bind_world[bone])
+            out.push(Solid { bone, a: m4_pt(inv, v3_add(mid, v3_mul(long, lo + end))), b: m4_pt(inv, v3_add(mid, v3_mul(long, hi - end))), r })
+        }
+    }
+    out
+}
+
+/// How far `p` must go along `d` to be past a rod; 0 when it is not in the way.
+pub fn way_out(p: V3, d: V3, a: V3, b: V3, r: f32) -> f32 {
+    let best: f32 = 0.0
+    let ab = v3_sub(b, a)
+    let m = v3_sub(p, a)
+    let long = v3_dot(ab, ab)
+    // most are nowhere near: a ball round the whole rod
+    let o = v3_sub(v3_mul(ab, 0.5), m)
+    let ahead = v3_dot(o, d)
+    let reach = 0.5 * std.f32.sqrt(long) + r
+    if ahead < -reach || v3_dot(o, o) - ahead * ahead > reach * reach { return 0.0 }
+    let along = v3_dot(ab, d)
+    let from = v3_dot(ab, m)
+    let k = long - along * along
+    if k > 1.0e-9 {
+        let h = long * v3_dot(m, d) - from * along
+        let q = h * h - k * (long * v3_dot(m, m) - from * from - r * r * long)
+        // it never comes near
+        if q <= 0.0 { return 0.0 }
+        let t = (std.f32.sqrt(q) - h) / k
+        let y = from + t * along
+        if y > 0.0 && y < long { best = std.f32.max(best, t) }
+    }
+    for e in [a, b] {
+        let o = v3_sub(p, e)
+        let h = v3_dot(o, d)
+        let q = h * h - v3_dot(o, o) + r * r
+        if q > 0.0 { best = std.f32.max(best, std.f32.sqrt(q) - h) }
     }
     best
 }
@@ -178,7 +314,8 @@ priv fn row_far(row: [V3], p: V3) -> f32 {
 /// Swings all that is loose through every movement.
 pub fn tracks_of(c: Character) -> Vec<Track> needs { std.tasks.Tasks } {
     if c.strands.is_empty() { return [] }
-    std.tasks.par_map(clips_of(c).view_of(), { n => swing(c, n) })
+    let solids = solids_of(c)
+    std.tasks.par_map(clips_of(c).view_of(), { n => swing(c, solids.view_of(), n) })
 }
 
 @derive(Copy)
@@ -198,11 +335,13 @@ priv fn hold_at(keys: [Vec<Hold>], s: u64, u: f32) -> Hold {
     Hold { m: Mat4 { c0: v3_lerp(a.m.c0, b.m.c0, t), c1: v3_lerp(a.m.c1, b.m.c1, t), c2: v3_lerp(a.m.c2, b.m.c2, t), c3: v3_lerp(a.m.c3, b.m.c3, t) }, q: q_nlerp(a.q, b.q, t) }
 }
 
-priv fn swing(c: Character, clip: str) -> Track {
+priv fn swing(c: Character, solids: [Solid], clip: str) -> Track {
     let n = clip_frames(c, clip)
     let last = n - 1u64
     let loops = loops_in(c, clip)
-    // what it hangs on, every other frame
+    let skirted = false
+    for s in c.strands { if s.kind == LOOSE_SKIRT { skirted = true } }
+    // what it hangs on and the legs, every other frame
     let many = std.num.max(2u64, last / 2u64 + 1u64)
     let keys: Vec<Vec<Hold>> = []
     for k in 0u64..many {
@@ -210,7 +349,9 @@ priv fn swing(c: Character, clip: str) -> Track {
         let w = world_of(c.skel, pose)
         let q: Vec<Quat> = Vec.with_capacity<Quat>(w.len())
         for i in 0u64..w.len() { q.push(if c.skel.bones[i].parent < 0 { pose.rots[i] } else { q_norm(q_mul(q[c.skel.bones[i].parent.to_u64()], pose.rots[i])) }) }
-        keys.push([Hold { m: w[s.root], q: q[s.root] } for s in c.strands])
+        let hold = [Hold { m: w[s.root], q: q[s.root] } for s in c.strands]
+        for s in solids { hold.push(Hold { m: w[s.bone], q: q[s.bone] }) }
+        keys.push(hold)
     }
     let wind: f32 = if clip == "walk" { 2.6 } else if clip == "run" { 6.0 } else { 0.0 }
     let now: Vec<Vec<V3>> = []
@@ -241,6 +382,25 @@ priv fn swing(c: Character, clip: str) -> Track {
             let at: u64 = 0
             for s in 0u64..c.strands.len() {
                 let h = hold_at(keys.view_of(), s, v)
+                if c.strands[s].kind == LOOSE_SKIRT || c.strands[s].kind == LOOSE_CAPE {
+                    // wide cloth is slow: half the steps will do
+                    if step % 2i32 == 1i32 {
+                        at += c.strands[s].rest.len()
+                        continue
+                    }
+                    let legs: Vec<Solid> = []
+                    // a cape hangs over the skirt
+                    let over = if skirted && c.strands[s].kind == LOOSE_CAPE { 0.05 * c.skel.scale } else { 0.0 }
+                    for i in 0u64..solids.len() {
+                        // arms are outside a skirt, and before a cape
+                        if solids[i].bone < B_HEAD && c.strands[s].kind == LOOSE_SKIRT { continue }
+                        let m = hold_at(keys.view_of(), c.strands.len() + i, v).m
+                        legs.push(Solid { bone: solids[i].bone, a: m4_pt(m, solids[i].a), b: m4_pt(m, solids[i].b), r: solids[i].r + over })
+                    }
+                    strips_step(c.strands[s], h, legs.view_of(), mut now, mut was, at, 2.0 * dt, wind, c.skel.total_h)
+                    at += c.strands[s].rest.len()
+                    continue
+                }
                 one_step(c.strands[s], h, mut now, mut was, at, dt, wind, v, c.skel.total_h)
                 at += c.strands[s].rest.len()
             }
@@ -347,6 +507,112 @@ priv fn one_step(s: Strand, h: Hold, mut now: Vec<Vec<V3>>, mut was: Vec<Vec<V3>
     }
 }
 
+/// The same for a ring round the legs and for a cape: each strip holds on to the next, and no strip gets behind a leg. A skirt
+/// wants to hang as it was drawn, a cape flies.
+priv fn strips_step(s: Strand, h: Hold, legs: [Solid], mut now: Vec<Vec<V3>>, mut was: Vec<Vec<V3>>, at: u64, dt: f32, wind: f32, tall: f32) {
+    let many = s.rest.len()
+    let n = s.rest[0].len()
+    let cape = s.kind == LOOSE_CAPE
+    let pairs = if cape { many - 1u64 } else { many }
+    let pull = v3_mul(if cape { v3(0.0, -9.81, -wind) } else { v3(0.0, -4.0, -0.35 * wind) }, dt * dt)
+    let keep: f32 = if cape { 0.960 } else { 0.90 }
+    let stiff: f32 = if cape { 0.012 } else { 0.044 }
+    for r in 0u64..many {
+        let k = at + r
+        now[k][0] = m4_pt(h.m, s.rest[r][0])
+        for i in 1u64..n {
+            let p = now[k][i]
+            let q = v3_add(v3_add(p, v3_mul(v3_sub(p, was[k][i]), keep)), pull)
+            was[k][i] = p
+            now[k][i] = v3_lerp(q, m4_pt(h.m, s.rest[r][i]), stiff)
+        }
+    }
+    for _round in 0i32..3i32 {
+        // cloth gives a little, and folds: next to each other they come no further apart than that
+        for r in 0u64..pairs {
+            let k = at + r
+            let q = at + (r + 1u64) % many
+            for i in 1u64..n {
+                let d = v3_sub(now[q][i], now[k][i])
+                let l = v3_len(d)
+                let own = v3_len(v3_sub(s.rest[(r + 1u64) % many][i], s.rest[r][i]))
+                let want = clamp_f(l, own * 0.7, own * 1.2)
+                if l < 1.0e-6 || l == want { continue }
+                let e = v3_mul(d, 0.5 * (l - want) / l)
+                now[k][i] = v3_add(now[k][i], e)
+                now[q][i] = v3_sub(now[q][i], e)
+            }
+        }
+        for r in 0u64..many {
+            let k = at + r
+            for i in 1u64..n {
+                let up = now[k][i - 1u64]
+                let p = now[k][i]
+                if cape {
+                    // the back is before it
+                    let back = v3_norm(m4_vec(h.m, v3(0.0, 0.0, -1.0)))
+                    let deep = v3_dot(v3_sub(p, h.m.c3), back) + s.rest[r][i].z * 0.9
+                    if deep < 0.0 { p = v3_sub(p, v3_mul(back, deep)) }
+                }
+                now[k][i] = v3_add(up, v3_mul(v3_norm(v3_sub(p, up)), v3_len(v3_sub(s.rest[r][i], s.rest[r][i - 1u64]))))
+            }
+        }
+        for i in 1u64..n {
+            // what the legs ask of each strip, and of the cloth between two of them
+            let asked = Vec.filled<f32>(many, 0.0)
+            let ways = [swing_way(s, h, r, now[at + r][i - 1u64], now[at + r][i]) for r in 0u64..many]
+            for r in 0u64..many {
+                let k = at + r
+                let next = if r < pairs { (r + 1u64) % many } else { r }
+                let q = at + next
+                let between = v3_norm(v3_add(ways[r], ways[next]))
+                for share in [0.5f32, 1.0] {
+                    let a = v3_lerp(now[k][i - 1u64], now[k][i], share)
+                    let b = v3_lerp(now[q][i - 1u64], now[q][i], share)
+                    let push = past(a, ways[r], legs) / share
+                    asked[r] = std.f32.max(asked[r], push)
+                    let push = past(v3_lerp(a, b, 0.5), between, legs) / share
+                    asked[r] = std.f32.max(asked[r], push)
+                    asked[next] = std.f32.max(asked[next], push)
+                }
+            }
+            for r in 0u64..many {
+                let k = at + r
+                let up = now[k][i - 1u64]
+                if asked[r] > 0.0 {
+                    let long = v3_len(v3_sub(s.rest[r][i], s.rest[r][i - 1u64]))
+                    let q = v3_add(up, v3_mul(v3_norm(v3_add(v3_sub(now[k][i], up), v3_mul(ways[r], std.f32.min(asked[r], long * 0.5)))), long))
+                    let e = v3_sub(q, now[k][i])
+                    // pushed, not thrown; and what hangs below comes along
+                    for j in i..n {
+                        was[k][j] = v3_add(was[k][j], v3_mul(e, 0.9))
+                        now[k][j] = v3_add(now[k][j], e)
+                    }
+                }
+                let floor = 0.012 * tall
+                if now[k][i].y < floor && up.y > floor {
+                    now[k][i].y = floor
+                    was[k][i] = v3_lerp(was[k][i], now[k][i], 0.2)
+                }
+            }
+        }
+    }
+}
+
+/// The way a strip swings out: square to how it hangs, and more to the front or the back than to the side, as legs go.
+priv fn swing_way(s: Strand, h: Hold, r: u64, up: V3, p: V3) -> V3 {
+    let o = s.rest[r][s.rest[r].len() - 1u64]
+    let out = v3_norm(m4_vec(h.m, if s.kind == LOOSE_CAPE { v3(0.0, 0.0, -1.0) } else { v3(o.x * 0.4, 0.0, o.z) }))
+    let along = v3_norm(v3_sub(p, up))
+    v3_norm(v3_sub(out, v3_mul(along, v3_dot(out, along))))
+}
+
+priv fn past(p: V3, d: V3, legs: [Solid]) -> f32 {
+    let most: f32 = 0.0
+    for g in legs { most = std.f32.max(most, way_out(p, d, g.a, g.b, g.r)) }
+    most
+}
+
 /// The turn of each bone of a row, so that it points at the next place. It turns on from how it stood, or a chain that hangs the
 /// other way round than it was drawn would spin about itself.
 priv fn turns_of(rest: [V3], root: Quat, now: [V3], mut faced: Vec<Quat>, mut locals: Vec<Quat>, mut out: Vec<Quat>) {
@@ -395,9 +661,9 @@ test "loose: a chain hangs down, swings when its arm does, and comes round in a 
     provide { std.tasks.PoolTasks } {
         let recipe = "{\"look\": {\"cape\": true}, \"parts\": [{\"name\": \"rope\", \"on\": \"lowerarm\", \"mirror\": false, \"shape\": \"ring\", \"at\": [0.2, 0, 0], \"size\": [0.05, 0.02, 0.02], \"step\": [0, -0.08, 0], \"count\": 8, \"physics\": \"chain\", \"color\": \"metal\"}, {\"on\": \"rope\", \"shape\": \"ball\", \"at\": [0.2, -0.6, 0], \"size\": [0.08, 0.08, 0.08], \"color\": \"metal\"}, {\"on\": \"hips\", \"shape\": \"sheet\", \"points\": [[-0.1,0,-0.3],[0.1,0,-0.3],[0.12,-0.3,-0.35],[-0.12,-0.3,-0.35]], \"physics\": \"cloth\", \"color\": \"cloth\"}]}"
         let c = make_character(recipe)?
-        assert c.strands.len() == 3u64 && c.tracks.len() == clips_of(c).len()
+        assert c.strands.len() == 4u64 && c.tracks.len() == clips_of(c).len()
         assert faultless(c)
-        let s = c.strands[1]
+        let s = c.strands[2]
         let tip = s.bones[0][s.bones[0].len() - 1u64]
         // at rest it hangs under where it is held
         let w = world_of(c.skel, pose_of(c, "idle", 0.0))
@@ -415,5 +681,40 @@ test "loose: a chain hangs down, swings when its arm does, and comes round in a 
         for bad in ["\"shape\": \"box\"", "\"shape\": \"lathe\", \"points\": [[0.1,0],[0.1,0.2]]"] { assert try { make_character("{\"parts\": [{$bad, \"physics\": \"chain\"}]}")? } is .Err(_) }
         // the same twice
         assert glb_of(c, true) == glb_of(make_character(recipe)?, true)
+    }
+}
+
+/// How far, on average, the clothes round the legs would still have to go out to be past them, for one height of the figure.
+priv fn legs_through(c: Character, clip: str) -> f32 {
+    let solids = [g for g in solids_of(c) if g.bone > B_HEAD]
+    let sum: f32 = 0.0
+    let count: f32 = 0.0
+    for f in 0i32..16i32 {
+        let w = world_of(c.skel, pose_of(c, clip, f.to_f32() / 15.0))
+        let legs = [Solid { bone: g.bone, a: m4_pt(w[g.bone], g.a), b: m4_pt(w[g.bone], g.b), r: g.r } for g in solids]
+        for s in c.strands {
+            if s.kind != LOOSE_SKIRT { continue }
+            // the matrix of the hips, without what turns in the bind pose
+            let h = Hold { m: w[s.root], q: q_id() }
+            for r in 0u64..s.bones.len() {
+                for i in 1u64..s.bones[r].len() {
+                    let up = w[s.bones[r][i - 1u64]].c3
+                    let p = w[s.bones[r][i]].c3
+                    sum += past(p, swing_way(s, h, r, up, p), legs.view_of())
+                    count += 1.0
+                }
+            }
+        }
+    }
+    sum / count / c.skel.total_h
+}
+
+test "loose: no leg goes through a robe, a tunic or hip plates" {
+    provide { std.tasks.PoolTasks } {
+        for recipe in ["{\"look\": {\"mesh_style\": \"robe\"}}", "{\"body\": {\"leg_length\": 2.2, \"head_scale\": 0.5}, \"look\": {\"mesh_style\": \"robe\", \"cape\": true}}", "{\"look\": {\"mesh_style\": \"tunic\"}}", "{\"look\": {\"mesh_style\": \"plate\"}}"] {
+            let c = make_character(recipe)?
+            assert solids_of(c).len() == 10u64
+            assert legs_through(c, "walk") < 0.0012 && legs_through(c, "run") < 0.0045 && legs_through(c, "attack") < 1.0e-5
+        }
     }
 }

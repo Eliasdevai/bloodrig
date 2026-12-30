@@ -84,6 +84,7 @@ movements fit, own_weapon true (so nothing ready is drawn), and build it from pa
     cloth = a sheet that hangs from its first two corners (capes, banners, tabards, rags), soft = springs back (hair, tongues, tentacles, antennae). For a tube with some points,
     a sheet, or a row of copies: a chain of links is a ring with count, step and turn_step [0,90,0]. Draw it as it hangs at rest. What is at its end (an anchor, a
     lantern, a spiked ball): give the chain a name and set on of the other part to that name.
+    The ready-made robe, tunic, loincloth, hip plates and cape need no physics: they already swing, and legs push them aside.
   smooth false = hard edges. sides 3..64 = how round. mirror true = also on the other side.
   Copies: count, with step [x,y,z] and turn_step [deg] between copies and grow (factor per copy); or around R = in a circle of radius R looking
   outward; or scatter [x,y,z] = anywhere within that half size, with jitter 0..1 for different turns and sizes.

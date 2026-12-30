@@ -79,22 +79,9 @@ pub fn eval_clip_pose(clip: str, u_raw: f32, spec: CharacterSpec, extra: Plan, s
         rots[B_HEAD] = q_mul(q_euler(-hunch * 0.9, 0.0, 0.0), rots[B_HEAD])
     }
 
-    // cape, tail and wings follow a little later than the body; in a loop they come round exactly
+    // tail and wings follow a little later than the body; in a loop they come round exactly
     let ph = u * TAU
-    let lag = std.f32.sin(ph - 0.7)
-    let lag2 = std.f32.sin(ph - 1.5)
-    let busy: f32 = if clip == "walk" { 1.0 } else if clip == "run" { 1.5 } else if clip == "attack" { std.f32.sin(u * PI) } else { 0.0 }
-    let flat: f32 = if clip == "die" { smoothstep(u * 1.6) } else { 0.0 }
-    for i in CORE_BONE_COUNT..skel.bones.len() {
-        let j = i.to_i64()
-        rots.push(if j == skel.cape_1 {
-            q_euler((0.03 + busy * 0.16 + lag * (0.02 + busy * 0.05)) * (1.0 - flat), 0.0, 0.0)
-        } else if j == skel.cape_2 {
-            q_euler((0.05 + busy * 0.20 + lag2 * (0.035 + busy * 0.07)) * (1.0 - flat), 0.0, 0.0)
-        } else {
-            q_id()
-        })
-    }
+    for _i in CORE_BONE_COUNT..skel.bones.len() { rots.push(q_id()) }
     let m = mood(extra, clip, u)
     move_parts(extra, m, clip, u, mut rots)
 
@@ -123,11 +110,12 @@ pub fn eval_clip_pose(clip: str, u_raw: f32, spec: CharacterSpec, extra: Plan, s
     out
 }
 
-/// Lowest point of the body itself (no gear, cape, tail or wings) under these skin matrices.
+/// Lowest point of the body itself (no gear, loose clothes, tail or wings) under these skin matrices.
 pub fn lowest_point(mesh: CharMesh, skin: [Mat4]) -> f32 {
     let low: f32 = 1.0e9
     for i in 0u64..mesh.body_verts {
         let vt = mesh.verts[i]
+        if vt.loose > 0u16 { continue }
         let m = skin[vt.j0.to_u64()]
         let y = m.c0.y * vt.pos.x + m.c1.y * vt.pos.y + m.c2.y * vt.pos.z + m.c3.y
         if vt.w1 > 0.0 {
