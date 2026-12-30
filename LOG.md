@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.4 — 2026-12-30
+
+- What is held `shoulder` lies on the shoulder, wherever that is, with the edge away from the head; in a run it slants beside the body.
+- Any long shaft of one's own stands on the floor and goes along like a staff, not only a spear or a staff.
+- What lies on a palm keeps clear of gloves and bracers: the forearm goes down from it and it moves out onto the fingers.
+- `check` and `make` see more: a weapon nobody could hold like that, and what goes through the head in a walk or a run.
+
 ## 0.9.3 — 2026-12-30
 
 - Cloth that a recipe draws through a body is laid over it, with its trims, before anything moves; and it rubs against the body it lies on.

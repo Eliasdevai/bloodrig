@@ -11,8 +11,8 @@ bloodrig make "an old wizard with a cauldron on one hand and a long wooden spoon
 bloodrig make "the hero in this picture" --ref concept.png
 ```
 
-An AI writes a small recipe in JSON, bloodrig checks it and builds the model: mesh, bones, eight movements, materials. You get a `.glb` for Blender, Godot, Unity or
-Three.js, sprite sheets, or a web page to turn it round in. You can also write the recipe yourself:
+An AI writes a small recipe in JSON, bloodrig checks it and builds the model: mesh, bones, eight animations, materials. You get a `.glb` for Blender, Godot, Unity or
+Three.js, sprite sheets, or a web page to inspect it in. You can also write the recipe yourself:
 
 ```json
 { "preset": "orc", "body": { "height": 2.4 }, "look": { "weapon_r": "warhammer", "helmet": "horned" } }
@@ -27,11 +27,11 @@ One program without dependencies. No Blender, no Python, no GPU farm.
 An AI that makes meshes gives you a heavy file of loose triangles that nobody can edit. A recipe is a small text you can read, change by hand, keep in git and send to
 another player. The model follows from it in a fraction of a second, and it is the same model every time.
 
-- **Clean skeletons, ready movements.** idle, walk, run, attack, cast, hit, die, cheer, and your own on top.
+- **Clean skeletons, ready animations.** idle, walk, run, attack, cast, hit, die, cheer, and your own on top.
 - **Real materials.** Cloth, hammered metal, leather, skin, fur, bone, wood, scales, stone, slime. Lava or rust in the cracks.
 - **Common sense.** A spear stands on the floor, two fists meet on one shaft, a laptop comes to rest on the open palm. What floats, falls over or goes through a head is
   measured and goes back to the AI before you see it.
-- **Weight, without asking.** What hangs is seen from its shape and its stuff: a cloak on a spider, an apron, a lantern on a chain. It gets bones of its own, legs push it aside, and the buttons on it go along. It is worked out while the movement is baked and stored as plain keys, so every engine plays it, for nothing.
+- **Weight, without asking.** What hangs is seen from its shape and material: a cloak on a spider, an apron, a lantern on a chain. It gets bones of its own, legs push it aside, and the buttons on it go along. It is worked out while the animation is baked and stored as plain keys, so every engine plays it, for nothing.
 - **Strict.** An unknown word in a recipe is an error that names the choices. bloodrig never guesses.
 
 ## What it makes
@@ -40,7 +40,7 @@ another player. The model follows from it in a fraction of a second, and it is t
 |---|---|
 | **character** | people and everything that fights like one; 30 presets, any proportions |
 | **monster** | 62 known species, from wolf and dragon to slime and beholder |
-| **creature** | any other body: name the parts, bones and movements follow by themselves |
+| **creature** | any other body: name the parts, bones and animations follow by themselves |
 | **thing** | weapons, armour, chests, gates, trees, grass; lids open, a hero can wear it |
 | **outfit** | hybrids: any head, body, arms, legs, helmet, wings and weapon from any other recipe on one skeleton |
 | **skill** | spells, blows and traps as layers in time |
@@ -76,6 +76,14 @@ tools/blood.sh blood build --release -o target/bloodrig
 
 Put the program in your PATH, or write where it is wherever it says `bloodrig` below.
 
+## Try it, without an AI
+
+```sh
+echo '{ "preset": "orc" }' > orc.json
+bloodrig build orc.json --glb orc.glb --view orc.html     # open orc.html in a browser
+node tools/bloodrig.mjs build orc.json --glb orc.glb      # the same on a Mac or Windows, drop the .glb in any viewer
+```
+
 ## Use
 
 ```sh
@@ -103,7 +111,7 @@ import { bloodrig } from './three.js'
 
 const orc = await bloodrig({ preset: 'orc' })
 scene.add(orc.scene)
-orc.play('walk')                                   // and orc.update(seconds) for every picture
+orc.play('walk')                                   // and orc.update(seconds) every frame
 ```
 
 In Godot 4, with the program on the machine ([`tools/godot/bloodrig.gd`](tools/godot/bloodrig.gd)):
@@ -126,10 +134,10 @@ Intel desktop with 12 threads, from reading the recipe to the finished file. The
 
 | | |
 |---|---:|
-| Orc, 16 000 triangles, 8 movements, `.glb` with materials | 0.12 s |
+| Orc, 16 000 triangles, 8 animations, `.glb` with materials | 0.12 s |
 | Dragon with one melted skin, `.glb` with materials | 0.07 s |
 | 50 different orcs, `.glb` with materials | 4.7 s |
-| 54 sprites of 384 × 384, on the processor | 0.75 s |
+| 54 sprites of 384 × 384, on the CPU | 0.75 s |
 
 ## Good to know
 
@@ -144,5 +152,5 @@ bloodrig is free and stays free. If it saves you time, you can [buy me a coffee 
 
 ## Thanks
 
-All models are made by bloodrig itself. The bone layout and the basic movements of people started from KayKit by [Kay Lousberg](https://kaylousberg.com) (CC0).
+All models are made by bloodrig itself. The bone layout and the basic animations of people started from KayKit by [Kay Lousberg](https://kaylousberg.com) (CC0).
 MIT, see [`LICENSE`](LICENSE).

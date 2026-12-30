@@ -51,7 +51,7 @@ A slender figure: head_scale 0.5, waist_width 0.6, shoulder_width 0.85, chest_de
   collar: ${listed(OPT_COLLAR)} (stands up behind the head: vampires, witches, kings)
   lower (instead of legs): ${listed(OPT_LOWER)}; cape, torn, tusks, runes: true/false (runes = lines of light in plate, blade, shield)
   weapon_r: ${listed(OPT_WEAPON_R)} (greatsword, battleaxe and bow need weapon_l none); weapon_l: ${listed(OPT_WEAPON_L)}
-  hold, how the right hand holds its weapon: ${listed(OPT_HOLD)}. usual fits nearly always: a spear or staff stands on the floor, a sword points ahead, two hands
+  hold, how the right hand holds its weapon: ${listed(OPT_HOLD)}. usual fits nearly always: a spear, a staff or any long shaft of your own (0.5 or more under the hand) stands on the floor, a sword points ahead, two hands
     hold a greatsword or battleaxe. low = at rest beside the leg, shoulder = laid over the shoulder (heavy things), raised = up in triumph or threat.
   hold_l, how the left hand holds weapon_l or your own parts on grip_l: ${listed(OPT_HOLD_L)}. usual fits every ready thing, and holds your own upright with its front (+Z) ahead.
     shield = in front of the body. tray = on the open palm, for a laptop, book, dish, skull, orb or flame: there +Y goes up from the palm (y 0) and +Z looks at its owner, so a screen or

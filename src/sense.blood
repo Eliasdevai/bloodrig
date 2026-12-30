@@ -113,7 +113,10 @@ pub fn sense_of(c: Character) -> Vec<str> {
     for q in p.pos { low = std.f32.min(low, q.y) }
     if low < -0.03 * tall { out.push("standing still, something reaches ${round2(-low)} m through the floor (the figure is ${round2(tall)} m high): shorten what hangs down, or lift it") }
     if !thing && !hovers { balance(c, p, tall, mut out) }
-    if c.being is .Person { .. } { in_the_way(c, p, mut out) }
+    if c.being is .Person { .. } {
+        for (clip, u) in [("idle", 0.0f32), ("walk", 0.25), ("walk", 0.75), ("run", 0.25), ("run", 0.75)] { if clips_of(c).contains(clip) { in_the_way(c, posed_at(c, clip, u), clip, mut out) } }
+        too_far_out(c, p, tall, mut out)
+    }
     out
 }
 
@@ -230,8 +233,38 @@ priv fn balance(c: Character, p: Posed, tall: f32, mut out: Vec<str>) {
     if std.f32.abs(aside) > slack { out.push("it would fall sideways: the middle of its weight is ${round2(std.f32.abs(aside))} m beside its feet") }
 }
 
+/// Whether anybody could hold it like that: something long whose weight is far beside the hand has to stand on the floor or lie on a
+/// shoulder.
+priv fn too_far_out(c: Character, p: Posed, tall: f32, mut out: Vec<str>) {
+    let w = world_of(c.skel, pose_of(c, "idle", 0.0))
+    for (slot, side) in [(B_HANDSLOT_R, "right"), (B_HANDSLOT_L, "left")] {
+        let sum = v3_zero()
+        let all: f32 = 0.0
+        let low: f32 = 1.0e9
+        let rests = false
+        let arm = w[if slot == B_HANDSLOT_R { B_UPPERARM_R } else { B_UPPERARM_L }].c3
+        for t in 0u64..(c.mesh.tris.len() / 3u64) {
+            let i = c.mesh.tris[t * 3u64].to_u64()
+            if c.mesh.verts[i].j0.to_u64() != slot { continue }
+            let a = p.pos[i]
+            let b = p.pos[c.mesh.tris[t * 3u64 + 1u64].to_u64()]
+            let d = p.pos[c.mesh.tris[t * 3u64 + 2u64].to_u64()]
+            let k = v3_len(v3_cross(v3_sub(b, a), v3_sub(d, a)))
+            sum = v3_add(sum, v3_mul(v3_add(a, v3_add(b, d)), k / 3.0))
+            all += k
+            low = std.f32.min(low, std.f32.min(a.y, std.f32.min(b.y, d.y)))
+            // some of it is right above the shoulder
+            for q in [a, b, d] { if q.y > arm.y && q.y < arm.y + 0.20 * tall && v3_len(v3(q.x - arm.x, 0.0, q.z - arm.z)) < 0.10 * tall { rests = true } }
+        }
+        if all <= 0.0 || rests || low < 0.04 * tall { continue }
+        let m = v3_mul(sum, 1.0 / all)
+        let far = v3_len(v3(m.x - w[slot].c3.x, 0.0, m.z - w[slot].c3.z))
+        if far > 0.30 * tall { out.push("nobody could hold what is in the $side hand like that: its weight is ${round2(far)} m beside the hand; let hold be usual or shoulder, turn no arm in an idle of your own, or put more of the shaft under the hand") }
+    }
+}
+
 /// Whether what a hand holds goes through the head.
-priv fn in_the_way(c: Character, p: Posed, mut out: Vec<str>) {
+priv fn in_the_way(c: Character, p: Posed, clip: str, mut out: Vec<str>) {
     let lo = v3(1.0e9, 1.0e9, 1.0e9)
     let hi = v3(-1.0e9, -1.0e9, -1.0e9)
     for i in 0u64..c.mesh.body_verts {
@@ -250,7 +283,8 @@ priv fn in_the_way(c: Character, p: Posed, mut out: Vec<str>) {
             let q = v3_sub(p.pos[i], mid)
             if (q.x / r.x) * (q.x / r.x) + (q.y / r.y) * (q.y / r.y) + (q.z / r.z) * (q.z / r.z) < 1.0 { inside += 1 }
         }
-        if inside > 3u64 { out.push("what the $side hand holds goes through the head in idle: hold it another way, or make it smaller") }
+        let told = "what the $side hand holds goes through the head in $clip: hold it another way, or make it smaller"
+        if inside > 3u64 && !out.contains(told) { out.push(told) }
     }
 }
 

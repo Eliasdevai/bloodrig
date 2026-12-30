@@ -200,6 +200,7 @@ pub fn make_character(text: str) -> Character needs { std.tasks.Tasks } fails { 
 /// What the style gives to all of it, and rugged shapes.
 priv fn finished(move c0: Character) -> Character needs { std.tasks.Tasks } fails { SpecError } {
     let c = c0
+    clear_wrist(mut c)
     loosen(mut c)?
     c.mesh.all_over = Finish { crack: linear_of(c.style.crack), crack_glow: c.style.crack_glow }
     roughen(mut c.mesh, c.skel.total_h)
