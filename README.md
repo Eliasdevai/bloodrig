@@ -145,7 +145,16 @@ Intel desktop with 12 threads, from reading the recipe to the finished file. The
 
 bloodrig is free and stays free. If it saves you time, you can [buy me a coffee through GitHub Sponsors](https://github.com/sponsors/Eliasdevai).
 
+## License
+
+Built by [Elias (@Eliasdevai)](https://github.com/Eliasdevai).
+
+bloodrig is licensed under the **GNU AGPL-3.0** — see [`LICENSE`](LICENSE).
+
+- **Your generated assets are 100% yours.** Any `.glb` models, sprite sheets, images, or HTML viewers produced by bloodrig can be used freely in any personal or commercial game with no copyleft restrictions.
+- **Changes to bloodrig itself** (including running a modified version as a web service) must stay open under AGPL-3.0 and retain attribution.
+- Need to embed the engine or `bloodrig.wasm` inside a closed-source commercial product? Reach out via [GitHub](https://github.com/Eliasdevai) for a commercial license.
+
 ## Thanks
 
 All models are made by bloodrig itself. The bone layout and the basic animations of people started from KayKit by [Kay Lousberg](https://kaylousberg.com) (CC0).
-MIT, see [`LICENSE`](LICENSE).
