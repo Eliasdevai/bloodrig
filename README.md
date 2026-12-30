@@ -4,7 +4,7 @@
 
 ![A golem of rock with lava in its cracks walks, slams the floor and roars](docs/golem.gif)
 
-[Watch how it works](https://github.com/Eliasdevai/bloodrig/releases/latest/download/bloodrig.mp4) (27 seconds, no sound)
+https://github.com/user-attachments/assets/ae80c444-19a4-42c3-bf75-8d14fc7150a0
 
 ```sh
 bloodrig make "an old wizard with a cauldron on one hand and a long wooden spoon as a staff"
