@@ -37,7 +37,7 @@ priv fn way_of(weapon: str, hold: str) -> Way {
     if hold == "beside" { return way(0.26, -0.52, 0.54, 0.62, 0.74, 0.26) }
     if hold == "raised" { return way(0.58, 0.24, 0.34, 0.26, 0.93, 0.26) }
     if weapon == "greatsword" { return way(0.02, -0.60, 0.66, 0.24, 0.86, 0.44) }
-    if weapon == "battleaxe" { return way(0.10, -0.46, 0.64, 0.34, 0.90, 0.26) }
+    if weapon == "battleaxe" { return way(0.10, -0.46, 0.68, 0.36, 0.93, 0.02) }
     if weapon == "warhammer" { return way(0.34, -0.60, 0.46, 0.16, 0.95, 0.28) }
     way(0.32, -0.58, 0.50, 0.12, 0.62, 0.78)
 }
@@ -315,7 +315,7 @@ pub fn hold_well(spec: CharacterSpec, extra: Plan, skel: Skeleton, clip: str, u:
     if look.weapon_r != "none" && look.hold != "free" && right {
         let walks = clip == "walk" || clip == "run"
         // what is long under the hand stands on the floor, whatever it is, and goes along like a walking stick
-        let pole = kind == "spear" || kind == "staff" || !both && kind != "bow" && look.under >= 0.50
+        let pole = kind == "spear" || kind == "staff" || kind != "bow" && look.under >= 0.50
         let w = share(clip, u, both || pole, look.hold)
         let hold = if look.hold == "usual" { if both && walks { "shoulder" } else { "ready" } } else { look.hold }
         if pole && hold == "low" || look.weapon_r == "bow" && hold == "shoulder" { hold = "ready" }
@@ -379,7 +379,7 @@ pub fn hold_well(spec: CharacterSpec, extra: Plan, skel: Skeleton, clip: str, u:
                 d = v3_norm(v3(-0.45 * lean, c, 0.89 * lean))
             }
         }
-        if both && hold == "ready" {
+        if both && !pole && hold == "ready" {
             // short arms: the weapon comes to where both can hold it
             let o = b.at[B_UPPERARM_L]
             for _i in 0i32..6i32 {
@@ -415,7 +415,7 @@ pub fn hold_well(spec: CharacterSpec, extra: Plan, skel: Skeleton, clip: str, u:
         // the blade away from the head: the shaft turns in the fist, no wrist can do that
         if hold == "shoulder" && spec.body.head_scale < 0.80 { roll_to(skel, B_HANDSLOT_R, v3(-0.90, 0.0, -0.44), w, mut pose) }
         let second = second_hand(look.weapon_r) * size
-        let lock = if hold == "ready" { std.f32.max(w, if clip == "attack" { 1.0 } else { 0.0 }) } else if clip == "attack" { 1.0 } else { 0.0 }
+        let lock = if hold == "ready" && pole { if clip == "attack" { 1.0 - w } else { 0.0 } } else if hold == "ready" { std.f32.max(w, if clip == "attack" { 1.0 } else { 0.0 }) } else if clip == "attack" { 1.0 } else { 0.0 }
         if both && left && lock > 0.0 {
             let b = body_of(skel, pose)
             let shaft = q_rot(b.q[B_HANDSLOT_R], v3(0.0, 1.0, 0.0))

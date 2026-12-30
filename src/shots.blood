@@ -75,6 +75,8 @@ pub struct Character {
     pub tracks: Vec<Track> = []
     /// how the hands keep what they hold out of each other's way (touch.blood)
     pub dodges: Vec<Dodge> = []
+    /// how it stands: what every movement that does not go round comes from and goes back to
+    pub still: Option<PoseFrame> = .None
 }
 
 pub fn make_person(spec: CharacterSpec) -> Character {
@@ -84,7 +86,7 @@ pub fn make_person(spec: CharacterSpec) -> Character {
     Character { name: spec.name.clone(), style: spec.style, being: .Person { spec: spec.clone(), extra }, skel, mesh }
 }
 
-priv fn posed_at(c: Character, clip: str, u: f32) -> Posed {
+pub fn posed_at(c: Character, clip: str, u: f32) -> Posed {
     pose_mesh(c.skel, c.mesh, pose_of(c, clip, u))
 }
 

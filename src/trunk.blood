@@ -1,0 +1,312 @@
+/// The body as cloth, beards and scarves meet it. A limb is a rod (loose.blood), but a trunk with its plates, belt and pouches is not,
+/// so each bone of it gets a measured skin: how far it goes out, all round and at each height. What hangs stays outside that, also
+/// outside a robe that swings itself.
+namespace bloodrig
+
+const ROUND: i32 = 28
+const TALL: i32 = 14
+
+/// Seen from its bone: `far[a + ROUND * y]` is how far it goes out from the upright axis through `o`; 0 = nothing there.
+pub struct Shell {
+    pub bone: u64
+    o: V3
+    lo: f32
+    hi: f32
+    most: f32
+    far: Vec<f32>
+}
+
+/// What one strand meets, and how far from it each of its points must stay; below 0 when it was drawn inside.
+pub struct Behind {
+    pub shell: u64
+    pub need: Vec<Vec<f32>>
+    /// which way each point goes out: as it was drawn, so that nothing slides off to the side
+    pub out: Vec<Vec<V3>>
+}
+
+/// Once round is 0 to 1, from the front to the left: a square stands in for the circle.
+priv fn round_of(x: f32, z: f32) -> f32 {
+    let all = std.f32.max(1.0e-9, std.f32.abs(x) + std.f32.abs(z))
+    let a = x / all
+    (if z >= 0.0 { if a >= 0.0 { a } else { 4.0 + a } } else { 2.0 - a }) * 0.25
+}
+
+/// The bones of the trunk and the head that carry something loose.
+priv fn trunk_of(c: Character) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for b in 1u64..c.skel.bones.len() {
+        let mine = match c.being {
+            .Person { .. } => b < B_UPPERARM_L || b == B_HEAD
+            .Monster(p) => is_trunk_bone(p, c.skel, b)
+        }
+        if !mine { continue }
+        let any = false
+        for s in c.strands { if carries(c.skel, b, s.root) { any = true } }
+        if any { out.push(b) }
+    }
+    out
+}
+
+pub fn shells_of(c: Character) -> Vec<Shell> {
+    let bones = trunk_of(c)
+    let out: Vec<Shell> = []
+    for bone in bones {
+        let inv = m4_inv_rigid(c.skel.bind_world[bone])
+        let mid = v3_zero()
+        let count: f32 = 0.0
+        let lo: f32 = 1.0e9
+        let hi: f32 = -1.0e9
+        for v in c.mesh.verts {
+            if v.loose > 0u16 || v.j0.to_u64() != bone { continue }
+            let p = m4_pt(inv, v.pos)
+            mid = v3_add(mid, p)
+            count += 1.0
+            lo = std.f32.min(lo, p.y)
+            hi = std.f32.max(hi, p.y)
+        }
+        if count < 12.0 || hi - lo < 1.0e-4 { continue }
+        out.push(Shell { bone, o: v3_mul(mid, 1.0 / count), lo, hi, most: 0.0, far: Vec.filled<f32>((ROUND * TALL).to_u64(), 0.0) })
+    }
+    let step = 0.012 * c.skel.total_h
+    for t in 0u64..c.mesh.tris.len() / 3u64 {
+        let a = c.mesh.verts[c.mesh.tris[t * 3u64].to_u64()]
+        if a.loose > 0u16 { continue }
+        for s in 0u64..out.len() {
+            if out[s].bone != a.j0.to_u64() { continue }
+            let inv = m4_inv_rigid(c.skel.bind_world[out[s].bone])
+            let p = v3_sub(m4_pt(inv, a.pos), out[s].o)
+            let ab = v3_sub(m4_pt(inv, c.mesh.verts[c.mesh.tris[t * 3u64 + 1u64].to_u64()].pos), v3_add(p, out[s].o))
+            let ad = v3_sub(m4_pt(inv, c.mesh.verts[c.mesh.tris[t * 3u64 + 2u64].to_u64()].pos), v3_add(p, out[s].o))
+            let k = std.num.min(24i32, (std.f32.max(v3_len(ab), v3_len(ad)) / step).to_i32() + 1)
+            for x in 0i32..=k {
+                for y in 0i32..=(k - x) {
+                    let q = v3_add(p, v3_add(v3_mul(ab, x.to_f32() / k.to_f32()), v3_mul(ad, y.to_f32() / k.to_f32())))
+                    let l = std.f32.sqrt(q.x * q.x + q.z * q.z)
+                    let h = (clamp01((q.y + out[s].o.y - out[s].lo) / (out[s].hi - out[s].lo)) * TALL.to_f32()).to_i32()
+                    let i = (std.num.min(ROUND - 1, (round_of(q.x, q.z) * ROUND.to_f32()).to_i32()) + ROUND * std.num.min(TALL - 1, h)).to_u64()
+                    out[s].far[i] = std.f32.max(out[s].far[i], l)
+                    out[s].most = std.f32.max(out[s].most, l)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// How far the trunk goes out at `p`, seen from its bone; 0 = it is not there.
+priv fn skin_at(s: Shell, p: V3) -> f32 {
+    if p.y < s.lo || p.y > s.hi { return 0.0 }
+    let x = round_of(p.x - s.o.x, p.z - s.o.z) * ROUND.to_f32() - 0.5
+    let y = (p.y - s.lo) / (s.hi - s.lo) * TALL.to_f32() - 0.5
+    let i = std.f32.floor(x)
+    let j = std.f32.floor(y)
+    let a = i.to_i32() + ROUND
+    let b = std.num.max(0, j.to_i32())
+    let d = std.num.min(TALL - 1, j.to_i32() + 1)
+    let near = (a % ROUND).to_u64()
+    let next = ((a + 1) % ROUND).to_u64()
+    let low = (ROUND * b).to_u64()
+    let high = (ROUND * d).to_u64()
+    lerp(lerp(s.far[near + low], s.far[next + low], x - i), lerp(s.far[near + high], s.far[next + high], x - i), y - j)
+}
+
+/// How thick a strand is round each of its points: what is seen of it has to stay outside too.
+priv fn fat_of(c: Character, which: u64, s: Strand) -> Vec<f32> {
+    let n = s.rest[0].len()
+    let out = Vec.filled<f32>(n, 0.0)
+    if s.rest.len() > 1u64 || s.kind == LOOSE_CHAIN { return out }
+    let sum = Vec.filled<f32>(n, 0.0)
+    let m = c.skel.bind_world[s.root]
+    let row = [m4_pt(m, p) for p in s.rest[0]]
+    for v in c.mesh.verts {
+        if v.loose != (which + 1u64).to_u16() { continue }
+        let best: u64 = 0
+        for i in 1u64..n { if v3_len(v3_sub(v.pos, row[i])) < v3_len(v3_sub(v.pos, row[best])) { best = i } }
+        out[best] += v3_len(v3_sub(v.pos, row_near(row.view_of(), v.pos)))
+        sum[best] += 1.0
+    }
+    [if sum[i] > 0.0 { out[i] / sum[i] } else { 0.0 } for i in 0u64..n]
+}
+
+/// By strand, the parts of the trunk behind it. `loose` says which of the loose things of the mesh each strand is.
+pub fn behind_of(c: Character, shells: [Shell], loose: [u64]) -> Vec<Vec<Behind>> {
+    let out: Vec<Vec<Behind>> = []
+    for k in 0u64..c.strands.len() {
+        let s = c.strands[k]
+        let mine: Vec<Behind> = []
+        let held = c.being is .Person { .. } && (s.root == B_HANDSLOT_L || s.root == B_HANDSLOT_R)
+        if s.kind == LOOSE_SKIRT || s.kind == LOOSE_CAPE || s.kind == LOOSE_WING || held {
+            out.push(mine)
+            continue
+        }
+        let fat = fat_of(c, loose[k], s)
+        let gap = 0.008 * c.skel.total_h
+        for g in 0u64..shells.len() {
+            if !carries(c.skel, shells[g].bone, s.root) { continue }
+            let to = m4_mul(m4_inv_rigid(c.skel.bind_world[shells[g].bone]), c.skel.bind_world[s.root])
+            let need: Vec<Vec<f32>> = []
+            let ways: Vec<Vec<V3>> = []
+            for row in s.rest {
+                let one: Vec<f32> = []
+                for i in 0u64..row.len() {
+                    let p = m4_pt(to, row[i])
+                    let deep = skin_at(shells[g], p) + gap + fat[i] - flat_len(p, shells[g].o)
+                    one.push(gap + fat[i] - room(deep, fat[i], shells[g].bone == s.root))
+                }
+                need.push(one)
+                ways.push([out_from(m4_pt(to, p), shells[g].o) for p in row])
+            }
+            mine.push(Behind { shell: g, need, out: ways })
+        }
+        out.push(mine)
+    }
+    out
+}
+
+/// How much further in than it should it may stay: what holds it carries it as it was drawn, and what was hidden stays hidden.
+priv fn room(deep: f32, fat: f32, own: bool) -> f32 { if deep <= 0.0 { 0.0 } else if own || deep > 3.0 * fat + 0.02 { deep } else { std.f32.min(deep, 0.3 * fat) } }
+
+priv fn flat_len(p: V3, o: V3) -> f32 { std.f32.sqrt((p.x - o.x) * (p.x - o.x) + (p.z - o.z) * (p.z - o.z)) }
+
+priv fn out_from(p: V3, o: V3) -> V3 { v3_norm(v3(p.x - o.x, 0.0, p.z - o.z)) }
+
+/// How far `p`, seen from the bone, must move to be outside, going `way` when that leads out.
+priv fn step_out(p: V3, o: V3, skin: f32, need: f32, way: V3) -> V3 {
+    if skin <= 0.0 { return v3_zero() }
+    let l = flat_len(p, o)
+    let by = skin + need - l
+    if by <= 0.0 || l < 1.0e-5 { return v3_zero() }
+    let straight = out_from(p, o)
+    let same = v3_dot(straight, way)
+    if same > 0.5 { v3_mul(way, by / same) } else { v3_mul(straight, by) }
+}
+
+/// Puts a point of a strand outside the trunk. `at` has each shell in the world, and the way back.
+pub fn off_trunk(behind: [Behind], shells: [Shell], at: [(Mat4, Mat4)], r: u64, i: u64, p: V3) -> V3 {
+    let out = p
+    for b in behind {
+        let s = shells[b.shell]
+        let (m, inv) = at[b.shell]
+        let q = m4_pt(inv, out)
+        if q.y < s.lo || q.y > s.hi || flat_len(q, s.o) > s.most + b.need[r][i] { continue }
+        out = v3_add(out, m4_vec(m, step_out(q, s.o, skin_at(s, q), b.need[r][i], b.out[r][i])))
+    }
+    out
+}
+
+/// Where a strip is at a height, seen from the bone it hangs on.
+priv fn strip_at(row: [V3], y: f32) -> Option<V3> {
+    for i in 1u64..row.len() {
+        let a = row[i - 1u64]
+        let b = row[i]
+        if (a.y - y) * (b.y - y) > 0.0 || a.y == b.y { continue }
+        return .Some(v3_lerp(a, b, (y - a.y) / (b.y - a.y)))
+    }
+    .None
+}
+
+/// How far a ring of strips goes out in the direction of `p`; 0 = it is not there.
+pub fn robe_at(rows: [Vec<V3>], p: V3) -> f32 {
+    let l = flat_len(p, v3_zero())
+    if l < 1.0e-5 { return 0.0 }
+    let dx = p.x / l
+    let dz = p.z / l
+    let best: f32 = 0.0
+    for r in 0u64..rows.len() {
+        let next = rows[(r + 1u64) % rows.len()].view_of()
+        // the strips behind it are not in question
+        if rows[r][0].x * dx + rows[r][0].z * dz < 0.0 { continue }
+        let .Some(a) = strip_at(rows[r].view_of(), p.y) else { continue }
+        let .Some(b) = strip_at(next, p.y) else { continue }
+        let u = a.z * dx - a.x * dz
+        let v = b.z * dx - b.x * dz
+        if u * v > 0.0 || u == v { continue }
+        let t = u / (u - v)
+        best = std.f32.max(best, (a.x + (b.x - a.x) * t) * dx + (a.z + (b.z - a.z) * t) * dz)
+    }
+    best
+}
+
+/// How far from a robe each point of a strand must stay, or nothing when it is worn under it.
+pub fn over_ring(c: Character, ring: Strand, k: u64, loose: [u64]) -> Vec<Vec<(f32, V3)>> {
+    let s = c.strands[k]
+    if s.kind == LOOSE_SKIRT || s.kind == LOOSE_CAPE || s.kind == LOOSE_WING || s.root == B_HANDSLOT_L || s.root == B_HANDSLOT_R { return [] }
+    if !carries(c.skel, ring.root, s.root) { return [] }
+    let to = m4_mul(m4_inv_rigid(c.skel.bind_world[ring.root]), c.skel.bind_world[s.root])
+    let fat = fat_of(c, loose[k], s)
+    let gap = 0.010 * c.skel.total_h
+    let out: Vec<Vec<(f32, V3)>> = []
+    for row in s.rest {
+        let one: Vec<(f32, V3)> = []
+        for i in 0u64..row.len() {
+            let p = m4_pt(to, row[i])
+            let deep = robe_at(ring.rest.view_of(), p) + gap + fat[i] - flat_len(p, v3_zero())
+            if deep > 3.0 * fat[i] + 0.04 * c.skel.total_h { return [] }
+            one.push((gap + fat[i], out_from(p, v3_zero())))
+        }
+        out.push(one)
+    }
+    out
+}
+
+/// Puts a point outside a robe as it hangs now; `rows` seen from the bone it hangs on.
+pub fn off_ring(rows: [Vec<V3>], m: Mat4, inv: Mat4, need: (f32, V3), p: V3) -> V3 {
+    let q = m4_pt(inv, p)
+    v3_add(p, m4_vec(m, step_out(q, v3_zero(), robe_at(rows, q), need.0, need.1)))
+}
+
+/// How deep the points of what hangs get into the trunk, at the worst moment of a clip, for one height of the figure.
+fn sunk(c: Character, clip: str) -> f32 {
+    let shells = shells_of(c)
+    let behind = behind_of(c, shells.view_of(), [s.made for s in c.strands].view_of())
+    let most: f32 = 0.0
+    for f in 0i32..13i32 {
+        let w = world_of(c.skel, pose_of(c, clip, f.to_f32() / 12.0))
+        let at = [(w[s.bone], m4_inv_rigid(w[s.bone])) for s in shells]
+        for k in 0u64..c.strands.len() {
+            let s = c.strands[k]
+            for r in 0u64..s.bones.len() { for i in 1u64..s.bones[r].len() {
+                let p = w[s.bones[r][i]].c3
+                most = std.f32.max(most, v3_len(v3_sub(off_trunk(behind[k].view_of(), shells.view_of(), at.view_of(), r, i, p), p)))
+            } }
+        }
+    }
+    most / c.skel.total_h
+}
+
+test "trunk: a scarf, a long beard and a tie hang on the body, not in it, and a strap across the chest lies still" {
+    provide { std.tasks.PoolTasks } {
+        let scarf = "{\"on\": \"chest\", \"name\": \"scarf\", \"shape\": \"sheet\", \"stuff\": \"cloth\", \"color\": \"#A81C24\", \"points\": [[0.03,0.16,0.32],[0.19,0.16,0.29],[0.21,-0.5,0.33],[0.05,-0.5,0.35]]}"
+        let beard = "{\"on\": \"head\", \"shape\": \"tube\", \"stuff\": \"fur\", \"color\": \"#E0E5EC\", \"points\": [[0,0.1,0.46],[0,-0.22,0.56],[0,-0.62,0.58],[0,-1.04,0.52]], \"radii\": [0.16,0.18,0.13,0.035]}"
+        let strap = "{\"on\": \"chest\", \"shape\": \"tube\", \"stuff\": \"leather\", \"color\": \"#5B3E28\", \"points\": [[0.24,0.18,0.18],[0.04,0,0.34],[-0.22,-0.18,0.24]], \"radii\": [0.03]}"
+        for style in ["robe", "suit"] {
+            let c = make_character("{\"body\": {\"head_scale\": 0.52, \"torso_length\": 1.24, \"leg_length\": 2.1}, \"look\": {\"mesh_style\": \"$style\"}, \"parts\": [$scarf, $beard, $strap]}")?
+            let hung = [s.clone() for s in c.strands if s.kind != LOOSE_SKIRT]
+            // a ribbon in two strips, a beard as one, and no strap
+            assert hung.len() == 2u64 && hung[0].bones.len() + hung[1].bones.len() == 3u64
+            for clip in ["idle", "walk", "run", "attack"] { assert sunk(c, clip) < 0.016 }
+            assert faultless(c)
+        }
+    }
+}
+
+test "trunk: wings on what lies in a hand beat, two blades of an axe and the covers of a book do not" {
+    provide { std.tasks.PoolTasks } {
+        let wing = "\"shape\": \"plate\", \"points\": [[0,0],[0.14,0.08],[0.25,0.12],[0.21,0.025],[0.11,-0.015]], \"size\": [1,1,0.007], \"stuff\": \"metal\", \"color\": \"#F2F6FF\", \"mirror\": true"
+        let ball = "{\"on\": \"grip_l\", \"shape\": \"ball\", \"at\": [0,0.068,0], \"size\": [0.064,0.064,0.064], \"stuff\": \"trim\", \"color\": \"#F2C440\"}"
+        let look = "\"look\": {\"mesh_style\": \"suit\", \"weapon_l\": \"none\", \"hold_l\": \"tray\"}"
+        let c = make_character("{$look, \"parts\": [$ball, {\"on\": \"grip_l\", \"at\": [0.05,0.085,0], $wing}]}")?
+        assert [s.kind for s in c.strands if s.kind == LOOSE_WING].len() == 2u64
+        let b = c.strands[0].bones[0][0]
+        let low: f32 = 1.0
+        for k in 0i32..40i32 { low = std.f32.min(low, pose_of(c, "idle", k.to_f32() / 39.0).rots[b].w) }
+        assert low < 0.98 && std.f32.abs(pose_of(c, "idle", 0.0).rots[b].w) > 0.9999
+        assert faultless(c)
+        let page = "{\"on\": \"grip_l\", \"shape\": \"box\", \"stuff\": \"leather\", \"color\": \"#5A3020\", \"at\": [0.09,0.05,0], \"size\": [0.08,0.008,0.1], \"mirror\": true}"
+        assert make_character("{$look, \"parts\": [$page]}")?.strands.is_empty()
+        assert make_character("{\"look\": {\"mesh_style\": \"suit\", \"own_weapon\": true}, \"parts\": [{\"on\": \"grip_r\", \"at\": [0,0.5,0], $wing}]}")?.strands.is_empty()
+        // and anywhere when asked, or not
+        assert make_character("{\"look\": {\"mesh_style\": \"suit\"}, \"parts\": [{\"on\": \"head\", \"at\": [0.4,0.6,0], \"physics\": \"flap\", $wing}]}")?.strands.len() == 2u64
+        assert make_character("{$look, \"parts\": [$ball, {\"on\": \"grip_l\", \"at\": [0.05,0.085,0], \"physics\": \"none\", $wing}]}")?.strands.is_empty()
+    }
+}

@@ -160,6 +160,8 @@ pub fn eval_move(c: Character, m: Move, u_raw: f32) -> PoseFrame {
     for k in a.turns { names.push(k.joint.clone()) }
     for k in b.turns { if !names.contains(k.joint) { names.push(k.joint.clone()) } }
 
+    // a creature turns no further than its shape lets it
+    let far = if c.being is .Monster(p) { tame_in(p, m.name).own * tame_in(p, m.name).calm } else { 1.0f32 }
     // how each bone is turned in the ready-made pose, to turn it round the axes of the body
     let n = c.skel.bones.len()
     let world: Vec<Quat> = Vec.with_capacity<Quat>(n)
@@ -168,6 +170,7 @@ pub fn eval_move(c: Character, m: Move, u_raw: f32) -> PoseFrame {
         let bone = joint_bone(c, name) ?? 0u64
         let qa = turn_in(a, name)
         let q = q_nlerp(qa, q_align(qa, turn_in(b, name)), t)
+        if far < 1.0 && bone != 1u64 { q = q_nlerp(q_id(), q_align(q_id(), q), far) }
         let up = if c.skel.bones[bone].parent < 0 { q_id() } else { world[c.skel.bones[bone].parent.to_u64()] }
         pose.rots[bone] = q_norm(q_mul(q_inv(up), q_mul(q, q_mul(up, pose.rots[bone]))))
     }

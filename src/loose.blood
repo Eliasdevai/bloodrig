@@ -5,7 +5,7 @@
 /// Only sums, products and roots, in a fixed order: the same everywhere.
 namespace bloodrig
 
-pub const OPT_PHYSICS: str = "chain|cloth|soft|none"
+pub const OPT_PHYSICS: str = "chain|cloth|soft|flap|none"
 pub const LOOSE_CHAIN: u32 = 1u32
 pub const LOOSE_CLOTH: u32 = 2u32
 pub const LOOSE_SOFT: u32 = 3u32
@@ -17,6 +17,8 @@ pub const LOOSE_CAPE: u32 = 6u32
 pub const LOOSE_PLATE: u32 = 5u32
 /// a small thing that sits on cloth at `rows[0][0]`
 pub const LOOSE_RIDER: u32 = 7u32
+/// a small wing of something carried: one hinge, and it beats by itself
+pub const LOOSE_WING: u32 = 8u32
 /// in `Vertex.loose`: it hangs at the end, as one piece
 pub const AT_THE_END: u16 = 32768u16
 const MOST_LOOSE_BONES: u64 = 200u64
@@ -33,6 +35,8 @@ pub struct Loose {
     pub turn: f32 = 0.0
     /// what a plate or a rider hangs on, in the same list
     pub ring: u64 = 0u64
+    /// what a wing turns round
+    pub axis: V3 = v3_zero()
 }
 
 pub struct Strand {
@@ -44,6 +48,8 @@ pub struct Strand {
     /// by row: which way is away from the body, seen from that bone; and so many points of a row lie against the body
     pub out: Vec<V3> = []
     pub held: u64 = 0u64
+    /// which of the loose things of the mesh it is
+    pub made: u64 = 0u64
 }
 
 /// How the loose bones are turned in a clip, by frame.
@@ -101,7 +107,8 @@ pub fn loosen(mut c: Character) fails { SpecError } {
     // where the bones of each one are in the bind pose
     let at: Vec<Vec<Vec<V3>>> = []
     let ids: Vec<Vec<Vec<u64>>> = []
-    for l in c.mesh.loose {
+    for which in 0u64..c.mesh.loose.len() {
+        let l = c.mesh.loose[which].clone()
         if l.kind == LOOSE_PLATE || l.kind == LOOSE_RIDER {
             at.push([])
             ids.push([])
@@ -134,7 +141,7 @@ pub fn loosen(mut c: Character) fails { SpecError } {
         at.push(spots)
         ids.push(bones.clone())
         let (out, held) = lie_of(c, l)
-        c.strands.push(Strand { kind: l.kind, root: l.root, bones, rest, out, held })
+        c.strands.push(Strand { kind: l.kind, root: l.root, bones, rest, out: if l.kind == LOOSE_WING { [v3_norm(m4_vec(inv, l.axis))] } else { out }, held, made: which })
     }
     for i in 0u64..c.mesh.verts.len() {
         let tag = c.mesh.verts[i].loose
@@ -296,10 +303,13 @@ pub fn solids_of(c: Character) -> Vec<Solid> {
     let out: Vec<Solid> = []
     let person = c.being is .Person { .. }
     let many = c.skel.bones.len()
+    let light = if c.being is .Monster(p) { [b.bone for b in p.beams] } else { [] }
     let pts: Vec<Vec<V3>> = [[] for _i in 0u64..many]
     for q in c.mesh.verts {
         if q.loose > 0u16 || q.w0 < 0.5 { continue }
         let j = q.j0.to_u64()
+        // nobody bumps into light
+        if light.contains(j) { continue }
         // toes are foot
         if person && (j == B_TOES_L || j == B_TOES_R) { j -= 1u64 }
         pts[j].push(q.pos)
@@ -473,8 +483,59 @@ pub fn way_out(p: V3, d: V3, a: V3, b: V3, r: f32) -> f32 {
 pub fn tracks_of(c: Character) -> Vec<Track> needs { std.tasks.Tasks } {
     if c.strands.is_empty() { return [] }
     let solids = solids_of(c)
-    let met = meets(c, solids.view_of())
-    std.tasks.par_map(clips_of(c).view_of(), { n => swing(c, solids.view_of(), met.view_of(), n) })
+    let shells = shells_of(c)
+    let made = [s.made for s in c.strands]
+    let ring = Option<u64>.None
+    for s in 0u64..c.strands.len() { if ring is .None && c.strands[s].kind == LOOSE_SKIRT { ring = .Some(s) } }
+    let over: Vec<Vec<Vec<(f32, V3)>>> = match ring {
+        .Some(r) => [over_ring(c, c.strands[r], k, made.view_of()) for k in 0u64..c.strands.len()]
+        .None => [[] for _s in c.strands]
+    }
+    let around = Around { solids, met: meets(c, solids.view_of()), behind: behind_of(c, shells.view_of(), made.view_of()), shells, ring, over }
+    std.tasks.par_map(clips_of(c).view_of(), { n => swing(c, around, n) })
+}
+
+/// All that is solid for what hangs: limbs, the trunk, and a robe that hangs itself.
+priv struct Around {
+    solids: Vec<Solid>
+    met: Vec<Vec<(u64, f32)>>
+    behind: Vec<Vec<Behind>>
+    shells: Vec<Shell>
+    /// the strand that is a robe, and how far from it the others must stay
+    ring: Option<u64>
+    over: Vec<Vec<Vec<(f32, V3)>>>
+}
+
+/// The same, where it is now, for one strand.
+priv struct Near {
+    limbs: Vec<Solid>
+    behind: [Behind]
+    shells: [Shell]
+    at: [(Mat4, Mat4)]
+    over: [Vec<(f32, V3)>]
+    ring: [Vec<V3>]
+    ring_m: Mat4
+    ring_inv: Mat4
+}
+
+/// What hangs before a body is pressed on it by the wind, not blown away.
+priv fn lee_of(a: Near) -> f32 {
+    for b in a.behind { if b.out[0][b.out[0].len() - 1u64].z > 0.3 { return 0.12 } }
+    1.0
+}
+
+/// Out of the trunk and off the robe.
+priv fn clear_of(a: Near, r: u64, i: u64, p: V3) -> V3 {
+    let q = if a.behind.is_empty() { p } else { off_trunk(a.behind, a.shells, a.at, r, i, p) }
+    if a.over.is_empty() { q } else { off_ring(a.ring, a.ring_m, a.ring_inv, a.over[r][i], q) }
+}
+
+/// How a wing beats: whole beats in a clip, a small one faster than a large one, and it starts and ends as it was drawn.
+priv fn beat(c: Character, s: Strand, clip: str, u: f32) -> Quat {
+    let long = std.f32.max(1.0e-4, v3_len(v3_sub(s.rest[0][1], s.rest[0][0])))
+    let often = clamp_f(0.45 * c.skel.total_h / long, 0.9, 4.0)
+    let beats = std.f32.max(1.0, std.f32.floor(often * (clip_frames(c, clip) - 1u64).to_f32() / ANIM_FPS + 0.5))
+    q_axis_angle(s.out[0], 0.50 * std.f32.sin(TAU * beats * u))
 }
 
 @derive(Copy)
@@ -494,7 +555,7 @@ priv fn hold_at(keys: [Vec<Hold>], s: u64, u: f32) -> Hold {
     Hold { m: Mat4 { c0: v3_lerp(a.m.c0, b.m.c0, t), c1: v3_lerp(a.m.c1, b.m.c1, t), c2: v3_lerp(a.m.c2, b.m.c2, t), c3: v3_lerp(a.m.c3, b.m.c3, t) }, q: q_nlerp(a.q, b.q, t) }
 }
 
-priv fn swing(c: Character, solids: [Solid], met: [Vec<(u64, f32)>], clip: str) -> Track {
+priv fn swing(c: Character, around: Around, clip: str) -> Track {
     let n = clip_frames(c, clip)
     let last = n - 1u64
     let loops = loops_in(c, clip)
@@ -507,7 +568,8 @@ priv fn swing(c: Character, solids: [Solid], met: [Vec<(u64, f32)>], clip: str) 
         let q: Vec<Quat> = Vec.with_capacity<Quat>(w.len())
         for i in 0u64..w.len() { q.push(if c.skel.bones[i].parent < 0 { pose.rots[i] } else { q_norm(q_mul(q[c.skel.bones[i].parent.to_u64()], pose.rots[i])) }) }
         let hold = [Hold { m: w[s.root], q: q[s.root] } for s in c.strands]
-        for s in solids { hold.push(Hold { m: w[s.bone], q: q[s.bone] }) }
+        for s in around.solids { hold.push(Hold { m: w[s.bone], q: q[s.bone] }) }
+        for s in around.shells { hold.push(Hold { m: w[s.bone], q: q[s.bone] }) }
         keys.push(hold)
     }
     let wind: f32 = if clip == "walk" { 2.6 } else if clip == "run" { 6.0 } else { 0.0 }
@@ -537,7 +599,16 @@ priv fn swing(c: Character, solids: [Solid], met: [Vec<(u64, f32)>], clip: str) 
         for step in 1i32..=SUBSTEPS {
             let v = lerp(from, to, step.to_f32() / SUBSTEPS.to_f32())
             let at: u64 = 0
+            let trunk: Vec<(Mat4, Mat4)> = []
+            for g in 0u64..around.shells.len() {
+                let m = hold_at(keys.view_of(), c.strands.len() + around.solids.len() + g, v).m
+                trunk.push((m, m4_inv_rigid(m)))
+            }
             for s in 0u64..c.strands.len() {
+                if c.strands[s].kind == LOOSE_WING {
+                    at += 1
+                    continue
+                }
                 let h = hold_at(keys.view_of(), s, v)
                 let wide = is_strips(c.strands[s].kind, c.strands[s].rest.len())
                 // wide cloth is slow: half the steps will do
@@ -546,11 +617,22 @@ priv fn swing(c: Character, solids: [Solid], met: [Vec<(u64, f32)>], clip: str) 
                     continue
                 }
                 let limbs: Vec<Solid> = []
-                for (g, r) in met[s] {
+                for (g, r) in around.met[s] {
                     let m = hold_at(keys.view_of(), c.strands.len() + g, v).m
-                    limbs.push(Solid { bone: solids[g].bone, a: m4_pt(m, solids[g].a), b: m4_pt(m, solids[g].b), r })
+                    let e = around.solids[g]
+                    limbs.push(Solid { bone: e.bone, a: m4_pt(m, e.a), b: m4_pt(m, e.b), r })
                 }
-                if wide { strips_step(c.strands[s], h, limbs.view_of(), mut now, mut was, at, 2.0 * dt, wind, c.skel.total_h) } else { one_step(c.strands[s], h, limbs.view_of(), mut now, mut was, at, dt, wind, v, c.skel.total_h) }
+                let ring: Vec<Vec<V3>> = []
+                let ring_m = m4_id()
+                if around.ring is .Some(k) && !around.over[s].is_empty() {
+                    ring_m = hold_at(keys.view_of(), k, v).m
+                    let inv = m4_inv_rigid(ring_m)
+                    let first: u64 = 0
+                    for e in 0u64..k { first += c.strands[e].rest.len() }
+                    ring = [[m4_pt(inv, p) for p in now[first + r]] for r in 0u64..c.strands[k].rest.len()]
+                }
+                let near = Near { limbs, behind: around.behind[s].view_of(), shells: around.shells.view_of(), at: trunk.view_of(), over: around.over[s].view_of(), ring: ring.view_of(), ring_m, ring_inv: m4_inv_rigid(ring_m) }
+                if wide { strips_step(c.strands[s], h, near, mut now, mut was, at, 2.0 * dt, wind, c.skel.total_h) } else { one_step(c.strands[s], h, near, mut now, mut was, at, dt, wind, v, c.skel.total_h) }
                 at += c.strands[s].rest.len()
             }
         }
@@ -559,6 +641,17 @@ priv fn swing(c: Character, solids: [Solid], met: [Vec<(u64, f32)>], clip: str) 
         let at: u64 = 0
         for s in 0u64..c.strands.len() {
             let h = hold_at(keys.view_of(), s, to)
+            if c.strands[s].kind == LOOSE_WING {
+                let q = beat(c, c.strands[s], clip, to)
+                // keeps count for the ones after it
+                if f == 0u64 {
+                    faced.push(q)
+                    locals.push(q)
+                }
+                turned.push(q)
+                at += 1
+                continue
+            }
             for r in 0u64..c.strands[s].rest.len() { turns_of(c.strands[s].rest[r].view_of(), h.q, now[at + r].view_of(), mut faced, mut locals, mut turned) }
             at += c.strands[s].rest.len()
         }
@@ -605,12 +698,12 @@ priv fn calm(mut rots: Vec<Vec<Quat>>, loops: bool) {
     }
 }
 
-priv fn one_step(s: Strand, h: Hold, limbs: [Solid], mut now: Vec<Vec<V3>>, mut was: Vec<Vec<V3>>, at: u64, dt: f32, wind: f32, u: f32, tall: f32) {
+priv fn one_step(s: Strand, h: Hold, near: Near, mut now: Vec<Vec<V3>>, mut was: Vec<Vec<V3>>, at: u64, dt: f32, wind: f32, u: f32, tall: f32) {
     let cloth = s.kind == LOOSE_CLOTH
     let keep: f32 = if s.kind == LOOSE_CHAIN { 0.996 } else if cloth { 0.982 } else { 0.970 }
     // back to how it was drawn: a tongue has flesh in it, a chain has not
     let stiff: f32 = if s.kind == LOOSE_CHAIN { 0.0 } else if cloth { 0.004 } else { 0.035 }
-    let blow = wind * (if s.kind == LOOSE_CHAIN { 0.25 } else { 1.0 })
+    let blow = wind * (if s.kind == LOOSE_CHAIN { 0.25 } else { 1.0 }) * lee_of(near)
     let sway: f32 = if s.kind == LOOSE_CHAIN { 0.15 } else { 0.35 }
     let pull = v3_mul(v3(sway * std.f32.sin(TAU * u), -9.81, -blow), dt * dt)
     for r in 0u64..s.rest.len() {
@@ -624,7 +717,7 @@ priv fn one_step(s: Strand, h: Hold, limbs: [Solid], mut now: Vec<Vec<V3>>, mut 
             now[k][i] = if stiff > 0.0 { v3_lerp(q, m4_pt(h.m, s.rest[r][i]), stiff) } else { q }
         }
     }
-    for _round in 0i32..5i32 {
+    for round in 0i32..5i32 {
         for r in 0u64..s.rest.len() {
             let k = at + r
             for i in 1u64..s.rest[r].len() {
@@ -654,7 +747,7 @@ priv fn one_step(s: Strand, h: Hold, limbs: [Solid], mut now: Vec<Vec<V3>>, mut 
                         if deep < 0.0 { p = v3_sub(p, v3_mul(out, deep)) }
                     }
                 }
-                for g in limbs {
+                for g in near.limbs {
                     let q = rod_near(g.a, g.b, p)
                     let d = v3_sub(p, q)
                     let l = v3_len(d)
@@ -663,6 +756,11 @@ priv fn one_step(s: Strand, h: Hold, limbs: [Solid], mut now: Vec<Vec<V3>>, mut 
                     let e = v3_mul(d, 0.4 * (g.r / l - 1.0))
                     p = v3_add(p, e)
                     was[k][i] = v3_add(was[k][i], e)
+                }
+                if round % 2i32 == 0i32 {
+                    let q = clear_of(near, r, i, p)
+                    if q.x != p.x || q.z != p.z { was[k][i] = v3_lerp(v3_add(was[k][i], v3_mul(v3_sub(q, p), 0.9)), q, 0.15) }
+                    p = q
                 }
                 let floor = 0.012 * tall
                 if p.y < floor && now[k][0].y > floor {
@@ -687,15 +785,17 @@ priv fn one_step(s: Strand, h: Hold, limbs: [Solid], mut now: Vec<Vec<V3>>, mut 
 
 /// The same for a ring round the legs and for a cape: each strip holds on to the next, and no strip gets behind a leg. A skirt
 /// wants to hang as it was drawn, a cape flies.
-priv fn strips_step(s: Strand, h: Hold, legs: [Solid], mut now: Vec<Vec<V3>>, mut was: Vec<Vec<V3>>, at: u64, dt: f32, wind: f32, tall: f32) {
+priv fn strips_step(s: Strand, h: Hold, near: Near, mut now: Vec<Vec<V3>>, mut was: Vec<Vec<V3>>, at: u64, dt: f32, wind: f32, tall: f32) {
     let many = s.rest.len()
     let n = s.rest[0].len()
     let cape = s.kind != LOOSE_SKIRT
     let pairs = if cape { many - 1u64 } else { many }
-    let pull = v3_mul(if cape { v3(0.0, -9.81, -wind) } else { v3(0.0, -4.0, -0.35 * wind) }, dt * dt)
-    let keep: f32 = if cape { 0.960 } else { 0.90 }
-    // what lies on a body rubs against it
-    let stiff: f32 = if cape { 0.012 } else { 0.044 }
+    let legs = near.limbs.view_of()
+    let pull = v3_mul(if cape { v3(0.0, -9.81, -wind * lee_of(near)) } else { v3(0.0, -4.0, -0.35 * wind) }, dt * dt)
+    // what lies on a body rubs against it, or a scarf swings higher with every step of a run
+    let rubs = !cape || lee_of(near) < 1.0
+    let keep: f32 = if rubs { 0.90 } else { 0.960 }
+    let stiff: f32 = if !cape { 0.044 } else if rubs { 0.030 } else { 0.012 }
     for r in 0u64..many {
         let k = at + r
         now[k][0] = m4_pt(h.m, s.rest[r][0])
@@ -734,6 +834,9 @@ priv fn strips_step(s: Strand, h: Hold, legs: [Solid], mut now: Vec<Vec<V3>>, mu
                     let deep = v3_dot(v3_sub(p, h.m.c3), out) - drawn + (if s.kind == LOOSE_CAPE { 0.1 * std.f32.abs(drawn) } else { 0.002 * tall })
                     if deep < 0.0 { p = v3_sub(p, v3_mul(out, deep)) }
                 }
+                let q = clear_of(near, r, i, p)
+                if q.x != p.x || q.z != p.z { was[k][i] = v3_lerp(v3_add(was[k][i], v3_mul(v3_sub(q, p), 0.9)), q, 0.15) }
+                p = q
                 now[k][i] = v3_add(up, v3_mul(v3_norm(v3_sub(p, up)), v3_len(v3_sub(s.rest[r][i], s.rest[r][i - 1u64]))))
             }
         }

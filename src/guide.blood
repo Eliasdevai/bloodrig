@@ -86,7 +86,8 @@ movements fit, own_weapon true (so nothing ready is drawn), and build it from pa
     things as they hang at rest, and just clear of the body. The ready-made robe, tunic, loincloth, hip plates and cape do the same.
     Say it only to get something else: none = stays stiff (a frozen cloak, a cape of stone), chain = no strength of its own (ropes, straps, beads), soft = springs back
     (tongues, tentacles, antennae), cloth = a sheet that hangs from its first two corners. What is at the end of a chain (an anchor, a lantern, a spiked ball): give
-    the chain a name and set on of the other part to that name.
+    the chain a name and set on of the other part to that name. flap = a small wing that beats, on anything; a pair of wings on what lies in an open hand, or named wing, does it by itself.
+    A scarf, a tie, a long beard: draw them just before the chest, straight down; they stay outside the body, the belt and the robe in every movement.
   smooth false = hard edges. sides 3..64 = how round. mirror true = also on the other side.
   Copies: count, with step [x,y,z] and turn_step [deg] between copies and grow (factor per copy); or around R = in a circle of radius R looking
   outward; or scatter [x,y,z] = anywhere within that half size, with jitter 0..1 for different turns and sizes.
@@ -126,11 +127,11 @@ Parts belong to the slot of what they hang on: head, chest and hips = torso, upp
 ## Monster
 {\"spec\":1, \"kind\":\"monster\", \"name\", \"species\", \"size\", \"bulk\" 0.5..2, \"head\" 0.4..2, \"legs\" 0.5..2.2, \"eyes\", \"horns\", \"wings\", \"crown\", \"spikes\", \"style\", \"parts\", \"moves\", colours}
 species: ${listed(OPT_SPECIES)}
-eyes: ${listed(OPT_MONSTER_EYES)}; horns: ${listed(OPT_MONSTER_HORNS)}; wings: ${listed(OPT_MONSTER_WINGS)}; crown, spikes: true/false. Colours: ${listed(MONSTER_COLORS)}.
+eyes: ${listed(OPT_MONSTER_EYES)}; horns: ${listed(OPT_MONSTER_HORNS)}; wings: ${listed(OPT_MONSTER_WINGS)}; crown, spikes: true/false. With large wings it flies; flies false = it stays on the ground. Colours: ${listed(MONSTER_COLORS)}.
 
 ## Creature: any body you can think of
 {\"spec\":1, \"kind\":\"creature\", \"name\", \"height\" metres, \"gait\", \"strike\", \"hover\", \"soft\" 0..1, \"eyes\", \"style\", \"parts\", \"moves\", colours}
-gait: ${listed(OPT_GAIT)}. strike: ${listed(OPT_STRIKE)}. hover = height above the floor for float and fly. soft = how much the body squashes.
+gait: ${listed(OPT_GAIT)}. strike: ${listed(OPT_STRIKE)}. hover = height above the floor for float and fly. soar = stands on its feet and flies to get anywhere. Whoever walks and has wings large\n  enough gets off the ground by itself; ground = it never does (an ostrich). soft = how much the body squashes.
 hide = what the body is made of: ${listed(OPT_MADE)}. Everything without a `stuff` of its own has it. Always choose one: a wolf has fur, a dragon scales, a golem stone.
 Colours for the swatches: ${listed(FREE_COLORS)}.
 All parts share one space: the whole body stands in it as you would draw it, looking along +Z. Give the numbers of the finished body.
@@ -139,7 +140,7 @@ Each part has a `role`; bones and movement follow from it by themselves:
   neck: tube from the body to the head. head: a ball or tube, or `face` (${listed(OPT_HEAD.replace("human|cyclops|", ""))}) with `at` = where the neck ends and `size` [k], k about 0.5 to 0.8 of the body's length.
   jaw: opens when it bites; `pivot` = its hinge. eye: `at`, `size`; closes by itself. color white gets a pupil, stuff glow is a lit eye.
   leg: tube with 3 points: hip, knee, ankle (a 4th is a toe). The knee bends the way you draw it. `foot`: ${listed(OPT_FOOT)}. End an ankle at about y 0.09 when it has a foot, else at the floor. Both sides by itself.
-  arm: shoulder, elbow, hand; strikes. tail: tail, tentacle, long ear, anything that swings; `swing` 0..3 = how much.
+  arm: shoulder, elbow, hand; strikes. beam: light that is only there when it attacks, with strike beam: a tube of stuff glow from where it comes out to where it ends (the ray of a UFO, eyes that burn, breath). tail: tail, tentacle, long ear, anything that swings; `swing` 0..3 = how much.
   wing: `face` bat or feather with `at` = shoulder on the left and `size` [k], or a sheet of your own (first point = shoulder). Both sides by itself.
   spin: turns round all the time. hinge: opens (see thing). sway: bends softly. detail: fixed to what it is `on`.
 `name` a part to hang others `on` it (default: body). Details on limbs find the nearest bone themselves. legs, arms, tails with count and around: spiders, octopuses.

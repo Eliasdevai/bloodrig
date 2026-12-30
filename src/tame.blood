@@ -1,0 +1,375 @@
+/// Every body moves only as far as it can. The movements of creatures are made for all of them at once, so a bear with short thick legs
+/// would step into its own front paws and a crab would put one leg through the next. Here a movement is looked at with the real shape:
+/// where parts go deeper into each other than they were made, it takes shorter steps, passes one paw beside the other, nods less,
+/// holds its arms further out or its wings less shut, no more than needed.
+namespace bloodrig
+
+/// How far a body goes in one movement; 1 and 0 = as everybody.
+pub struct Tame {
+    pub clip: str = ""
+    /// length of the steps
+    pub step: f32 = 1.0
+    /// hind feet out and front feet in, in lengths of the body
+    pub splay: f32 = 0.0
+    /// head and neck
+    pub nod: f32 = 1.0
+    /// arms: how far they swing, and how far out they go then, in radians
+    pub swing: f32 = 1.0
+    pub out: f32 = 0.0
+    pub flap: f32 = 1.0
+    /// how far the wings fold
+    pub fold: f32 = 1.0
+    /// tails, tentacles, stems
+    pub sway: f32 = 1.0
+    /// lids and wing cases
+    pub open: f32 = 1.0
+    /// the turns of a movement that the recipe brings itself
+    pub own: f32 = 1.0
+    /// all of the movement, when nothing of the above is enough: whatever somebody thinks of, less of it goes through itself less
+    pub calm: f32 = 1.0
+}
+
+// what moves a part: a stem with a head on it is both
+const OF_BODY: u32 = 0u32
+const OF_LEG: u32 = 1u32
+const OF_NECK: u32 = 2u32
+const OF_LIMB: u32 = 4u32
+const OF_WING: u32 = 8u32
+const OF_CHAIN: u32 = 16u32
+const OF_HINGE: u32 = 32u32
+
+/// What a movement loses with it: a small touch is better than somebody who hardly moves, and a blow has to be one.
+priv fn loss(t: Tame) -> f32 { (if is_in(t.clip, "attack|cast|cheer") { 3.0 } else { 1.0 }) * (4.0 * (1.0 - t.step) + 14.0 * t.splay + 3.0 * (1.0 - t.nod) + 3.0 * (1.0 - t.swing) + 1.2 * t.out + 3.0 * (1.0 - t.flap) + 2.0 * (1.0 - t.fold) + 2.0 * (1.0 - t.sway) + 2.0 * (1.0 - t.open) + 8.0 * (1.0 - t.own) + 14.0 * (1.0 - t.calm)) }
+
+pub fn tame_in(p: Plan, clip: str) -> Tame {
+    for t in p.tame { if t.clip == clip { return t.clone() } }
+    // a wing that cannot shut further cannot in any movement
+    let t = Tame {}
+    for q in p.tame { if q.clip == "idle" { t.fold = q.fold } }
+    t
+}
+
+/// The balls of each part, and which kinds of parts they are.
+priv struct Parts {
+    bones: Vec<u64>
+    kinds: Vec<u32>
+    bits: Vec<Vec<Bit>>
+    pairs: Vec<(u64, u64, f32)>
+    cell: f32
+}
+
+priv fn kind_of(p: Plan, s: Skeleton, bone: u64) -> u32 {
+    let i = bone.to_i64()
+    let k = OF_BODY
+    while i > 0 {
+        let b = i.to_u64()
+        for l in p.legs { if b == l.hip || b == l.knee || b == l.foot { k = k | OF_LEG } }
+        for n in p.necks { if b == n.base || b == n.head || b == n.jaw { k = k | OF_NECK } }
+        for l in p.limbs { if b == l.root || b == l.elbow { k = k | OF_LIMB } }
+        for w in p.wings { if b == w.root || b == w.tip { k = k | OF_WING } }
+        for c in p.chains { if b >= c.first && b < c.first + c.count { k = k | OF_CHAIN } }
+        for h in p.hinges { if b == h.bone { k = k | OF_HINGE } }
+        i = s.bones[b].parent
+    }
+    k
+}
+
+/// Trunk or neck: nothing that swings by itself.
+pub fn is_trunk_bone(p: Plan, s: Skeleton, bone: u64) -> bool { kind_of(p, s, bone) & (OF_LEG | OF_LIMB | OF_WING | OF_CHAIN | OF_HINGE) == 0u32 }
+
+priv fn parts_of(c: Character, p: Plan) -> Parts {
+    let cell = 0.05 * c.skel.total_h
+    let out = Parts { bones: [], kinds: [], bits: [], pairs: [], cell }
+    let many = Vec.filled<u32>(c.skel.bones.len(), 0u32)
+    for v in c.mesh.verts { if v.loose == 0u16 && v.w0 >= 0.5 { many[v.j0.to_u64()] += 1u32 } }
+    for b in 1u64..many.len() {
+        let light = false
+        for e in p.beams { if e.bone == b { light = true } }
+        if many[b] < 12u32 || light { continue }
+        out.bones.push(b)
+        out.kinds.push(kind_of(p, c.skel, b))
+        out.bits.push(bits_of(c, [b], cell, v3_zero(), 0.0))
+    }
+    let rest = [[m4_pt(c.skel.bind_world[b.bone], b.at) for b in l] for l in out.bits]
+    for i in 0u64..out.bones.len() { for j in 0u64..i {
+        // what holds the other touches it always; two that nobody moves stay as they are
+        if carries(c.skel, out.bones[i], out.bones[j]) || carries(c.skel, out.bones[j], out.bones[i]) || out.kinds[i] == OF_BODY && out.kinds[j] == OF_BODY { continue }
+        out.pairs.push((i, j, deep_in(rest[i].view_of(), cell * 0.5, rest[j].view_of(), cell * 0.5)))
+    } }
+    out
+}
+
+priv fn ball_round(pts: [V3]) -> (V3, f32) {
+    let mid = v3_zero()
+    for p in pts { mid = v3_add(mid, v3_mul(p, 1.0 / pts.len().to_f32())) }
+    let r: f32 = 0.0
+    for p in pts {
+        let d = v3_sub(p, mid)
+        r = std.f32.max(r, v3_dot(d, d))
+    }
+    (mid, std.f32.sqrt(r))
+}
+
+/// How much deeper than at rest parts are in each other in one movement, in balls, and which kinds of parts.
+priv fn rubbing(c: Character, q: Parts, clip: str) -> (f32, u32, str) {
+    let worst = Vec.filled<f32>(q.pairs.len(), 0.0)
+    let n: u64 = 10
+    let loops = loops_in(c, clip)
+    for k in 0u64..n {
+        let w = world_of(c.skel, pose_without(c, clip, k.to_f32() / (if loops { n } else { n - 1u64 }).to_f32()))
+        let now = [[m4_pt(w[b.bone], b.at) for b in l] for l in q.bits]
+        let balls = [ball_round(l.view_of()) for l in now]
+        for x in 0u64..q.pairs.len() {
+            let (i, j, was) = q.pairs[x]
+            let far = v3_sub(balls[i].0, balls[j].0)
+            let near = balls[i].1 + balls[j].1 + q.cell
+            if v3_dot(far, far) > near * near { continue }
+            let d = (deep_in(now[i].view_of(), q.cell * 0.5, now[j].view_of(), q.cell * 0.5) - was) / q.cell
+            if d > worst[x] { worst[x] = d }
+        }
+    }
+    let sum: f32 = 0.0
+    let most: f32 = 0.0
+    let kinds: u32 = 0
+    let who = ""
+    for x in 0u64..q.pairs.len() {
+        // a touch is no harm
+        if worst[x] < 1.0 { continue }
+        sum += worst[x]
+        kinds = kinds | q.kinds[q.pairs[x].0] | q.kinds[q.pairs[x].1]
+        if worst[x] > most {
+            most = worst[x]
+            who = "${c.skel.bones[q.bones[q.pairs[x].0]].name}/${c.skel.bones[q.bones[q.pairs[x].1]].name} ${std.f32.round(most * 10.0) / 10.0}"
+        }
+    }
+    (sum, kinds, who)
+}
+
+/// One change to try: which number, and to what.
+priv fn with_change(t: Tame, which: u64, k: f32) -> Tame {
+    let q = t.clone()
+    if which == 0u64 { q.step = k } else if which == 1u64 { q.splay = k } else if which == 2u64 { q.nod = k } else if which == 3u64 { q.out = k } else if which == 4u64 { q.swing = k } else if which == 5u64 { q.flap = k } else if which == 6u64 { q.fold = k } else if which == 7u64 { q.sway = k } else if which == 8u64 { q.open = k } else { q.own = k }
+    q
+}
+
+/// The same creature without its skin: how high it stands does not matter here, and looking for its lowest point takes the time.
+priv fn bare(c: Character, p: Plan) -> Character {
+    let m = CharMesh { verts: [], tris: [], palette: [], body_verts: 1u64 }
+    m.verts.push(Vertex { pos: v3_zero(), norm: v3(0.0, 1.0, 0.0), u: 0.0, v: 0.0, j0: 0u16, j1: 0u16, w0: 1.0, w1: 0.0, ao: 1.0 })
+    Character { name: c.name.clone(), style: c.style, being: .Monster(p.clone()), skel: c.skel.clone(), mesh: m, moves: [m.clone() for m in c.moves] }
+}
+
+priv fn use_tame(mut c: Character, p: Plan, t: Tame) {
+    let q = p.clone()
+    let list: Vec<Tame> = []
+    for e in q.tame { if e.clip != t.clip { list.push(e.clone()) } }
+    list.push(t.clone())
+    q.tame = list
+    c.being = .Monster(q)
+}
+
+/// Wings that could carry it are there to fly with, whatever it is called. On two legs or none it is always in the air; on more it
+/// stands on its feet and flies to get anywhere. `grounded` is for an ostrich.
+pub fn find_wings(mut c: Character) {
+    let p = match c.being {
+        .Monster(p) => p.clone()
+        .Person { .. } => { return }
+    }
+    if p.soars || p.grounded || p.thing || p.gait != .Walk && p.gait != .Hop && p.gait != .Slither { return }
+    let span: f32 = 0.0
+    for w in p.wings {
+        if w.root == w.tip { continue }
+        let o = c.skel.bind_world[w.root].c3
+        for v in c.mesh.verts { if v.j0.to_u64() == w.root || v.j0.to_u64() == w.tip { span = std.f32.max(span, v3_len(v3_sub(v.pos, o))) } }
+    }
+    let r = p.reach * c.skel.scale
+    if span < 0.42 * r { return }
+    if p.legs.len() > 2u64 {
+        p.soars = true
+        c.being = .Monster(p)
+        return
+    }
+    // up with all of it: from here on it is a flyer like any other
+    let h = 0.42 * r
+    let up = v3(0.0, h, 0.0)
+    for i in 0u64..c.mesh.verts.len() { c.mesh.verts[i].pos = v3_add(c.mesh.verts[i].pos, up) }
+    for l in 0u64..c.mesh.loose.len() { for q in 0u64..c.mesh.loose[l].rows.len() { for i in 0u64..c.mesh.loose[l].rows[q].len() { c.mesh.loose[l].rows[q][i] = v3_add(c.mesh.loose[l].rows[q][i], up) } } }
+    for l in 0u64..c.mesh.pieces.len() { for q in 0u64..c.mesh.pieces[l].rows.len() { for i in 0u64..c.mesh.pieces[l].rows[q].len() { c.mesh.pieces[l].rows[q][i] = v3_add(c.mesh.pieces[l].rows[q][i], up) } } }
+    c.skel.bones[1].rest_t = v3_add(c.skel.bones[1].rest_t, up)
+    for i in 1u64..c.skel.bones.len() {
+        c.skel.bind_world[i].c3 = v3_add(c.skel.bind_world[i].c3, up)
+        c.skel.inv_bind[i] = m4_inv_rigid(c.skel.bind_world[i])
+    }
+    p.gait = .Fly
+    p.hover = p.hover + h / c.skel.scale
+    for i in 0u64..p.wings.len() { p.wings[i].fold = 0.0 }
+    c.being = .Monster(p)
+}
+
+/// Finds for every movement of a creature how far it can go.
+pub fn tame_down(mut c: Character) needs { std.tasks.Tasks } {
+    let p = match c.being {
+        .Monster(p) => p.clone()
+        .Person { .. } => { return }
+    }
+    if p.thing { return }
+    let parts = parts_of(c, p)
+    if parts.pairs.is_empty() { return }
+    // how it stands first, for that counts in all the others
+    let first = tamed(c, p, parts, "idle")
+    if first is .Some(t) { p.tame.push(t.clone()) }
+    c.being = .Monster(p.clone())
+    let others = [n.clone() for n in clips_of(c) if n != "idle" && n != "die"]
+    let found = std.tasks.par_map(others.view_of(), { n => tamed(c, p, parts, n) })
+    for f in found { if f is .Some(t) { p.tame.push(t.clone()) } }
+    c.being = .Monster(p)
+}
+
+priv fn tamed(whole: Character, p: Plan, parts: Parts, clip: str) -> Option<Tame> {
+    let c = bare(whole, p)
+    let own = move_named(c, clip).is_some()
+    let still = if move_named(c, clip) is .Some(m) { m.base == "stand" } else { false }
+    let (bad, kinds, _who) = rubbing(c, parts, clip)
+    if bad < 2.0 { return .None }
+    let t = tame_in(p, clip)
+    t.clip = clip.clone()
+    let least = bad
+    let steps: [f32; 3] = [0.75, 0.55, 0.38]
+    let sides: [f32; 3] = [0.035, 0.07, 0.11]
+    let less: [f32; 3] = [0.7, 0.45, 0.25]
+    let outs: [f32; 3] = [0.3, 0.6, 1.0]
+    let folds: [f32; 3] = [0.85, 0.65, 0.45]
+    let turns: [f32; 3] = [0.85, 0.7, 0.5]
+    let kind_for: [u32; 10] = [OF_LEG, OF_LEG, OF_NECK, OF_LIMB, OF_LIMB, OF_WING, OF_WING, OF_CHAIN, OF_HINGE, OF_BODY]
+    let all = t.clone()
+    // paws beside each other cost less than short steps
+    for which in [9u64, 1u64, 0u64, 3u64, 2u64, 4u64, 6u64, 5u64, 7u64, 8u64] {
+        // a paw that claws can go further out too
+        let fits = if which == 9u64 { own } else { !still && (kinds & kind_for[which] != 0u32 || which == 8u64 && kinds & OF_WING != 0u32 || which == 3u64 && clip == "attack" && p.strike == .Claw && kinds & OF_LEG != 0u32) }
+        if !fits || least < 2.0 { continue }
+        if which == 1u64 && p.legs.len() != 4u64 || which == 6u64 && clip != "idle" { continue }
+        let values = if which == 9u64 { turns } else if which == 0u64 || which == 4u64 { steps } else if which == 1u64 { sides } else if which == 3u64 { outs } else if which == 6u64 { folds } else { less }
+        let best = t.clone()
+        all = with_change(all, which, values[1])
+        for k in values {
+            let q = with_change(t, which, k)
+            use_tame(mut c, p, q)
+            let (now, _kinds, _who) = rubbing(c, parts, clip)
+            // each step further has to be worth it
+            if now + loss(q) < least + loss(best) - 0.5 {
+                least = now
+                best = q
+            }
+            if least < 2.0 { break }
+        }
+        t = best
+    }
+    if least > 4.0 {
+        // sometimes only all of it together helps
+        use_tame(mut c, p, all)
+        let (now, _kinds, _who) = rubbing(c, parts, clip)
+        if now + loss(all) < least + loss(t) - 1.0 {
+            least = now
+            t = all
+        }
+    }
+    if least > 4.0 {
+        let from = t.clone()
+        for k in [0.85f32, 0.7, 0.55, 0.4] {
+            let q = from.clone()
+            q.calm = k
+            use_tame(mut c, p, q)
+            let (now, _kinds, _who) = rubbing(c, parts, clip)
+            if now + loss(q) < least + loss(t) - 0.5 {
+                least = now
+                t = q
+            }
+            if least < 4.0 { break }
+        }
+    }
+    if loss(t) > 0.0 { .Some(t) } else { .None }
+}
+
+/// What of a creature still goes through itself, by movement.
+pub fn rubs_of(c: Character) -> Vec<(str, f32, str)> needs { std.tasks.Tasks } {
+    let .Monster(p) = c.being else { return [] }
+    if p.thing { return [] }
+    let parts = parts_of(c, p)
+    let clips = [n.clone() for n in clips_of(c) if n != "die"]
+    std.tasks.par_map(clips.view_of(), { n =>
+        let (sum, _kinds, who) = rubbing(c, parts, n)
+        (n.clone(), sum, who.clone())
+    })
+}
+
+fn thick_leg(z: str) -> str { "{\"role\": \"leg\", \"shape\": \"tube\", \"points\": [[0.2,0.6,$z],[0.24,0.35,$z],[0.22,0.05,$z]], \"radii\": [0.2,0.17,0.15], \"stuff\": \"skin\"}" }
+
+fn lowest(c: Character, clip: str) -> f32 {
+    let least: f32 = 1.0e9
+    for k in 0i32..10i32 {
+        let m = skin_of(c.skel, pose_of(c, clip, k.to_f32() / 10.0))
+        for v in c.mesh.verts { least = std.f32.min(least, m4_pt(m[v.j0.to_u64()], v.pos).y) }
+    }
+    least / c.skel.total_h
+}
+
+fn size_in(c: Character, bone: u64, clip: str, u: f32) -> f32 { v3_len(world_of(c.skel, pose_of(c, clip, u))[bone].c1) }
+
+test "tame: whatever body somebody thinks of goes less through itself, and still strikes" {
+    provide { std.tasks.PoolTasks } {
+        // legs too thick for their steps, and arms before them: no species has this
+        let odd = "{\"kind\": \"creature\", \"name\": \"odd\", \"height\": 1.3, \"strike\": \"claw\", \"parts\": [{\"role\": \"body\", \"shape\": \"tube\", \"points\": [[0,0.75,-0.4],[0,0.8,0],[0,0.8,0.4]], \"radii\": [0.32,0.36,0.32], \"stuff\": \"skin\"}, ${thick_leg("0.28")}, ${thick_leg("-0.1")}, ${thick_leg("-0.45")}]}"
+        for recipe in [odd, "{\"kind\": \"monster\", \"species\": \"crab\"}", "{\"kind\": \"monster\", \"species\": \"bear\"}"] {
+            let c = make_character(recipe)?
+            let after: f32 = 0.0
+            for q in rubs_of(c) { after += q.1 }
+            assert faultless(c)
+            // the blow is still one
+            let most: f32 = 0.0
+            let from = world_of(c.skel, pose_without(c, "attack", 0.0))
+            for k in 1i32..20i32 {
+                let w = world_of(c.skel, pose_without(c, "attack", k.to_f32() / 20.0))
+                for b in 1u64..w.len() { most = std.f32.max(most, v3_len(v3_sub(w[b].c3, from[b].c3))) }
+            }
+            assert most > 0.06 * c.skel.total_h
+            let .Monster(p) = c.being else { continue }
+            let wild = p.clone()
+            wild.tame = []
+            c.being = .Monster(wild)
+            let before: f32 = 0.0
+            for q in rubs_of(c) { before += q.1 }
+            assert after < 0.7 * before || before < 8.0
+        }
+    }
+}
+
+test "tame: what has real wings flies, unless it stays on the ground" {
+    provide { std.tasks.PoolTasks } {
+        let bird = make_character("{\"kind\": \"monster\", \"species\": \"phoenix\"}")?
+        assert lowest(bird, "idle") > 0.05 && lowest(bird, "walk") > 0.05
+        assert lowest(make_character("{\"kind\": \"monster\", \"species\": \"phoenix\", \"flies\": false}")?, "walk") < 0.03
+        let dragon = make_character("{\"kind\": \"monster\", \"species\": \"dragon\"}")?
+        assert lowest(dragon, "idle") < 0.03 && lowest(dragon, "walk") > 0.03
+        assert lowest(make_character("{\"kind\": \"monster\", \"species\": \"bear\"}")?, "walk") < 0.03
+    }
+}
+
+test "tame: a beam is only there in the blow, and every movement begins and ends as it stands" {
+    provide { std.tasks.PoolTasks } {
+        let c = make_character("{\"kind\": \"creature\", \"name\": \"ufo\", \"height\": 1.5, \"gait\": \"float\", \"strike\": \"beam\", \"parts\": [{\"role\": \"body\", \"shape\": \"lathe\", \"points\": [[0.1,1],[1,1.2],[0.4,1.5]], \"stuff\": \"metal\"}, {\"role\": \"beam\", \"shape\": \"tube\", \"points\": [[0,1,0],[0,-0.6,0]], \"radii\": [0.2,0.7], \"stuff\": \"glow\", \"color\": \"#B8FFCB\"}]}")?
+        let .Monster(p) = c.being else { return }
+        let b = p.beams[0].bone
+        assert size_in(c, b, "idle", 0.3) < 0.05 && size_in(c, b, "walk", 0.6) < 0.05
+        let most: f32 = 0.0
+        for k in 0i32..20i32 { most = std.f32.max(most, size_in(c, b, "attack", k.to_f32() / 20.0)) }
+        assert most > 0.8
+        for recipe in ["{\"look\": {\"weapon_r\": \"battleaxe\", \"weapon_l\": \"none\"}}", "{\"kind\": \"monster\", \"species\": \"spider\"}"] {
+            let c = make_character(recipe)?
+            let still = world_of(c.skel, pose_without(c, "idle", 0.0))
+            for clip in ["attack", "cast", "hit", "cheer"] { for u in [0.0f32, 1.0] {
+                let w = world_of(c.skel, pose_without(c, clip, u))
+                for k in 1u64..std.num.min(w.len(), 23u64) { assert v3_dot(v3_norm(w[k].c0), v3_norm(still[k].c0)) > 0.93 }
+            } }
+        }
+    }
+}

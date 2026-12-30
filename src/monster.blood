@@ -29,6 +29,8 @@ pub struct MonsterInput {
     pub parts: Option<Vec<ShapeInput>> = .None
     pub moves: Option<Vec<MoveInput>> = .None
     pub hide: str = "usual"
+    /// false: it stays on the ground whatever wings it has
+    pub flies: bool = true
     pub size: f32 = 1.0
     pub bulk: f32 = 1.0
     pub head: f32 = 1.0
@@ -46,7 +48,7 @@ pub struct MonsterInput {
     pub glow: Option<str> = .None
 }
 
-pub const MONSTER_KEYS: str = "spec|kind|name|hide|species|style|parts|moves|size|bulk|head|legs|eyes|horns|wings|crown|spikes"
+pub const MONSTER_KEYS: str = "spec|kind|name|hide|species|style|parts|moves|size|bulk|head|legs|eyes|horns|wings|flies|crown|spikes"
 
 struct Coat {
     primary: str
@@ -189,6 +191,14 @@ pub fn make_monster(text: str) -> Character needs { std.tasks.Tasks } fails { Sp
     }
     let d = Dials { size: dial("size", r.size, 0.2, 5.0)?, bulk: dial("bulk", r.bulk, 0.5, 2.0)?, head: dial("head", r.head, 0.4, 2.0)?, legs: dial("legs", r.legs, 0.5, 2.2)? }
     let c = if is_in(species, OPT_BUG) { build_bug(species, r.name, look, d) } else if is_in(species, OPT_ODD) { build_odd(species, r.name, look, d) } else { build_beast(species, r.name, look, d) }
+    if !r.flies {
+        let p = match c.being {
+            .Monster(p) => p.clone()
+            .Person { .. } => fail bad("no monster")
+        }
+        p.grounded = true
+        c.being = .Monster(p)
+    }
     put_shapes(mut c, parts)?
     give_moves(mut c, moves_of(r.moves)?)?
     c
@@ -201,10 +211,17 @@ pub fn make_character(text: str) -> Character needs { std.tasks.Tasks } fails { 
 priv fn finished(move c0: Character) -> Character needs { std.tasks.Tasks } fails { SpecError } {
     let c = c0
     clear_wrist(mut c)
+    find_wings(mut c)
     loosen(mut c)?
     c.mesh.all_over = Finish { crack: linear_of(c.style.crack), crack_glow: c.style.crack_glow }
     roughen(mut c.mesh, c.skel.total_h)
-    c.dodges = dodges_of(c, clips_of(c).view_of())
+    steady_arms(mut c)
+    tame_down(mut c)
+    // first how it stands, then how everything comes out of that, then who makes room for whom on the way
+    c.dodges = dodges_of(c, ["idle"])
+    let still = pose_without(c, "idle", 0.0)
+    c.still = .Some(still)
+    for d in dodges_of(c, [n.clone() for n in clips_of(c) if n != "idle"].view_of()) { c.dodges.push(Dodge { clip: d.clip.clone(), left: d.left.clone(), right: d.right.clone(), both: d.both, rest: d.rest }) }
     other_blow(mut c)
     c.tracks = tracks_of(c)
     c

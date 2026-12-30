@@ -113,6 +113,7 @@ pub fn sense_of(c: Character) -> Vec<str> needs { std.tasks.Tasks } {
     for q in p.pos { low = std.f32.min(low, q.y) }
     if low < -0.03 * tall { out.push("standing still, something reaches ${round2(-low)} m through the floor (the figure is ${round2(tall)} m high): shorten what hangs down, or lift it") }
     if !thing && !hovers { balance(c, p, tall, mut out) }
+    for (clip, sum, who) in rubs_of(c) { if sum > 120.0 { out.push("in $clip parts of the body go deep through each other ($who): make them thinner, shorter, or set them further apart") } }
     if c.being is .Person { .. } {
         for (clip, u) in [("idle", 0.0f32), ("walk", 0.25), ("walk", 0.75), ("run", 0.25), ("run", 0.75)] { if clips_of(c).contains(clip) { in_the_way(c, posed_at(c, clip, u), clip, mut out) } }
         too_far_out(c, p, tall, mut out)
@@ -241,7 +242,7 @@ priv fn balance(c: Character, p: Posed, tall: f32, mut out: Vec<str>) {
 
 /// Whether anybody could hold it like that: something long whose weight is far beside the hand has to stand on the floor or lie on a
 /// shoulder.
-priv fn too_far_out(c: Character, p: Posed, tall: f32, mut out: Vec<str>) {
+pub fn too_far_out(c: Character, p: Posed, tall: f32, mut out: Vec<str>) {
     let w = world_of(c.skel, pose_of(c, "idle", 0.0))
     for (slot, side) in [(B_HANDSLOT_R, "right"), (B_HANDSLOT_L, "left")] {
         let sum = v3_zero()

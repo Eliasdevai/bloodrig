@@ -21,7 +21,7 @@ pub struct Leg {
 
 /// How it attacks.
 @derive(Copy, Eq)
-pub enum Strike { Bite, Claw, Charge, Sting, Slam, Kick }
+pub enum Strike { Bite, Claw, Charge, Sting, Slam, Kick, Beam }
 
 /// Bones one behind the other that swing: tail, tentacle, snake, ear.
 @derive(Copy)
@@ -96,7 +96,32 @@ pub struct Plan {
     pub thing: bool = false
     pub fists: Vec<Fist> = []
     pub face: Option<Features> = .None
+    /// how far this body can go in each movement (tame.blood)
+    pub tame: Vec<Tame> = []
+    /// light that is only there while it strikes, and which way it is long
+    pub beams: Vec<Beam> = []
+    /// it stands on its feet and takes to the air to get anywhere
+    pub soars: bool = false
+    /// and this one stays down whatever wings it has
+    pub grounded: bool = false
 }
+
+@derive(Copy)
+pub struct Beam {
+    pub bone: u64
+    pub long: V3
+}
+
+/// How big a beam is: nothing, out in a moment, trembling, and gone.
+priv fn beam_size(b: Beam, clip: str, u: f32) -> V3 {
+    let k = if clip == "attack" { smoothstep((u - 0.30) / 0.07) * (1.0 - smoothstep((u - 0.72) / 0.10)) } else if clip == "cast" { smoothstep((u - 0.28) / 0.14) * (1.0 - smoothstep((u - 0.74) / 0.14)) } else { 0.0 }
+    let wide = std.f32.max(0.001, k * k * (0.90 + 0.10 * std.f32.sin(u * 95.0)))
+    let far = std.f32.max(0.001, k)
+    v3(lerp(wide, far, b.long.x), lerp(wide, far, b.long.y), lerp(wide, far, b.long.z))
+}
+
+/// Whether it is up in the air in this movement.
+pub fn aloft(p: Plan, clip: str) -> bool { p.soars && (clip == "walk" || clip == "run") }
 
 /// Fingers of one hand: roots, tips and thumb, the turn that makes them stand straight, and whether they hold something.
 @derive(Copy)
@@ -297,6 +322,14 @@ pub struct Mood {
 priv fn wing_mood(p: Plan, clip: str, u: f32, mut m: Mood) {
     let ph = u * TAU
     let fly = p.gait == .Fly
+    if aloft(p, clip) {
+        // wide wings, two or three beats to the round, the tips late
+        let beat = ph * (if clip == "run" { 3.0 } else { 2.0 })
+        m.open = 1.0
+        m.flap = 0.12 + std.f32.sin(beat) * 0.60
+        m.tip = std.f32.sin(beat - 0.9) * 0.45
+        return
+    }
     if clip == "idle" || clip == "walk" || clip == "run" {
         m.flap = if fly { std.f32.sin(ph * (if clip == "run" { 3.0 } else { 2.0 })) * 0.62 } else { std.f32.sin(ph) * 0.05 }
         m.tip = if fly { std.f32.sin(ph * 2.0 - 0.9) * 0.45 } else { m.flap * 0.8 }
@@ -320,7 +353,7 @@ pub fn mood(p: Plan, clip: str, u: f32) -> Mood {
     let s = std.f32.sin(ph)
     let r = p.reach
     let m = Mood { go: v3_zero(), pitch: 0.0, yaw: 0.0, roll: 0.0, squash: 0.0, jaw: 0.0, head: 0.0, rear: 0.0, dead: 0.0, strike: 0.0, flap: 0.0, tip: 0.0, open: 0.0, busy: 0.0, claw: 0.0 }
-    let air = p.gait == .Fly || p.gait == .Float
+    let air = p.gait == .Fly || p.gait == .Float || aloft(p, clip)
     if p.thing {
         if clip == "open" { m.open = smoothstep(u) }
         if clip == "hit" { m.roll = std.f32.sin(u * 26.0) * 0.05 * (1.0 - u) * (1.0 - std.f32.exp(-u * 20.0)) }
@@ -377,6 +410,14 @@ pub fn mood(p: Plan, clip: str, u: f32) -> Mood {
             m.rear = hill(u, 0.02, 0.66)
             m.go.z = f * 0.30 * r
             m.head = -0.10 * f
+        } else if p.strike == .Beam {
+            // it draws breath, stands firm and is pushed back a little
+            m.strike = 0.0
+            m.pitch = -0.10 * hill(u, 0.02, 0.36)
+            let on = smoothstep((u - 0.30) / 0.05) * (1.0 - smoothstep((u - 0.74) / 0.14))
+            m.go = v3(std.f32.sin(u * 70.0) * 0.006 * on * r, (0.05 * hill(u, 0.0, 0.40) + 0.02 * on) * r, -0.05 * on * r)
+            m.head = -0.22 * hill(u, 0.0, 0.36)
+            m.jaw = 0.75 * smoothstep((u - 0.18) / 0.12) * (1.0 - smoothstep((u - 0.76) / 0.12))
         } else if p.strike == .Slam {
             m.pitch = -0.26 * hill(u, 0.0, 0.42) + 0.34 * hill(u, 0.38, 0.80)
             m.go.z = f * 0.26 * r
@@ -417,17 +458,28 @@ pub fn mood(p: Plan, clip: str, u: f32) -> Mood {
         m.open = hold_up(u) * 0.8
         m.busy = 0.4
     }
+    if aloft(p, clip) {
+        // up on every beat, so it is carried
+        let beat = ph * (if clip == "run" { 3.0 } else { 2.0 })
+        m.go.y = (0.55 - 0.045 * std.f32.cos(beat - 0.6)) * r
+    }
     wing_mood(p, clip, u, mut m)
     m
 }
 
-priv fn place_leg(skel: Skeleton, l: Leg, m: Mood, topple: f32, four: bool, clip: str, u: f32, r: f32, mut rots: Vec<Quat>, mut wq: Vec<Quat>, mut wp: Vec<V3>) {
+priv fn place_leg(skel: Skeleton, l: Leg, m: Mood, ease: Tame, topple: f32, up_there: bool, four: bool, clip: str, u: f32, r: f32, mut rots: Vec<Quat>, mut wq: Vec<Quat>, mut wp: Vec<V3>) {
     let up = skel.bones[l.hip].parent.to_u64()
     let hip = v3_add(wp[up], q_rot(wq[up], skel.bones[l.hip].rest_t))
     let home = skel.bind_world[l.foot].c3
     let tilt: f32 = 0.0
     let goal = home
-    if clip == "walk" || clip == "run" {
+    if up_there {
+        // tucked up and trailing
+        let whole = v3_add(skel.bones[l.knee].rest_t, skel.bones[l.foot].rest_t)
+        let long = v3_len(whole)
+        goal = v3_add(hip, q_rot(wq[up], v3_add(v3_mul(whole, 0.62), v3(0.0, 0.0, -0.42 * long))))
+        tilt = 1.1
+    } else if clip == "walk" || clip == "run" {
         // on the ground the foot goes back with even speed, then it swings forward
         let run = clip == "run"
         let on_floor: f32 = if run { 0.44 } else { 0.60 }
@@ -436,7 +488,9 @@ priv fn place_leg(skel: Skeleton, l: Leg, m: Mood, topple: f32, four: bool, clip
         let t = std.f32.fract(u + turn)
         // no longer steps than the leg can reach
         let long = v3_len(skel.bones[l.knee].rest_t) + v3_len(skel.bones[l.foot].rest_t)
-        let far = std.f32.min((if run { 0.25 } else { 0.17 }) * r, long * 0.62)
+        let far = std.f32.min((if run { 0.25 } else { 0.17 }) * r, long * 0.62) * ease.step * ease.calm
+        // hind feet pass beside the front ones
+        goal.x += (if home.x > 0.0 { 1.0 } else { -1.0 }) * (if l.front { -0.5 } else { 1.0 }) * ease.splay * r
         if t < on_floor {
             goal.z += far * (1.0 - 2.0 * t / on_floor)
         } else {
@@ -450,22 +504,23 @@ priv fn place_leg(skel: Skeleton, l: Leg, m: Mood, topple: f32, four: bool, clip
     } else if clip == "attack" {
         let step = clamp01(m.strike)
         if l.front {
-            goal.z += step * 0.34 * r
-            goal.y += hill(u, 0.30, 0.54) * 0.13 * r
+            goal.z += step * 0.34 * r * ease.step * ease.calm
+            goal.y += hill(u, 0.30, 0.54) * 0.13 * r * ease.step * ease.calm
             if m.claw != 0.0 && l.phase < 0.25 {
                 let high = std.f32.max(0.0, m.claw)
                 let low = std.f32.max(0.0, -m.claw)
                 let side: f32 = if home.x > 0.0 { 1.0 } else { -1.0 }
                 // no higher than a short leg can lift its paw
                 let k = std.f32.min(r, (v3_len(skel.bones[l.knee].rest_t) + v3_len(skel.bones[l.foot].rest_t)) * 1.45)
-                goal = v3_add(home, v3(side * (0.10 * high - 0.24 * low) * k, (0.46 * high + 0.16 * low) * k + hill(u, 0.34, 0.50) * 0.14 * k, (0.24 * high + 0.52 * low) * k))
+                goal = v3_add(home, v3(side * (0.10 * high - 0.24 * low * ease.step + 0.5 * ease.out * (high + low)) * k, (0.46 * high + 0.16 * low) * k + hill(u, 0.34, 0.50) * 0.14 * k, (0.24 * high + 0.52 * low) * k))
                 tilt = -0.9 * high + 0.5 * low
             }
         } else {
-            goal.z += step * 0.06 * r
+            goal.z += step * 0.06 * r * ease.calm
         }
     }
     if l.front && m.rear > 0.0 {
+        let r = r * ease.calm
         // a kick stretches the legs out in turn
         goal = v3_add(goal, v3(0.0, m.rear * (0.20 + 0.05 * std.f32.sin(u * 30.0 + l.phase * TAU)) * r, m.rear * (0.10 + (if clip == "attack" { 0.16 * std.f32.sin(u * 22.0 + l.phase * TAU) } else { 0.0 })) * r))
         tilt = m.rear * 0.5
@@ -489,14 +544,19 @@ priv fn place_leg(skel: Skeleton, l: Leg, m: Mood, topple: f32, four: bool, clip
     // the sooner it hangs loose the less it turns against the body
     let loose = if topple > 1.5 { clamp01(m.dead * 3.0) } else { m.dead }
     goal = v3_lerp(goal, limp, loose)
+    let rest = v3_norm(q_rot(bq, v3_add(d1, d2)))
     let to = v3_sub(goal, hip)
+    // a foot close to its hip could be on any side of it: there the leg goes the way it goes at rest
+    let short = 0.55 * v3_len(v3_add(d1, d2)) - v3_dot(to, rest)
+    if short > 0.0 { to = v3_add(to, v3_mul(rest, 0.8 * short)) }
     let far = std.f32.min(v3_len(to), (l1 + l2) * 0.999)
     far = std.f32.max(far, std.f32.abs(l1 - l2) * 1.001 + 0.0001)
     let dir = v3_norm(to)
     let a = (l1 * l1 - l2 * l2 + far * far) / (2.0 * far)
     let h = std.f32.sqrt(std.f32.max(0.0, l1 * l1 - a * a))
+    // the knee bends to where it bends at rest, and that turns along with the leg: so it never folds the other way in between
     let pole = q_rot(bq, l.bend)
-    let side = v3_norm(v3_sub(pole, v3_mul(dir, v3_dot(pole, dir))))
+    let side = v3_norm(q_rot(q_arc(rest, dir), v3_sub(pole, v3_mul(rest, v3_dot(pole, rest)))))
     let knee = v3_add(hip, v3_add(v3_mul(dir, a), v3_mul(side, h)))
     let q1 = q_mul(q_arc(q_rot(bq, d1), v3_sub(knee, hip)), bq)
     let q2 = q_mul(q_arc(q_rot(q1, d2), v3_sub(v3_add(hip, v3_mul(dir, far)), knee)), q1)
@@ -517,14 +577,15 @@ priv fn place_leg(skel: Skeleton, l: Leg, m: Mood, topple: f32, four: bool, clip
 pub fn move_parts(p: Plan, m: Mood, clip: str, u: f32, mut rots: Vec<Quat>) {
     let ph = u * TAU
     let alive = 1.0 - m.dead
+    let ease = tame_in(p, clip)
     for i in 0u64..p.necks.len() {
         let q = p.necks[i]
         let late = std.f32.sin(ph + q.phase * TAU)
         let sway = (if clip == "idle" { 0.07 } else if (clip == "walk" || clip == "run") { 0.05 } else { 0.0 }) * late
         let own = if p.necks.len() > 1u64 { hill(u, 0.10 * i.to_f32(), 0.55 + 0.12 * i.to_f32()) } else { 0.0 }
         let snap = if clip == "attack" { clamp01(m.strike) * 0.30 + own * 0.12 } else { 0.0 }
-        if q.base != q.head { rots[q.base] = q_euler(m.head * 0.6 + snap - m.pitch * 0.4 * alive, sway, m.roll * -0.25 * alive) }
-        rots[q.head] = q_euler(m.head * 0.6 - snap * 0.5 - m.pitch * 0.4 * alive, sway * 0.8 - m.yaw * 0.5, sway * 0.35)
+        if q.base != q.head { rots[q.base] = q_euler((m.head * 0.6 + snap - m.pitch * 0.4 * alive) * ease.nod, sway * ease.nod, m.roll * -0.25 * alive) }
+        rots[q.head] = q_euler((m.head * 0.6 - snap * 0.5 - m.pitch * 0.4 * alive) * ease.nod, (sway * 0.8 - m.yaw * 0.5) * ease.nod, sway * 0.35)
         if q.jaw != q.head { rots[q.jaw] = q_euler(m.jaw + 0.02 + 0.02 * late, 0.0, 0.0) }
     }
     for c in p.chains {
@@ -534,14 +595,14 @@ pub fn move_parts(p: Plan, m: Mood, clip: str, u: f32, mut rots: Vec<Quat>) {
             let quick: f32 = if (clip == "walk" || clip == "run") { 1.35 } else { 1.0 }
             let wave = std.f32.sin(lag) * quick * alive
             let bite = c.strike * (if clip == "attack" { m.strike } else if clip == "cast" { -m.rear * 0.6 } else { 0.0 })
-            rots[c.first + k] = q_euler(c.lift * grow * std.f32.cos(lag) * quick * alive + bite + c.fall * m.dead, c.side * grow * wave, 0.0)
+            rots[c.first + k] = q_euler((c.lift * grow * std.f32.cos(lag) * quick * alive + bite) * ease.sway + c.fall * m.dead, c.side * grow * wave * ease.sway, 0.0)
         }
     }
     for w in p.wings {
-        let shut = w.fold * (1.0 - m.open * 0.95) * (1.0 - 0.35 * m.dead)
+        let shut = w.fold * ease.fold * (1.0 - m.open * ease.open * 0.95) * (1.0 - 0.35 * m.dead)
         // folding: back along the body, the tip on top of the arm
-        rots[w.root] = q_mul(q_euler(0.0, w.side * shut * 1.28, 0.0), q_euler(0.0, 0.0, w.side * (m.flap - shut * 0.38 - m.dead * (1.0 - w.fold) * 0.62)))
-        rots[w.tip] = q_euler(0.0, w.side * shut * 0.22, w.side * (m.tip - shut * 0.62))
+        rots[w.root] = q_mul(q_euler(0.0, w.side * shut * 1.28, 0.0), q_euler(0.0, 0.0, w.side * (m.flap * ease.flap - shut * 0.38 - m.dead * (1.0 - w.fold) * 0.62)))
+        rots[w.tip] = q_euler(0.0, w.side * shut * 0.22, w.side * (m.tip * ease.flap - shut * 0.62))
     }
     for l in p.limbs {
         let swing = std.f32.sin(ph + l.phase * TAU)
@@ -556,7 +617,7 @@ pub fn move_parts(p: Plan, m: Mood, clip: str, u: f32, mut rots: Vec<Quat>) {
             swing * 0.05
         }
         let out = if clip == "hit" { hill(u, -0.1, 0.95) * 0.5 } else { m.dead * 0.35 }
-        rots[l.root] = q_euler((up * l.swing - l.raise) * alive, 0.0, l.side * (out + 0.03 * swing))
+        rots[l.root] = q_euler((up * l.swing * ease.swing - l.raise) * alive, 0.0, l.side * (out + 0.03 * swing + ease.out * std.f32.min(1.0, std.f32.abs(up))))
         rots[l.elbow] = q_euler((-0.22 - 0.35 * std.f32.max(0.0, -up) * 0.4) * l.swing * alive, 0.0, 0.0)
     }
     for i in 0u64..p.spins.len() {
@@ -569,15 +630,16 @@ pub fn move_parts(p: Plan, m: Mood, clip: str, u: f32, mut rots: Vec<Quat>) {
     if p.face is .Some(q) {
         set_brows(q, feeling_in(clip, u, q.own), mut rots)
     }
-    for h in p.hinges { rots[h.bone] = q_euler(h.turn.x * m.open, h.turn.y * m.open, h.turn.z * m.open) }
+    for h in p.hinges { rots[h.bone] = q_euler(h.turn.x * m.open * ease.open, h.turn.y * m.open * ease.open, h.turn.z * m.open * ease.open) }
     for j in p.jaws { rots[j] = q_euler(m.jaw * 0.8 + 0.02, 0.0, 0.0) }
 }
 
 /// Sizes of all bones: only soft bodies and eyes have any but 1.
 pub fn eye_scales(p: Plan, clip: str, u: f32, n: u64) -> Vec<V3> {
-    if p.soft <= 0.0 && p.eyes.len() == 0u64 && p.face is .None { return [] }
+    if p.soft <= 0.0 && p.eyes.len() == 0u64 && p.beams.len() == 0u64 && p.face is .None { return [] }
     let out = Vec.filled<V3>(n, v3(1.0, 1.0, 1.0))
     let shut = if clip == "die" { smoothstep((u - 0.30) / 0.40) * 0.92 } else if clip == "hit" { hill(u, -0.10, 0.90) * 0.62 } else if clip == "attack" { hill(u, 0.30, 0.70) * 0.28 } else { 0.0 }
+    for b in p.beams { out[b.bone] = beam_size(b, clip, u) }
     for e in p.eyes { out[e] = v3(1.0 + shut * 0.06, 1.0 - shut, 1.0) }
     if p.face is .Some(q) {
         set_mouth(p, q, feeling_in(clip, u, q.own), mut out)
@@ -602,7 +664,8 @@ pub fn place_legs(p: Plan, skel: Skeleton, m: Mood, clip: str, u: f32, hips: V3,
             wp.push(v3_add(wp[j], q_rot(wq[j], if i == 1u64 { hips } else { skel.bones[i].rest_t })))
         }
     }
-    for l in p.legs { place_leg(skel, l, m, p.topple, p.legs.len() == 4u64, clip, u, p.reach * skel.scale, mut rots, mut wq, mut wp) }
+    let ease = tame_in(p, clip)
+    for l in p.legs { place_leg(skel, l, m, ease, p.topple, aloft(p, clip) || p.gait == .Fly || p.gait == .Float, p.legs.len() == 4u64, clip, u, p.reach * skel.scale, mut rots, mut wq, mut wp) }
 }
 
 pub fn eval_creature(p: Plan, skel: Skeleton, mesh: CharMesh, clip: str, u_raw: f32) -> PoseFrame {
@@ -623,10 +686,12 @@ pub fn eval_creature(p: Plan, skel: Skeleton, mesh: CharMesh, clip: str, u_raw: 
         scales[1] = v3(wide, tall, wide)
     }
     move_parts(p, m, clip, u, mut rots)
+    let calm = tame_in(p, clip).calm
+    if calm < 1.0 { for i in 1u64..n { rots[i] = q_nlerp(q_id(), q_align(q_id(), rots[i]), calm) } }
 
     let rest = skel.bones[1].rest_t
     let sink = if p.hover > 0.0 { m.dead * p.hover * s } else { 0.0 }
-    let hips = v3(rest.x + m.go.x * s, rest.y + m.go.y * s * alive - sink, rest.z + m.go.z * s)
+    let hips = v3(rest.x + m.go.x * s, rest.y + m.go.y * s * alive * calm - sink, rest.z + m.go.z * s * calm)
     // a body on legs crouches into its jump and its bite
     if p.legs.len() > 0u64 {
         let duck = if clip == "attack" { hill(u, 0.0, 0.36) * 0.07 } else if clip == "hit" { hill(u, -0.1, 0.9) * 0.05 } else { 0.0 }
@@ -642,7 +707,7 @@ pub fn eval_creature(p: Plan, skel: Skeleton, mesh: CharMesh, clip: str, u_raw: 
 
     let out = PoseFrame { rots, hips, scales }
     let low = lowest_point(mesh, skin_of(skel, out).view_of())
-    let flying = p.hover > 0.0 && clip != "die"
+    let flying = p.hover > 0.0 && clip != "die" || aloft(p, clip)
     let hops = clip == "cheer" || p.gait == .Hop && is_in(clip, "walk|run|attack")
     if low < 0.0 || !flying && !hops { out.hips.y -= low }
     out

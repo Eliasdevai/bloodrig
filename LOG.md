@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.0 — 2026-12-30
+
+- Creatures go no further than their own body allows: `src/tame.blood` looks at every movement with the real shape and shortens steps, passes paws beside each other,
+  opens arms or folds wings less where parts would go through each other. By shape, so it holds for bodies nobody has made yet.
+- What has real wings flies: always on two legs or none, and to get anywhere on more. `flies` false (monster) or gait `ground` keeps it down; gait `soar`.
+- Strike `beam` with a part of role `beam`: a ray that is only there in the blow. For a UFO, burning eyes, breath.
+- `src/trunk.blood`: scarves, ties, stoles and long beards stay outside the body, the belt, and a robe that swings itself. Ribbons no longer spin like strings.
+- Small wings on what lies in an open hand beat; `physics` flap does it anywhere.
+- Every movement begins and ends exactly as the figure stands. Arms that a recipe's own `idle` puts where no arm can be are put right.
+- A weapon finds its way round in smaller steps where it still touched. Long shafts for two hands stand on the floor.
+
 ## 0.9.5 — 2026-12-30
 
 - Hard things keep out of each other's way: `src/touch.blood` looks through every movement of a person for a weapon that goes through the other hand, what that

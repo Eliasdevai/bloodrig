@@ -24,8 +24,9 @@ another player. The model follows from it in a fraction of a second, and it is t
 - **Real materials.** Cloth, hammered metal, leather, skin, fur, bone, wood, scales, stone, slime. Lava or rust in the cracks.
 - **Common sense.** A spear stands on the floor, two fists meet on one shaft, a laptop comes to rest on the open palm. What floats, falls over or goes through a head is
   measured and goes back to the AI before you see it.
-- **Weight, without asking.** What hangs is seen from its shape and material: a cloak on a spider, an apron, a lantern on a chain. It gets bones of its own, legs push it aside, and the buttons on it go along. It is worked out while the animation is baked and stored as plain keys, so every engine plays it, for nothing.
-- **Nothing through anything.** Every animation is looked through before it is baked: hands move out of the way of an axe, and where a swing would hit a laptop or one's own head, another blow is chosen. Not perfect yet: a bow still touches a very big head.
+- **Weight, without asking.** What hangs is seen from its shape and material: a cloak on a spider, an apron, a lantern on a chain. It gets bones of its own, legs push it aside, the buttons on it go along, and a scarf or a wizard's beard stays outside the robe. It is worked out while the animation is baked and stored as plain keys, so every engine plays it, for nothing.
+- **Nothing through anything.** Every animation is looked through before it is baked: hands move out of the way of an axe, and where a swing would hit a laptop or one's own head, another blow is chosen. Creatures too: whatever body you describe, its own shape decides how far it steps and swings. Not perfect yet: a big two-handed axe can still graze its owner for a moment, and very odd bodies still rub.
+- **What has wings flies.** A phoenix never walks; a dragon stands on its feet and takes off to get anywhere. A golden ball with wings on a palm flutters. A UFO floats, and strikes with a beam.
 - **Strict.** An unknown word in a recipe is an error that names the choices. bloodrig never guesses.
 
 ## What it makes
@@ -128,8 +129,8 @@ Intel desktop with 12 threads, from reading the recipe to the finished file. The
 
 | | |
 |---|---:|
-| Orc, 16 000 triangles, 8 animations, `.glb` with materials | 0.20 s |
-| Dragon with one melted skin, `.glb` with materials | 0.07 s |
+| Orc, 16 000 triangles, 8 animations, `.glb` with materials | 0.21 s |
+| Dragon with one melted skin, `.glb` with materials | 0.11 s |
 | 50 different orcs, `.glb` with materials | 6.5 s |
 | 54 sprites of 384 × 384, on the CPU | 0.75 s |
 

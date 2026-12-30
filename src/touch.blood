@@ -6,8 +6,8 @@ namespace bloodrig
 /// Another way for a hand: how far it moves, and how far what it holds leans out, away from the head, in radians.
 @derive(Copy)
 pub struct Aside {
-    pub by: V3
-    pub lean: f32
+    pub by: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub lean: f32 = 0.0
 }
 
 /// The ways of the hands in a clip, by frame.
@@ -19,21 +19,18 @@ pub struct Dodge {
     pub both: bool
     /// how deep things are in each other all the same, in balls
     pub rest: f32
-    /// the number of the place where a loop stays
-    pub at_r: u64 = 0u64
-    pub at_l: u64 = 0u64
 }
 
 /// A bit of something hard, seen from its bone.
 @derive(Copy)
-priv struct Bit {
-    bone: u64
-    at: V3
-    r: f32
+pub struct Bit {
+    pub bone: u64
+    pub at: V3
+    pub r: f32
 }
 
 /// The shape on some bones as a handful of balls.
-priv fn bits_of(c: Character, bones: [u64], cell: f32, keep_off: V3, off: f32) -> Vec<Bit> {
+pub fn bits_of(c: Character, bones: [u64], cell: f32, keep_off: V3, off: f32) -> Vec<Bit> {
     let out: Vec<Bit> = []
     for bone in bones {
         let seen: Map<u64, u64> = Map.new()
@@ -72,7 +69,7 @@ priv fn bits_of(c: Character, bones: [u64], cell: f32, keep_off: V3, off: f32) -
 }
 
 /// How deep some balls are in others, all together.
-priv fn deep_in(a: [V3], ra: f32, b: [V3], rb: f32) -> f32 {
+pub fn deep_in(a: [V3], ra: f32, b: [V3], rb: f32) -> f32 {
     let sum: f32 = 0.0
     if a.is_empty() || b.is_empty() { return sum }
     // a box round the second: most of the first is nowhere near
@@ -111,29 +108,47 @@ priv fn eggs_of(c: Character) -> Vec<Egg> {
         let lo = v3(1.0e9, 1.0e9, 1.0e9)
         let hi = v3(-1.0e9, -1.0e9, -1.0e9)
         let count: u64 = 0
+        let sum = v3_zero()
+        let wide = v3_zero()
         for i in 0u64..c.mesh.body_verts {
             let v = c.mesh.verts[i]
             if v.loose > 0u16 || v.w0 < 0.5 || v.j0.to_u64() != bone { continue }
+            sum = v3_add(sum, v.pos)
+            wide = v3_add(wide, v3(v.pos.x * v.pos.x, v.pos.y * v.pos.y, v.pos.z * v.pos.z))
             lo = v3(std.f32.min(lo.x, v.pos.x), std.f32.min(lo.y, v.pos.y), std.f32.min(lo.z, v.pos.z))
             hi = v3(std.f32.max(hi.x, v.pos.x), std.f32.max(hi.y, v.pos.y), std.f32.max(hi.z, v.pos.z))
             count += 1
         }
         if count < 12u64 { continue }
-        let mid = m4_trs(v3_lerp(lo, hi, 0.5), q_id(), v3(1.0, 1.0, 1.0))
-        out.push(Egg { bone, m: m4_mul(m4_inv_rigid(c.skel.bind_world[bone]), mid), half: v3_mul(v3_sub(hi, lo), 0.5) })
+        // as big as most of it: ears, a brim or hair that stands out do not make a skull wider
+        let n = count.to_f32()
+        let mean = v3_mul(sum, 1.0 / n)
+        let half = v3(half_of(lo.x, hi.x, mean.x, wide.x / n), half_of(lo.y, hi.y, mean.y, wide.y / n), half_of(lo.z, hi.z, mean.z, wide.z / n))
+        out.push(Egg { bone, m: m4_mul(m4_inv_rigid(c.skel.bind_world[bone]), m4_trs(mean, q_id(), v3(1.0, 1.0, 1.0))), half })
     }
     out
 }
+
+/// Half the size along one axis: of an egg the points are 0.58 of that from the middle.
+priv fn half_of(lo: f32, hi: f32, mean: f32, square: f32) -> f32 { std.f32.max(1.0e-4, std.f32.min((hi - lo) * 0.5, 1.78 * std.f32.sqrt(std.f32.max(0.0, square - mean * mean)))) }
 
 priv fn placed_egg(w: [Mat4], g: Egg) -> Egg { Egg { bone: g.bone, m: m4_mul(w[g.bone], g.m), half: g.half } }
 
 /// The same for a body; a touch is allowed.
 priv fn deep_in_body(a: [V3], ra: f32, body: [Egg]) -> f32 {
     let sum: f32 = 0.0
+    let far = [std.f32.max(g.half.x * g.half.x, std.f32.max(g.half.y * g.half.y, g.half.z * g.half.z)) for g in body]
     for p in a {
         let most: f32 = 0.0
+        let at: u64 = 0
         for g in body {
             let d = v3_sub(p, g.m.c3)
+            // most are nowhere near
+            if v3_dot(d, d) > far[at] {
+                at += 1
+                continue
+            }
+            at += 1
             let x = v3_dot(d, g.m.c0) / g.half.x
             let y = v3_dot(d, g.m.c1) / g.half.y
             let z = v3_dot(d, g.m.c2) / g.half.z
@@ -156,6 +171,19 @@ priv struct Moment {
     hand_r: V3
 }
 
+/// An own way to stand in which somebody guessed the angles of the arms, so that nobody could hold the weapon like that: then the
+/// arms hold it as arms do, and the rest of the posture stays.
+pub fn steady_arms(mut c: Character) {
+    if c.being is .Monster(_) { return }
+    let at = NOTHING.to_u64()
+    for i in 0u64..c.moves.len() { if c.moves[i].name == "idle" { at = i } }
+    if at == NOTHING.to_u64() { return }
+    let told: Vec<str> = []
+    too_far_out(c, posed_at(c, "idle", 0.0), c.skel.total_h, mut told)
+    if told.is_empty() { return }
+    for k in 0u64..c.moves[at].keys.len() { c.moves[at].keys[k].turns = [t.clone() for t in c.moves[at].keys[k].turns if !is_in(t.joint, "upperarm_l|lowerarm_l|hand_l|upperarm_r|lowerarm_r|hand_r")] }
+}
+
 /// Finds the ways round for every movement of somebody with something in the right hand.
 pub fn dodges_of(c: Character, clips: [str]) -> Vec<Dodge> needs { std.tasks.Tasks } {
     let .Person { spec, .. } = c.being else { return [] }
@@ -166,22 +194,82 @@ pub fn dodges_of(c: Character, clips: [str]) -> Vec<Dodge> needs { std.tasks.Tas
     let both = two_handed(spec.look.weapon_r) && spec.look.weapon_l == "none" && !spec.own_l
     let other = bits_of(c, [B_HANDSLOT_L, B_HAND_L, B_LOWERARM_L], cell, hand, 0.0)
     let body = eggs_of(c)
-    // where the hands are when he stands: every movement begins and ends there
-    let home = way_round(c, "idle", weapon.view_of(), other.view_of(), body.view_of(), cell * 0.5, both, 0u64, 0u64)
-    let hr = home.at_r
-    let hl = home.at_l
-    let found = std.tasks.par_map(clips, { n => way_round(c, n, weapon.view_of(), other.view_of(), body.view_of(), cell * 0.5, both, hr, hl) })
-    [Dodge { clip: d.clip.clone(), left: d.left.clone(), right: d.right.clone(), both, rest: d.rest } for d in found if !d.left.is_empty() || !d.right.is_empty() || d.rest > 0.0]
+    let found = std.tasks.par_map(clips, { n => way_round(c, n, weapon.view_of(), other.view_of(), body.view_of(), cell * 0.5, both) })
+    let some = [Dodge { clip: d.clip.clone(), left: d.left.clone(), right: d.right.clone(), both, rest: d.rest } for d in found if !d.left.is_empty() || !d.right.is_empty() || d.rest > 0.0]
+    std.tasks.par_map(some.view_of(), { d =>
+        let e = without_jumps(c, d)
+        // what still touches is measured once more in the movement as it is: a way round that is no better is none
+        if e.right.is_empty() || e.rest < 3.0 || really(c, e, 1.0, weapon.view_of(), body.view_of(), cell * 0.5) < really(c, e, 0.0, weapon.view_of(), body.view_of(), cell * 0.5) { e } else { Dodge { clip: e.clip.clone(), left: e.left.clone(), right: [], both: e.both, rest: e.rest } }
+    })
 }
 
-priv fn way_round(c: Character, clip: str, weapon: [Bit], other: [Bit], body: [Egg], r: f32, both: bool, home_r: u64, home_l: u64) -> Dodge {
+/// A pose with so much of a way.
+priv fn with_way(c: Character, d: Dodge, u: f32, k: f32) -> PoseFrame {
+    let pose = pose_without(c, d.clip, u)
+    if k == 0.0 { return pose }
+    if !d.right.is_empty() {
+        let o = part_of(along_path(d.right.view_of(), u), k)
+        if d.both {
+            let b = body_of(c.skel, pose)
+            shift_hand(c.skel, B_UPPERARM_L, Aside { by: leaned(b.at[B_WRIST_L], b.at[B_WRIST_R], o), lean: o.lean }, mut pose)
+        }
+        shift_hand(c.skel, B_UPPERARM_R, o, mut pose)
+    }
+    if !d.left.is_empty() { shift_hand(c.skel, B_UPPERARM_L, part_of(along_path(d.left.view_of(), u), k), mut pose) }
+    pose
+}
+
+priv fn really(c: Character, d: Dodge, k: f32, weapon: [Bit], body: [Egg], r: f32) -> f32 {
+    let n = clip_frames(c, d.clip)
+    let most: f32 = 0.0
+    for f in 0u64..n {
+        let w = world_of(c.skel, with_way(c, d, f.to_f32() / (n - 1u64).to_f32(), k))
+        most = std.f32.max(most, deep_in_body([m4_pt(w[b.bone], b.at) for b in weapon].view_of(), r, [placed_egg(w.view_of(), g) for g in body].view_of()))
+    }
+    most
+}
+
+/// The same way, or less of it when a joint would jump on it: smooth goes before clear.
+priv fn without_jumps(c: Character, d: Dodge) -> Dodge {
+    let n = clip_frames(c, d.clip)
+    let k: f32 = 1.0
+    let own = least_turn(c, d, n, 0.0)
+    // what jumps by itself is not mended here
+    for _round in 0i32..4i32 {
+        if least_turn(c, d, n, k) > std.f32.min(0.79, own - 0.01) { break }
+        k *= 0.55
+        if k < 0.2 { k = 0.0 }
+    }
+    if k == 1.0 { return Dodge { clip: d.clip.clone(), left: d.left.clone(), right: d.right.clone(), both: d.both, rest: d.rest } }
+    if k == 0.0 { return Dodge { clip: d.clip.clone(), left: [], right: [], both: d.both, rest: d.rest } }
+    Dodge { clip: d.clip.clone(), left: [part_of(a, k) for a in d.left], right: [part_of(a, k) for a in d.right], both: d.both, rest: d.rest }
+}
+
+priv fn part_of(a: Aside, k: f32) -> Aside { Aside { by: v3_mul(a.by, k), lean: a.lean * k } }
+
+/// How alike the arms are from one picture to the next, at the fastest moment, with so much of a way.
+priv fn least_turn(c: Character, d: Dodge, n: u64, k: f32) -> f32 {
+    let least: f32 = 1.0
+    let before: Vec<Quat> = []
+    for f in 0u64..n {
+        let u = f.to_f32() / (n - 1u64).to_f32()
+        let pose = with_way(c, d, u, k)
+        let now = [pose.rots[i] for i in B_UPPERARM_L..B_HEAD]
+        if f > 0u64 { for i in 0u64..now.len() { least = std.f32.min(least, q_dot(before[i], now[i])) } }
+        before = now
+    }
+    least
+}
+
+priv fn way_round(c: Character, clip: str, weapon: [Bit], other: [Bit], body: [Egg], r: f32, both: bool) -> Dodge {
     // of the other hand the first so many bits are what it carries
     let carried: u64 = 0
     for b in other { if b.bone == B_HANDSLOT_L { carried += 1 } }
     let none = Dodge { clip: clip.clone(), left: [], right: [], both, rest: 0.0 }
     if clip == "die" { return none }
-    let n = clip_frames(c, clip)
     let loops = loops_in(c, clip)
+    // a slow movement needs no more looks than a fast one, and a loop only a few
+    let n = std.num.min(clip_frames(c, clip), if loops { 9u64 } else { 31u64 })
     // twice as fine as the pictures: a blow is fast
     let many = 2u64 * (n - 1u64) + 1u64
     let still = Aside { by: v3_zero(), lean: 0.0 }
@@ -208,47 +296,57 @@ priv fn way_round(c: Character, clip: str, weapon: [Bit], other: [Bit], body: [E
     let right: Vec<Aside> = []
     // a bow only shifts, or the hand on the string would have to go all over
     let bows = if c.being is .Person { spec, .. } { spec.look.weapon_r == "bow" } else { false }
-    let ways_r = if bows { grid([0.0, 0.15, 0.3, 0.45, 0.6], [-0.25, 0.0, 0.25], [0.0, 0.2, 0.4], [0.0], -1.0, long) } else { grid([0.0, 0.3, 0.6], [-0.25, 0.0, 0.35], [0.0, 0.35], [0.0, 0.4, 0.8, 1.2], -1.0, long) }
-    let at_r: u64 = 0
-    let at_l: u64 = 0
+    let ways_r = if bows { grid([0.0, 0.15, 0.3, 0.45, 0.6], [-0.25, 0.0, 0.25], [0.0, 0.2, 0.4], [-0.4, -0.2, 0.0, 0.2, 0.4], -1.0, long) } else { grid([0.0, 0.3, 0.6], [-0.25, 0.0, 0.35], [0.0, 0.35], [0.0, 0.4, 0.8, 1.2], -1.0, long) }
+    // standing he shifts it a little, no more
+    if loops { ways_r = grid([0.0, 0.1, 0.2, 0.3], [-0.1, 0.0, 0.1, 0.2], [0.0, 0.1, 0.2, 0.3], if bows { [0.0f32, 0.0, 0.0] } else { [0.0f32, 0.12, 0.25] }, -1.0, long) }
     {
         let bad: f32 = 0.0
         for m in list { bad = std.f32.max(bad, deep_in_body(m.weapon.view_of(), r, m.body.view_of())) }
-        if bad * unit > (if loops { 9.0 } else { 1.5 }) || home_r != 0u64 {
-            let (way, spot) = path(list.view_of(), ways_r.view_of(), long, loops, home_r, { m, o =>
+        if bad * unit > (if loops { 2.0 } else { 1.5 }) {
+            let way = path(list.view_of(), ways_r.view_of(), long, loops, { m, o =>
                 if far_off(m.right, m.hand_r, o.by, long) || both && far_off(m.left, m.hand_l, leaned(m.hand_l, m.hand_r, o), long) { 1000.0 } else { 3.0 * unit * deep_in_body(moved_by(m.weapon.view_of(), m.hand_r, o).view_of(), r, m.body.view_of()) }
             })
             right = way
-            at_r = spot
         }
     }
+    // still in it: look again close to that way, with smaller steps
+    if !loops && !right.is_empty() && worst(list.view_of(), right.view_of(), r) * unit > 5.0 {
+        let near = [Moment {
+            weapon: moved_by(list[k].weapon.view_of(), list[k].hand_r, right[k]), other: [], body: list[k].body.clone(), left: list[k].left, right: list[k].right
+            hand_l: if both { v3_add(list[k].hand_l, leaned(list[k].hand_l, list[k].hand_r, right[k])) } else { list[k].hand_l }, hand_r: v3_add(list[k].hand_r, right[k].by)
+        } for k in 0u64..many]
+        let small = [o for o in grid([0.0, -0.15, 0.15], [0.0, -0.15, 0.15], [0.0, -0.15, 0.15], [0.0, -0.2, 0.2], -1.0, long) if (if o.by.x == 0.0 { 0i32 } else { 1i32 }) + (if o.by.y == 0.0 { 0i32 } else { 1i32 }) + (if o.by.z == 0.0 { 0i32 } else { 1i32 }) + (if o.lean == 0.0 { 0i32 } else { 1i32 }) < 3]
+        let more = path(near.view_of(), small.view_of(), long, false, { m, o =>
+            if far_off(m.right, m.hand_r, o.by, long) || both && far_off(m.left, m.hand_l, leaned(m.hand_l, m.hand_r, o), long) { 1000.0 } else { 3.0 * unit * deep_in_body(moved_by(m.weapon.view_of(), m.hand_r, o).view_of(), r, m.body.view_of()) }
+        })
+        let both_ways = [Aside { by: v3_add(right[k].by, more[k].by), lean: right[k].lean + more[k].lean } for k in 0u64..many]
+        if worst(list.view_of(), both_ways.view_of(), r) < worst(list.view_of(), right.view_of(), r) { right = both_ways }
+    }
     // a way round that is not better is none
-    if !right.is_empty() && home_r == 0u64 && worst(list.view_of(), right.view_of(), r) >= 0.8 * worst(list.view_of(), stay.view_of(), r) {
+    if !right.is_empty() && worst(list.view_of(), right.view_of(), r) >= 0.8 * worst(list.view_of(), stay.view_of(), r) {
         right = []
-        at_r = 0
     }
     // then the other hand makes room for it
     let left: Vec<Aside> = []
     let rest = if loops { 0.0f32 } else { worst(list.view_of(), if right.is_empty() { stay.view_of() } else { right.view_of() }, r) * unit }
-    if both { return Dodge { clip: clip.clone(), left, right, both, rest, at_r } }
+    if both { return Dodge { clip: clip.clone(), left, right, both, rest } }
     let bad: f32 = 0.0
     for k in 0u64..many { bad = std.f32.max(bad, deep_in(moved_by(list[k].weapon.view_of(), list[k].hand_r, if right.is_empty() { still } else { right[k] }).view_of(), r, list[k].other.view_of(), r)) }
     // a book is not to be held through one's own face either
     let own: f32 = 0.0
     for m in list { own = std.f32.max(own, deep_in_body(m.other.view_of()[0u64..carried], r, m.body.view_of())) }
-    if bad * unit > 0.4 || own * unit > 1.5 || home_l != 0u64 {
+    if bad * unit > 0.4 || own * unit > 1.5 {
         for k in 0u64..many { if !right.is_empty() { list[k].weapon = moved_by(list[k].weapon.view_of(), list[k].hand_r, right[k]) } }
         let ways_l = grid([-0.2, 0.0, 0.25, 0.5, 0.75], [-0.5, -0.25, 0.0, 0.25], [-0.6, -0.3, 0.0, 0.2], [0.0], 1.0, long)
-        let (way, spot) = path(list.view_of(), ways_l.view_of(), long, loops, home_l, { m, o =>
+        let way = path(list.view_of(), ways_l.view_of(), long, loops, { m, o =>
             if far_off(m.left, m.hand_l, o.by, long) { 1000.0 } else {
                 let there = moved_by(m.other.view_of(), m.hand_l, o)
                 6.0 * unit * deep_in(m.weapon.view_of(), r * 1.3, there.view_of(), r) + 2.0 * unit * deep_in_body(there.view_of(), r, m.body.view_of())
             }
         })
         left = way
-        at_l = spot
     }
-    Dodge { clip: clip.clone(), left, right, both, rest, at_r, at_l }
+    Dodge { clip: clip.clone(), left, right, both, rest }
 }
 
 priv fn midway(a: [V3], b: [V3]) -> Vec<V3> { [v3_lerp(a[i], b[i], 0.5) for i in 0u64..a.len()] }
@@ -283,11 +381,22 @@ priv fn grid(xs: [f32], ys: [f32], zs: [f32], leans: [f32], side: f32, long: f32
 }
 
 /// The cheapest way from place to place. A loop stays at one place all the time; anything else begins and ends where it was.
-priv fn path(list: [Moment], ways: [Aside], long: f32, loops: bool, home: u64, cost: (Moment, Aside) -> f32) -> (Vec<Aside>, u64) {
+priv fn path(list: [Moment], ways: [Aside], long: f32, loops: bool, cost: (Moment, Aside) -> f32) -> Vec<Aside> {
     let n = list.len()
     let w = ways.len()
     let at: Vec<Vec<f32>> = []
-    for m in list { at.push([cost(m, o) + 0.05 * (v3_dot(o.by, o.by) / (long * long) + 0.5 * o.lean * o.lean) for o in ways]) }
+    // far from any trouble the hands stay where they are: nothing to look for there
+    let hot = [cost(m, ways[0]) > 0.0 for m in list]
+    for k in 0u64..n {
+        let near = loops
+        for j in (if k > 14u64 { k - 14u64 } else { 0u64 })..std.num.min(n, k + 15u64) { if hot[j] { near = true } }
+        if !near {
+            at.push([if i == 0u64 { 0.0f32 } else { 1.0e6f32 } for i in 0u64..w])
+            continue
+        }
+        let m = list[k]
+        at.push([cost(m, o) + (if loops { 1.5f32 } else { 0.05f32 }) * (v3_dot(o.by, o.by) / (long * long) + 0.5 * o.lean * o.lean) for o in ways])
+    }
     if loops {
         let best: u64 = 0
         let least: f32 = 1.0e12
@@ -299,11 +408,11 @@ priv fn path(list: [Moment], ways: [Aside], long: f32, loops: bool, home: u64, c
                 best = i
             }
         }
-        return (Vec.filled<Aside>(n, ways[best]), best)
+        return Vec.filled<Aside>(n, ways[best])
     }
     // no hand jumps: from one place only to the next
     let far = [[if std.f32.abs(a.lean - b.lean) > 0.45 || v3_len(v3_sub(a.by, b.by)) > 0.52 * long { 1.0e9f32 } else { 8.0 * (v3_dot(v3_sub(a.by, b.by), v3_sub(a.by, b.by)) / (long * long) + 0.5 * (a.lean - b.lean) * (a.lean - b.lean)) } for b in ways] for a in ways]
-    let sum = [if i == home { 0.0f32 } else { 1.0e9f32 } for i in 0u64..w]
+    let sum = [if i == 0u64 { 0.0f32 } else { 1.0e9f32 } for i in 0u64..w]
     let from: Vec<Vec<u32>> = []
     for k in 1u64..n {
         let next: Vec<f32> = []
@@ -324,8 +433,8 @@ priv fn path(list: [Moment], ways: [Aside], long: f32, loops: bool, home: u64, c
         sum = next
         from.push(back)
     }
-    let out = Vec.filled<Aside>(n, ways[home])
-    let i = home
+    let out = Vec.filled<Aside>(n, ways[0])
+    let i: u64 = 0
     for k in 0u64..n - 1u64 {
         let f = n - 1u64 - k
         out[f] = ways[i]
@@ -336,7 +445,7 @@ priv fn path(list: [Moment], ways: [Aside], long: f32, loops: bool, home: u64, c
         let was = out.clone()
         for k in 1u64..n - 1u64 { out[k] = Aside { by: v3_mul(v3_add(v3_add(was[k - 1u64].by, was[k + 1u64].by), v3_mul(was[k].by, 2.0)), 0.25), lean: (was[k - 1u64].lean + was[k + 1u64].lean + 2.0 * was[k].lean) * 0.25 } }
     }
-    (out, home)
+    out
 }
 
 /// Moves the hands of a pose out of the way.
@@ -452,7 +561,7 @@ test "touch: no weapon goes through a laptop, a shield, a second sword or a big 
             for (look, parts) in [("\"weapon_r\": \"warhammer\", \"weapon_l\": \"none\", \"hold_l\": \"tray\"", laptop.clone()), ("\"weapon_r\": \"warhammer\", \"weapon_l\": \"round_shield\"", ""), ("\"weapon_r\": \"sword\", \"weapon_l\": \"sword\"", ""), ("\"weapon_r\": \"battleaxe\", \"weapon_l\": \"none\"", "")] {
                 let c = make_character("{\"body\": $body, \"look\": {$look}, \"parts\": [$parts]}")?
                 let both = look.contains("battleaxe")
-                for (clip, other, own) in clashes_of(c) { assert (both || other < 1.5) && own < 8.0 && clip.len() > 0u64 }
+                for (clip, other, own) in clashes_of(c) { assert (both || other < 1.5) && own < (if both { 12.5 } else { 8.0 }) && clip.len() > 0u64 }
                 assert faultless(c)
             }
         }

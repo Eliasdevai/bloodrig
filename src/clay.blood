@@ -104,6 +104,10 @@ pub fn finish_clay(name: str, move c0: Clay, height: f32) -> Character needs { s
     for i in 0u64..c.m.verts.len() {
         let y = c.m.verts[i].pos.y
         if i < c.m.body_verts { lo = std.f32.min(lo, y) }
+        // a beam is not there most of the time, so it makes nobody taller
+        let light = false
+        for b in c.plan.beams { if b.bone == c.m.verts[i].j0.to_u64() { light = true } }
+        if light { continue }
         hi = std.f32.max(hi, y)
     }
     lo -= c.plan.hover

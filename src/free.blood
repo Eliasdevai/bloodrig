@@ -2,9 +2,9 @@
 /// where they are, this works out the bones, hangs the skin on them and says how each one moves.
 namespace bloodrig
 
-pub const OPT_GAIT: str = "walk|hop|float|fly|slither|stand"
-pub const OPT_STRIKE: str = "bite|claw|charge|sting|slam|kick"
-pub const CREATURE_ROLES: str = "detail|body|neck|head|jaw|eye|leg|arm|tail|wing|spin|hinge|sway"
+pub const OPT_GAIT: str = "walk|hop|float|fly|slither|stand|soar|ground"
+pub const OPT_STRIKE: str = "bite|claw|charge|sting|slam|kick|beam"
+pub const CREATURE_ROLES: str = "detail|body|neck|head|jaw|eye|leg|arm|tail|wing|spin|hinge|sway|beam"
 pub const OPT_FOOT: str = "none|paw|claw|hoof|web|talon"
 pub const FREE_KEYS: str = "spec|kind|name|height|hide|gait|strike|hover|soft|topple|eyes|style|parts|moves|worn"
 /// Head scale over height in base units, for a hero of real proportions.
@@ -99,7 +99,7 @@ pub fn wear(mut c: Character, i: Item) {
         let pieces = c.mesh.pieces.len().to_u16()
         let part = next_part(c.mesh)
         for e in i.model.mesh.pieces {
-            c.mesh.pieces.push(Worked { name: e.name.clone(), on: w.on.clone(), asked: e.asked.clone(), root: bone, pull: e.pull, part: part + e.part, round: e.round, flat: e.flat, rows: [[m4_pt(m, v3(if right { -p.x } else { p.x }, p.y + lift * i.model.skel.scale, p.z)) for p in r] for r in e.rows] })
+            c.mesh.pieces.push(Worked { name: e.name.clone(), on: w.on.clone(), asked: e.asked.clone(), root: bone, pull: e.pull, part: part + e.part, round: e.round, flat: e.flat, beats: e.beats, rows: [[m4_pt(m, v3(if right { -p.x } else { p.x }, p.y + lift * i.model.skel.scale, p.z)) for p in r] for r in e.rows] })
         }
         for v in i.model.mesh.verts {
             let idx = (v.u * PAL_COUNT.to_f32()).to_u64()
@@ -293,12 +293,12 @@ pub fn make_free(text: str) -> Character needs { std.tasks.Tasks } fails { SpecE
             rgb(34u8, 34u8, 42u8), rgb(236u8, 224u8, 200u8), rgb(196u8, 78u8, 84u8), rgb(246u8, 242u8, 234u8), parse_hex_rgb(r.wood)?, mix(primary, rgb(236u8, 140u8, 130u8), 0.55), rgb(255u8, 255u8, 255u8),
         ]
     }
-    let gaits: [Gait; 6] = [.Walk, .Hop, .Float, .Fly, .Slither, .Stand]
-    let strikes: [Strike; 6] = [.Bite, .Claw, .Charge, .Sting, .Slam, .Kick]
+    let gaits: [Gait; 8] = [.Walk, .Hop, .Float, .Fly, .Slither, .Stand, .Walk, .Walk]
+    let strikes: [Strike; 7] = [.Bite, .Claw, .Charge, .Sting, .Slam, .Kick, .Beam]
     let gait: Gait = .Stand
     let gait_name = one_of("gait", if thing { "stand" } else { r.gait }, OPT_GAIT)?
     let strike_name = one_of("strike", r.strike, OPT_STRIKE)?
-    for i in 0u64..6u64 { if OPT_GAIT.split("|")[i] == gait_name { gait = gaits[i] } }
+    for i in 0u64..8u64 { if OPT_GAIT.split("|")[i] == gait_name { gait = gaits[i] } }
 
     // the first body, or whatever comes first, carries all the rest
     let trunk: u64 = 0
@@ -316,10 +316,12 @@ pub fn make_free(text: str) -> Character needs { std.tasks.Tasks } fails { SpecE
     let long = if line.len() > 1u64 { row_length(line.view_of()) } else { std.f32.max(t.size.x, std.f32.max(t.size.y, t.size.z)) * 2.0 }
     let c = clay(gait, std.f32.max(long + 0.25 * long, 0.05), mid, look)
     c.plan.thing = thing
+    c.plan.soars = gait_name == "soar"
+    c.plan.grounded = gait_name == "ground"
     c.plan.hover = dial("hover", r.hover, 0.0, 20.0)?
     if gait == .Fly || gait == .Float { if c.plan.hover == 0.0 { c.plan.hover = 0.30 * long } }
     c.plan.soft = dial("soft", r.soft, 0.0, 1.0)?
-    for i in 0u64..6u64 { if OPT_STRIKE.split("|")[i] == strike_name { c.plan.strike = strikes[i] } }
+    for i in 0u64..7u64 { if OPT_STRIKE.split("|")[i] == strike_name { c.plan.strike = strikes[i] } }
 
     let made: Vec<Made> = []
     let base: Vec<u64> = [1u64]
@@ -455,6 +457,23 @@ priv fn add_free(mut c: Clay, mut made: Vec<Made>, mut legs: Vec<V3>, q: Shape, 
                 if role == "detail" && c.m.verts.len() > from { hang_up(mut c.m, q, part, "", 0.0, j, from, []) }
                 if role == "detail" && !q.name.is_empty() { made.push(Made { name: name.clone(), side: if two { side } else { 0.0 }, bones: [j] }) }
             }
+        }
+        return
+    }
+    if role == "beam" {
+        body_done(mut c)
+        for side in SIDES {
+            if side < 0.0 && !two { continue }
+            let p = shape_part(q)
+            if side < 0.0 { flip_part(mut p) }
+            let pts = placed(q, 0, side)
+            let j = nearest(c, made.view_of(), on_name, if two { side } else { 0.0 }, pts[0]) ?? 1u64
+            let b = bone(mut c, if two { "$name${if side > 0.0 { ".l" } else { ".r" }}" } else { name }, j.to_i64(), pts[0])
+            // it shoots out along the axis it is longest on
+            let d = v3_sub(pts[pts.len() - 1u64], pts[0])
+            let far = std.f32.max(std.f32.abs(d.x), std.f32.max(std.f32.abs(d.y), std.f32.abs(d.z)))
+            c.plan.beams.push(Beam { bone: b, long: v3(if std.f32.abs(d.x) >= 0.5 * far { 1.0 } else { 0.0 }, if std.f32.abs(d.y) >= 0.5 * far { 1.0 } else { 0.0 }, if std.f32.abs(d.z) >= 0.5 * far { 1.0 } else { 0.0 }) })
+            emit_at(mut c.m, p, m4_id(), pal, b, crease)
         }
         return
     }

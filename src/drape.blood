@@ -24,11 +24,13 @@ pub struct Worked {
     /// a sheet or a plate
     pub flat: bool
     pub rows: Vec<Vec<V3>>
+    /// 1 = the recipe asks for a wing that beats, -1 = it must stay stiff
+    pub beats: i32 = 0
 }
 
 /// What the shape and its stuff allow; whether it really hangs shows on the figure.
 pub fn pull_of(q: Shape) -> u32 {
-    if q.still || q.physics > 0u32 || q.role != "detail" { return PULL_NONE }
+    if q.still || q.flaps || q.physics > 0u32 || q.role != "detail" { return PULL_NONE }
     let soft = is_in(q.stuff, "cloth|leather|fur") || q.stuff.is_empty() && is_in(q.color, "cloth|leather|hair")
     if q.scatter.x + q.scatter.y + q.scatter.z != 0.0 { return PULL_NONE }
     if soft && is_in(q.kind, "sheet|plate|lathe|tube") && q.count <= 24 { return PULL_SOFT }
@@ -137,7 +139,7 @@ priv fn ring_rows(m: CharMesh, c: Hanging, n: u64) -> Vec<Vec<V3>> {
 }
 
 /// Strips from side to side that follow its outline, one string when it is thin.
-priv fn strip_rows(m: CharMesh, c: Hanging, up: V3, tall: f32) -> Vec<Vec<V3>> {
+priv fn strip_rows(m: CharMesh, c: Hanging, up: V3, tall: f32, flat: bool) -> Vec<Vec<V3>> {
     let drop = c.hi - c.lo
     let e1 = v3_norm(v3_cross(up, if std.f32.abs(up.z) < 0.8 { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) }))
     let e2 = v3_cross(up, e1)
@@ -173,7 +175,10 @@ priv fn strip_rows(m: CharMesh, c: Hanging, up: V3, tall: f32) -> Vec<Vec<V3>> {
         wide = std.f32.max(wide, hi - lo)
         ends.push((lo, hi))
     }
-    let many = if wide < 0.30 * drop { 1u64 } else { std.num.min(5u64, std.num.max(2u64, (wide / (0.4 * drop) + 1.5).to_u64())) }
+    // a ribbon has a face, so it may not spin like a string
+    // and what is as thick as it is wide has none: a beard, a braid
+    let stout = !flat && wide < 0.9 * drop && a + d - most > 0.30 * most
+    let many = if stout || wide < (if flat { 0.04 } else { 0.30 }) * drop { 1u64 } else { std.num.min(5u64, std.num.max(2u64, (wide / (0.4 * drop) + 1.5).to_u64())) }
     let rows: Vec<Vec<V3>> = []
     for r in 0u64..many {
         let row: Vec<V3> = []
@@ -260,7 +265,7 @@ priv fn refine(mut m: CharMesh, c: Hanging, long: f32) {
 }
 
 /// Whether there is air behind the lower edge, so that it is not sewn on.
-priv fn in_the_air(m: CharMesh, c: Hanging, up: V3) -> bool {
+priv fn in_the_air(m: CharMesh, c: Hanging, up: V3, share: f32) -> bool {
     let drop = c.hi - c.lo
     let sum: f32 = 0.0
     let count: f32 = 0.0
@@ -277,7 +282,7 @@ priv fn in_the_air(m: CharMesh, c: Hanging, up: V3) -> bool {
         sum += std.f32.sqrt(best)
         count += 1.0
     }
-    count > 0.0 && sum / count > 0.12 * drop
+    count > 0.0 && sum / count > share * drop
 }
 
 /// Whether `a` carries `b`, or is it.
@@ -318,6 +323,7 @@ pub fn find_loose(mut c: Character) {
     if n == 0u64 { return }
     if c.being is .Monster(p) { if p.thing { return } }
     let taken = Vec.filled<bool>(n, false)
+    let lies = Vec.filled<bool>(n, false)
     for v in c.mesh.verts { if v.piece > 0u16 && v.loose > 0u16 { taken[v.piece.to_u64() - 1u64] = true } }
     let tall = c.skel.total_h
     let solids = solids_of(c)
@@ -352,7 +358,7 @@ pub fn find_loose(mut c: Character) {
         let cut = cut_of(c.mesh, group.view_of(), up)
         let drop = cut.hi - cut.lo
         if cut.ids.len() < 8u64 { continue }
-        let free = drop > 0.045 * tall && (under - cut.lo > 0.3 * drop || c.mesh.pieces[i].flat && !round && in_the_air(c.mesh, cut, up))
+        let free = drop > 0.045 * tall && (under - cut.lo > 0.3 * drop || c.mesh.pieces[i].flat && !round && in_the_air(c.mesh, cut, up, 0.12))
         if !free { continue }
         if pull == PULL_LINKS {
             c.mesh.loose.push(Loose { name: if name.is_empty() { "chain" } else { name.clone() }, kind: LOOSE_CHAIN, root, side: 0.0, on: "", rows: c.mesh.pieces[i].rows.clone() })
@@ -401,9 +407,17 @@ pub fn find_loose(mut c: Character) {
             let one = cut_of(c.mesh, [k], up)
             let drop = one.hi - one.lo
             taken[k] = true
-            if one.ids.len() < 8u64 || !(drop > 0.045 * tall && (under - one.lo > 0.3 * drop || c.mesh.pieces[k].flat && in_the_air(c.mesh, one, up))) { continue }
-            let rows = strip_rows(c.mesh, one, up, tall)
+            if one.ids.len() < 8u64 || !(drop > 0.045 * tall && (under - one.lo > 0.3 * drop || c.mesh.pieces[k].flat && in_the_air(c.mesh, one, up, 0.12))) { continue }
+            let rows = strip_rows(c.mesh, one, up, tall, c.mesh.pieces[k].flat)
             if rows.is_empty() || bones > MOST_FOUND_BONES || named_loose(c.mesh, k) || sits_on(c, root, rows[rows.len() / 2u64][0]) { continue }
+            // the leather round a handle is part of it
+            if grip && rows.len() == 1u64 && !c.mesh.pieces[k].flat && round_grip(c.skel.bind_world[root].c3, up, rows[0].view_of(), 0.03 * tall) { continue }
+            // a strap across the chest lies on it, it does not hang on anything
+            let end = rows[0][rows[0].len() - 1u64]
+            if rows.len() == 1u64 && !c.mesh.pieces[k].flat && rows[0][0].y - end.y < 0.8 * v3_len(v3_sub(end, rows[0][0])) && !in_the_air(c.mesh, one, up, 0.35) {
+                lies[k] = true
+                continue
+            }
             refine(mut c.mesh, one, drop / 6.0)
             c.mesh.loose.push(Loose { name: if name.is_empty() { "cloth" } else { name.clone() }, kind: if rows.len() == 1u64 { LOOSE_SOFT } else { LOOSE_CLOTH }, root, side: 0.0, on: "", rows: rows.clone() })
             bones += rows.len() * (rows[0].len() - 1u64)
@@ -411,7 +425,8 @@ pub fn find_loose(mut c: Character) {
             for v in 0u64..c.mesh.verts.len() { if c.mesh.verts[v].piece.to_u64() == k + 1u64 { c.mesh.verts[v].loose = tag } }
         }
     }
-    ride_along(mut c)
+    find_wings_on(mut c)
+    ride_along(mut c, lies.view_of())
     // a trim must bend where its cloth bends
     for k in 0u64..n {
         if taken[k] { continue }
@@ -423,6 +438,127 @@ pub fn find_loose(mut c: Character) {
         refine(mut c.mesh, cut_of(c.mesh, [k], v3(0.0, 1.0, 0.0)), 0.125 * std.f32.max(v3_len(v3_sub(rows[0][last], rows[0][0])), v3_len(v3_sub(rows[rows.len() - 1u64][last], rows[0][last]))))
     }
     for l in 0u64..c.mesh.loose.len() { if c.mesh.loose[l].kind == LOOSE_CLOTH && c.mesh.loose[l].rows.len() > 1u64 || c.mesh.loose[l].kind == LOOSE_SKIRT { lay_over(mut c, l) } }
+}
+
+priv fn round_grip(o: V3, up: V3, row: [V3], far: f32) -> bool {
+    for p in row {
+        let d = v3_sub(p, o)
+        if v3_len(v3_sub(d, v3_mul(up, v3_dot(d, up)))) > far { return false }
+    }
+    true
+}
+
+/// A pair of wings on something carried beats: a golden ball, a fairy, a bat. The recipe can ask for it anywhere (`physics` flap);
+/// by itself it happens to what lies in an open hand, so that no axe with two blades starts to fly, and to what is called a wing.
+priv fn find_wings_on(mut c: Character) {
+    let n = c.mesh.pieces.len()
+    let open = if c.being is .Person { spec, .. } { spec.look.hold_l == "tray" } else { false }
+    let cuts = [cut_of(c.mesh, [k], v3(0.0, 1.0, 0.0)) for k in 0u64..n]
+    for k in 0u64..n {
+        let e = c.mesh.pieces[k]
+        if e.beats < 0 || cuts[k].ids.len() < 4u64 || tag_of(c.mesh, k) > 0u16 { continue }
+        let root = e.root
+        let named = e.name.contains("wing") && !(c.being is .Person { .. } && (root == B_HEAD || root == B_HANDSLOT_L || root == B_HANDSLOT_R))
+        let lies = open && root == B_HANDSLOT_L && !e.name.contains("leaf") && !e.name.contains("ear") && !e.name.contains("page")
+        if e.beats == 0 && !named && !lies { continue }
+        // what it is on: the middle of all that is there
+        let mid = v3_zero()
+        let count: f32 = 0.0
+        for q in 0u64..n {
+            if c.mesh.pieces[q].root != root || cuts[q].ids.is_empty() { continue }
+            mid = v3_add(mid, cuts[q].mid)
+            count += 1.0
+        }
+        mid = if count > 0.0 { v3_mul(mid, 1.0 / count) } else { c.skel.bind_world[root].c3 }
+        let w = wing_of(c.mesh, cuts[k].ids.view_of(), cuts[k].tris.view_of(), mid)
+        if e.beats == 0 {
+            if !w.pointed || w.thin > 0.16 * w.long { continue }
+            // its twin on the other side
+            let twin = false
+            for q in 0u64..n {
+                if q == k || c.mesh.pieces[q].root != root || cuts[q].ids.len() != cuts[k].ids.len() { continue }
+                let o = wing_of(c.mesh, cuts[q].ids.view_of(), cuts[q].tris.view_of(), mid)
+                let apart = v3_len(v3_sub(o.tip, w.tip))
+                if std.f32.abs(o.long - w.long) < 0.05 * w.long && v3_len(v3_sub(o.hinge, w.hinge)) < 0.7 * apart && apart > 1.0 * w.long { twin = true }
+            }
+            if !twin { continue }
+        }
+        // the tip goes up and down; one that stands straight up opens and shuts
+        let up = if c.being is .Person { .. } && root == B_HANDSLOT_L && open { v3_mul(c.skel.bind_world[root].c2, -1.0) } else { v3(0.0, 1.0, 0.0) }
+        let span = v3_norm(v3_sub(w.tip, w.hinge))
+        let axis = v3_cross(span, up)
+        axis = if v3_len(axis) > 0.35 { v3_norm(axis) } else { v3_norm(v3_cross(span, w.face)) }
+        c.mesh.loose.push(Loose { name: if e.name.is_empty() { "wing" } else { e.name.clone() }, kind: LOOSE_WING, root, side: 0.0, on: "", rows: [[w.hinge, w.tip]], axis })
+        tag_all(mut c.mesh, cuts[k].ids.view_of(), c.mesh.loose.len())
+    }
+}
+
+priv struct WingShape {
+    hinge: V3
+    tip: V3
+    face: V3
+    long: f32
+    thin: f32
+    /// not four square, as a book cover is
+    pointed: bool
+}
+
+/// A piece as a wing on something with its middle at `mid`: from its near end to its far end.
+priv fn wing_of(m: CharMesh, ids: [u64], tris: [u64], mid: V3) -> WingShape {
+    let near: f32 = 1.0e9
+    let far: f32 = 0.0
+    let hinge = mid
+    let tip = mid
+    for i in ids {
+        let l = v3_len(v3_sub(m.verts[i].pos, mid))
+        if l < near {
+            near = l
+            hinge = m.verts[i].pos
+        }
+        if l > far {
+            far = l
+            tip = m.verts[i].pos
+        }
+    }
+    let span = v3_norm(v3_sub(tip, hinge))
+    // the widest way across it, and the thin way
+    let side = v3_zero()
+    for i in ids {
+        let d = v3_sub(m.verts[i].pos, hinge)
+        d = v3_sub(d, v3_mul(span, v3_dot(d, span)))
+        if v3_len(d) > v3_len(side) { side = d }
+    }
+    let side = v3_norm(side)
+    let face = v3_cross(span, side)
+    let lo: f32 = 1.0e9
+    let hi: f32 = -1.0e9
+    for i in ids {
+        let x = v3_dot(v3_sub(m.verts[i].pos, hinge), face)
+        lo = std.f32.min(lo, x)
+        hi = std.f32.max(hi, x)
+    }
+    // how much of the smallest box round it it fills: a page or a lid all of it
+    let area: f32 = 0.0
+    for t in tris {
+        let a = m.verts[m.tris[t * 3u64].to_u64()].pos
+        let n = v3_cross(v3_sub(m.verts[m.tris[t * 3u64 + 1u64].to_u64()].pos, a), v3_sub(m.verts[m.tris[t * 3u64 + 2u64].to_u64()].pos, a))
+        area += 0.25 * std.f32.abs(v3_dot(n, face))
+    }
+    let box: f32 = 1.0e9
+    for k in 0i32..15i32 {
+        let turn = k.to_f32() / 15.0 * PI * 0.5
+        let e1 = v3_add(v3_mul(span, std.f32.cos(turn)), v3_mul(side, std.f32.sin(turn)))
+        let e2 = v3_cross(face, e1)
+        let from = v2(1.0e9, 1.0e9)
+        let to = v2(-1.0e9, -1.0e9)
+        for i in ids {
+            let d = v3_sub(m.verts[i].pos, hinge)
+            from = v2(std.f32.min(from.x, v3_dot(d, e1)), std.f32.min(from.y, v3_dot(d, e2)))
+            to = v2(std.f32.max(to.x, v3_dot(d, e1)), std.f32.max(to.y, v3_dot(d, e2)))
+        }
+        box = std.f32.min(box, (to.x - from.x) * (to.y - from.y))
+    }
+    WingShape { hinge, tip, face, long: v3_len(v3_sub(tip, hinge)), thin: hi - lo, pointed: area < 0.84 * box }
 }
 
 const LAY: u64 = 36u64
@@ -501,8 +637,8 @@ priv fn lay_over(mut c: Character, l: u64) {
     let step = std.f32.max(1.0e-4, (if f.round { f.size.y } else { std.f32.min(f.size.x, f.size.y) }) / many * 0.8)
     for t in 0u64..c.mesh.tris.len() / 3u64 {
         let a = c.mesh.verts[c.mesh.tris[t * 3u64].to_u64()]
-        // all that does not hang is body here, with what is on it
-        if a.loose > 0u16 { continue }
+        // all that does not hang is body here, with what is on it; and a robe, for what lies on that
+        if a.loose > 0u16 && (e.kind == LOOSE_SKIRT || a.loose >= AT_THE_END || c.mesh.loose[a.loose.to_u64() - 1u64].kind != LOOSE_SKIRT) { continue }
         let b = c.mesh.verts[c.mesh.tris[t * 3u64 + 1u64].to_u64()].pos
         let d = c.mesh.verts[c.mesh.tris[t * 3u64 + 2u64].to_u64()].pos
         if std.f32.max(a.pos.y, std.f32.max(b.y, d.y)) < lo.y || std.f32.min(a.pos.y, std.f32.min(b.y, d.y)) > hi.y { continue }
@@ -626,15 +762,15 @@ priv fn sits_on(c: Character, root: u64, p: V3) -> bool {
 }
 
 /// Pockets, buttons and trims go along with the cloth they are on.
-priv fn ride_along(mut c: Character) {
+priv fn ride_along(mut c: Character, lies: [bool]) {
     let tall = c.skel.total_h
     let clothes: Vec<u64> = []
-    for i in 0u64..c.mesh.loose.len() { if c.mesh.loose[i].rows.len() > 0u64 { clothes.push(i) } }
+    for i in 0u64..c.mesh.loose.len() { if c.mesh.loose[i].rows.len() > 0u64 && c.mesh.loose[i].kind != LOOSE_WING { clothes.push(i) } }
     if clothes.is_empty() { return }
     let lists: Vec<Vec<u64>> = [[] for _p in 0u64..c.mesh.pieces.len()]
     for i in 0u64..c.mesh.verts.len() { if c.mesh.verts[i].piece > 0u16 && c.mesh.verts[i].loose == 0u16 { lists[c.mesh.verts[i].piece.to_u64() - 1u64].push(i) } }
     for k in 0u64..lists.len() {
-        if lists[k].is_empty() { continue }
+        if lists[k].is_empty() || lies[k] { continue }
         let root = c.mesh.pieces[k].root
         let best: f32 = 1.0e9
         let which = NOTHING.to_u64()
@@ -652,7 +788,7 @@ priv fn ride_along(mut c: Character) {
         let on = asked_of(c.mesh, k)
         if on != NOTHING.to_u64() {
             let tag = tag_of(c.mesh, on)
-            if tag >= AT_THE_END || tag > 0u16 && c.mesh.loose[tag.to_u64() - 1u64].kind == LOOSE_RIDER {
+            if tag >= AT_THE_END || tag > 0u16 && (c.mesh.loose[tag.to_u64() - 1u64].kind == LOOSE_RIDER || c.mesh.loose[tag.to_u64() - 1u64].kind == LOOSE_WING) {
                 tag_all(mut c.mesh, lists[k].view_of(), tag.to_u64())
                 continue
             }

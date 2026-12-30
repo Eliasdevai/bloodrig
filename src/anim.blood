@@ -187,8 +187,25 @@ pub fn pose_of(c: Character, clip: str, u: f32) -> PoseFrame {
 /// The same with all that is loose still.
 pub fn pose_without(c: Character, clip: str, u: f32) -> PoseFrame {
     let pose = if move_named(c, clip) is .Some(m) { eval_move(c, m, u) } else { held_pose(c, clip, u) }
+    if c.still is .Some(s) { from_and_to(c, s, clip, u, mut pose) }
     if c.dodges.len() > 0u64 { step_aside(c, clip, u, mut pose) }
     pose
+}
+
+/// Lets a movement come out of how it stands and end there, so that nothing turns over between two movements in a game.
+priv fn from_and_to(c: Character, s: PoseFrame, clip: str, u: f32, mut pose: PoseFrame) {
+    if loops_in(c, clip) { return }
+    let w = std.f32.max(1.0 - smoothstep(u / 0.16), if clip == "die" || clip == "open" { 0.0 } else { smoothstep((u - 0.84) / 0.16) })
+    if w <= 0.0 { return }
+    for i in 0u64..pose.rots.len() { pose.rots[i] = q_nlerp(pose.rots[i], q_align(pose.rots[i], s.rots[i]), w) }
+    pose.hips = v3_lerp(pose.hips, s.hips, w)
+    if pose.scales.len() > 0u64 && s.scales.len() == pose.scales.len() { for i in 0u64..pose.scales.len() { pose.scales[i] = v3_lerp(pose.scales[i], s.scales[i], w) } }
+    // half way between two that stand, somebody may hang a little
+    let flies = if c.being is .Monster(p) { p.hover > 0.0 || p.thing } else { false }
+    if w < 1.0 && !flies {
+        let low = lowest_point(c.mesh, skin_of(c.skel, pose).view_of())
+        if low < 0.0 || !clip_leaps(c, clip) { pose.hips.y -= low }
+    }
 }
 
 /// A ready-made clip with the hands where they belong.
@@ -252,7 +269,7 @@ pub fn faultless(c: Character) -> bool needs { std.tasks.Tasks } {
 priv fn clip_leaps(c: Character, clip: str) -> bool {
     if move_named(c, clip) is .Some(_) { return true }
     if clip == "cheer" { return true }
-    if c.being is .Monster(p) { return p.gait == .Hop && is_in(clip, "walk|run|attack") }
+    if c.being is .Monster(p) { return p.gait == .Hop && is_in(clip, "walk|run|attack") || aloft(p, clip) }
     false
 }
 
