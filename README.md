@@ -1,24 +1,17 @@
-# bloodrig
-
-**Say what you want, get a rigged, animated 3D game model.**
-
-![A golem of rock with lava in its cracks walks, slams the floor and roars](docs/golem.gif)
-
-https://github.com/user-attachments/assets/ae80c444-19a4-42c3-bf75-8d14fc7150a0
+![bloodrig — say what you want, get a rigged, animated 3D model](https://github.com/user-attachments/assets/9ec5d631-1448-4206-9898-635226f38a06)
 
 ```sh
 bloodrig make "an old wizard with a cauldron on one hand and a long wooden spoon as a staff"
 bloodrig make "the hero in this picture" --ref concept.png
 ```
 
-An AI writes a small recipe in JSON, bloodrig checks it and builds the model: mesh, bones, eight animations, materials. You get a `.glb` for Blender, Godot, Unity or
-Three.js, sprite sheets, or a web page to inspect it in. You can also write the recipe yourself:
+https://github.com/user-attachments/assets/4b30a555-81f1-4592-8454-042ef8c15de2
+
+An AI writes a small recipe in JSON, bloodrig checks it and builds the model: mesh, bones, eight animations, materials. You get a `.glb` for Blender, Godot, Unity or Three.js, sprite sheets, or a web page to inspect it in. You can also write the recipe yourself:
 
 ```json
 { "preset": "orc", "body": { "height": 2.4 }, "look": { "weapon_r": "warhammer", "helmet": "horned" } }
 ```
-
-![Eight models made with bloodrig](docs/figures.jpg)
 
 One program without dependencies. No Blender, no Python, no GPU farm.
 
