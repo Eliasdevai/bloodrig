@@ -2,12 +2,12 @@
 /// Every option list lives here once; `bloodrig schema` writes schema/*.json from the same lists.
 namespace bloodrig
 
-pub const VERSION: str = "0.10.0"
+pub const VERSION: str = "0.11.0"
 pub const SPEC_VERSION: u32 = 1u32
 
 pub const OPT_PRESET: str = "human|dwarf|orc|elf|goblin|chibi|ogre|troll|cyclops|minotaur|werewolf|gnoll|yeti|lizardfolk|dragonborn|kobold|ratfolk|birdfolk|zombie|mummy|vampire|demon|imp|gargoyle|harpy|medusa|centaur|naga|mermaid|drider"
-pub const OPT_STYLE: str = "armored|plate|tunic|suit|robe|skeleton|bare|fur|wrapped"
-pub const OPT_HEAD: str = "human|cyclops|wolf|cat|bear|boar|bull|horse|goat|rat|bat|dragon|lizard|crocodile|snake|toad|turtle|eagle|owl|rooster"
+pub const OPT_STYLE: str = "armored|plate|tunic|suit|robe|skeleton|bare|plain|fur|wrapped"
+pub const OPT_HEAD: str = "human|cyclops|none|wolf|cat|bear|boar|bull|horse|goat|rat|bat|dragon|lizard|crocodile|snake|toad|turtle|eagle|owl|rooster"
 pub const OPT_FEET: str = "boots|paw|hoof|claw"
 pub const OPT_WINGS: str = "none|feather|bat"
 pub const OPT_LOWER: str = "legs|horse|snake|fish|spider"
@@ -493,7 +493,7 @@ priv fn fitting(s: CharacterSpec) -> CharacterSpec fails { SpecError } {
     if two_handed(look.weapon_r) && look.weapon_l != "none" {
         fail SpecError { message: "look.weapon_r '${look.weapon_r}' needs both hands: set weapon_l to none" }
     }
-    if look.head != "human" && look.head != "cyclops" && !is_in(look.helmet, "bare|crown") {
+    if look.head != "human" && look.head != "cyclops" && look.head != "none" && !is_in(look.helmet, "bare|crown") {
         fail SpecError { message: "look.helmet '${look.helmet}' does not fit the head of a ${look.head}: use bare or crown" }
     }
     if look.lower != "legs" && s.body.tail { fail SpecError { message: "body.tail does not go with look.lower '${look.lower}'" } }
@@ -548,6 +548,7 @@ priv fn any_of(raw: RecipeInput) -> CharacterSpec fails { SpecError } {
             hair: color(o.hair, l0.hair)?
         }
     }
+    if raw.look is .Some(o) { leave_out(mut look, o)? }
     b.raise = lower_raise(look.lower)
     let own_r = match raw.look {
         .Some(o) => o.own_weapon ?? false
@@ -567,6 +568,19 @@ priv fn any_of(raw: RecipeInput) -> CharacterSpec fails { SpecError } {
     if own_l && look.hold_l == "usual" { look.hold_l = way_to_hold(parts.view_of()) }
     if own_l && look.hold_l == "tray" { parts = settle(parts.view_of()) }
     CharacterSpec { own_l, style: style_of(raw.style)?, parts, feeling: feeling_of(raw.face)?, moves: moves_of(raw.moves)?, name: raw.name.clone(), rig: raw.rig.clone(), preset, body: b, look, own_r }
+}
+
+/// What a preset brings along does not go on a bare body or where there is no skull. Who asks for it gets an answer.
+priv fn leave_out(mut look: LookSpec, o: LookOverride) fails { SpecError } {
+    if look.mesh_style == "plain" && o.pauldrons is .None { look.pauldrons = "none" }
+    if look.head != "none" { return }
+    for (key, value) in [("hair_style", o.hair_style.clone()), ("beard", o.beard.clone()), ("ears", o.ears.clone())] {
+        if (value ?? "none") != "none" { fail SpecError { message: "look.$key '${value ?? ""}' needs a skull, and look.head is none: make it from parts on head, or choose another head" } }
+    }
+    look.hair_style = "none"
+    look.beard = "none"
+    if o.helmet is .None { look.helmet = "bare" }
+    if o.horns is .None { look.horns = "none" }
 }
 
 priv fn feeling_of(input: Option<FaceInput>) -> Feeling fails { SpecError } {

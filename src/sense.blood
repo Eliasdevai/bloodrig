@@ -280,6 +280,14 @@ priv fn in_the_way(c: Character, p: Posed, clip: str, mut out: Vec<str>) {
         lo = v3(std.f32.min(lo.x, q.x), std.f32.min(lo.y, q.y), std.f32.min(lo.z, q.z))
         hi = v3(std.f32.max(hi.x, q.x), std.f32.max(hi.y, q.y), std.f32.max(hi.z, q.z))
     }
+    if hi.x < lo.x {
+        for i in c.mesh.body_verts..c.mesh.verts.len() {
+            if c.mesh.verts[i].j0.to_u64() != B_HEAD { continue }
+            let q = p.pos[i]
+            lo = v3(std.f32.min(lo.x, q.x), std.f32.min(lo.y, q.y), std.f32.min(lo.z, q.z))
+            hi = v3(std.f32.max(hi.x, q.x), std.f32.max(hi.y, q.y), std.f32.max(hi.z, q.z))
+        }
+    }
     if hi.x < lo.x { return }
     let mid = v3_mul(v3_add(lo, hi), 0.5)
     let r = v3_mul(v3_sub(hi, lo), 0.5 * 0.72)

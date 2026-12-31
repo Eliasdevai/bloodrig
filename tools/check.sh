@@ -22,6 +22,8 @@ $B env RECIPES="$(echo $RECIPES)" bash -euc '
     cmp out/check/$n.glb out/check/again.glb
   done
   ./target/bloodrig check $RECIPES >/dev/null || { ./target/bloodrig check $RECIPES | grep -v "fine$"; exit 1; }
-  ./target/bloodrig build tests/person.json --wear tests/axe.json --glb out/check/worn.glb >/dev/null'
+  ./target/bloodrig build tests/person.json --wear tests/axe.json --glb out/check/worn.glb >/dev/null
+  rm -f out/check/again.glb'
+tools/validate-glb.sh out/check/*.glb
 rm -rf out/check
 echo "all good"

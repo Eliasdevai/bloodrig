@@ -1,0 +1,9 @@
+{
+  "spec": 1,
+  "name": "sylva_starweaver",
+  "preset": "elf",
+  "body": {},
+  "look": {
+    "wings": "feather"
+  }
+}

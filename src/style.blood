@@ -31,6 +31,8 @@ pub struct Style {
     pub glow: f32 = 1.0
     /// how deep the surface of cloth, metal, fur and all else is; 0 = smooth clay
     pub relief: f32 = 1.0
+    /// makes the whole body rugged, for rock, bark and gnarled wood; 0 = smooth
+    pub crag: f32 = 0.0
     /// what fills the cracks of everything that has some, and how much light it gives; below 0 = nothing
     pub crack: Rgb = Rgb { r: 0u8, g: 0u8, b: 0u8 }
     pub crack_glow: f32 = -1.0
@@ -72,6 +74,7 @@ pub struct StyleInput {
     pub ink_color: Option<str> = .None
     pub glow: f32 = 1.0
     pub relief: f32 = 1.0
+    pub crag: f32 = 0.0
     pub crack: Option<str> = .None
     pub crack_glow: Option<f32> = .None
     pub crack_patches: f32 = 0.7
@@ -95,7 +98,7 @@ pub struct StyleNumber {
 }
 
 /// Every number of a style with its reach: the reader, the schema and the guide for an AI all use this list.
-pub const STYLE_NUMBERS: [StyleNumber; 22] = [
+pub const STYLE_NUMBERS: [StyleNumber; 23] = [
     StyleNumber { key: "key", lo: 0.0, hi: 4.0, usual: 1.0, note: "main light" }
     StyleNumber { key: "fill", lo: 0.0, hi: 3.0, usual: 1.0, note: "light from everywhere; 0.3 = dark and dramatic" }
     StyleNumber { key: "rim", lo: 0.0, hi: 6.0, usual: 1.0, note: "light from behind; 3 draws a bright edge" }
@@ -110,6 +113,7 @@ pub const STYLE_NUMBERS: [StyleNumber; 22] = [
     StyleNumber { key: "ink", lo: 0.0, hi: 12.0, usual: 0.0, note: "drawn lines, in pixels of a 512 picture" }
     StyleNumber { key: "glow", lo: 0.0, hi: 4.0, usual: 1.0, note: "light round glowing parts" }
     StyleNumber { key: "relief", lo: 0.0, hi: 2.0, usual: 1.0, note: "threads in cloth, scratches in metal, strands of fur: 0 = smooth clay, 1.5 = very rough" }
+    StyleNumber { key: "crag", lo: 0.0, hi: 2.0, usual: 0.0, note: "makes the whole body rugged, not what the hands hold, for bark, rock or old hide: 0.4 is worn, 1 is craggy (vertical grain on wood)" }
     StyleNumber { key: "crack_glow", lo: 0.0, hi: 6.0, usual: 0.0, note: "light in the cracks of everything; needs crack, their colour" }
     StyleNumber { key: "crack_patches", lo: 0.0, hi: 1.0, usual: 0.7, note: "0 = every crack is filled the same, 1 = in patches, with cold places between" }
     StyleNumber { key: "cavity", lo: 0.0, hi: 1.0, usual: 0.7, note: "how much of cavity_color lies in hollows and seams; needs that colour" }
@@ -121,7 +125,7 @@ pub const STYLE_NUMBERS: [StyleNumber; 22] = [
 ]
 
 pub const STYLE_COLORS: str = "key_color|fill_color|rim_color|ink_color|backdrop|crack|cavity_color"
-pub const STYLE_KEYS: str = "key|fill|rim|key_color|fill_color|rim_color|key_from|metal|gloss|grain|wear|gradient|saturation|contrast|bands|ink|ink_color|glow|relief|crack|crack_glow|crack_patches|cavity_color|cavity|cavity_glow|facets|detail|pixels|levels|backdrop|blend"
+pub const STYLE_KEYS: str = "key|fill|rim|key_color|fill_color|rim_color|key_from|metal|gloss|grain|wear|gradient|saturation|contrast|bands|ink|ink_color|glow|relief|crag|crack|crack_glow|crack_patches|cavity_color|cavity|cavity_glow|facets|detail|pixels|levels|backdrop|blend"
 
 priv fn style_number(key: str, v: f32) -> f32 fails { SpecError } {
     for n in STYLE_NUMBERS {
@@ -144,7 +148,7 @@ pub fn style_of(input: Option<StyleInput>) -> Style fails { SpecError } {
         key_color: maybe_color(q.key_color)?, fill_color: maybe_color(q.fill_color)?, rim_color: maybe_color(q.rim_color)?
         metal: style_number("metal", q.metal)?, gloss: style_number("gloss", q.gloss)?, grain: style_number("grain", q.grain)?, wear: style_number("wear", q.wear)?
         gradient: style_number("gradient", q.gradient)?, saturation: style_number("saturation", q.saturation)?, contrast: style_number("contrast", q.contrast)?
-        bands: style_number("bands", q.bands)?, ink: style_number("ink", q.ink)?, glow: style_number("glow", q.glow)?, relief: style_number("relief", q.relief)?
+        bands: style_number("bands", q.bands)?, ink: style_number("ink", q.ink)?, glow: style_number("glow", q.glow)?, relief: style_number("relief", q.relief)?, crag: style_number("crag", q.crag)?
         crack_patches: style_number("crack_patches", q.crack_patches)?
         facets: q.facets, detail: style_number("detail", q.detail)?, pixels: style_number("pixels", q.pixels)?, levels: style_number("levels", q.levels)?
         backdrop: maybe_color(q.backdrop)?

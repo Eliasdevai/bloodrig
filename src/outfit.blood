@@ -247,7 +247,7 @@ priv fn put_on(mut spec: CharacterSpec, at: u64, text: str) fails { SpecError } 
 /// The head has to know what is on it, and a beast takes no helmet but a crown.
 priv fn settle_head(mut spec: CharacterSpec) {
     let h = slot_index("head")
-    let beast = spec.look.head != "human" && spec.look.head != "cyclops"
+    let beast = spec.look.head != "human" && spec.look.head != "cyclops" && spec.look.head != "none"
     if beast && !is_in(spec.look.helmet, "bare|crown") { bare_slot(mut spec, slot_index("helmet")) }
     spec.pieces[h].look.helmet = spec.look.helmet.clone()
 }

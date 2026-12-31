@@ -1,0 +1,47 @@
+{
+ "spec": 1,
+ "kind": "outfit",
+ "name": "patchwork_champion",
+ "base": {
+  "preset": "human"
+ },
+ "wear": {
+  "head": {
+   "preset": "lizardfolk"
+  },
+  "torso": {
+   "look": {
+    "mesh_style": "plate",
+    "metal": "#B07C34",
+    "trim": "#F2C25A",
+    "secondary": "#1E242E",
+    "glow": "#38DCFF",
+    "runes": true
+   }
+  },
+  "arms": {
+   "preset": "orc"
+  },
+  "legs": {
+   "preset": "centaur"
+  },
+  "back": {
+   "preset": "demon",
+   "look": {
+    "cape": false
+   }
+  },
+  "main": {
+   "look": {
+    "weapon_r": "spear",
+    "metal": "#5A8AD0",
+    "runes": true
+   }
+  },
+  "off": {
+   "look": {
+    "weapon_l": "round_shield"
+   }
+  }
+ }
+}

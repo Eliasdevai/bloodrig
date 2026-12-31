@@ -1,0 +1,743 @@
+{
+ "spec": 1,
+ "kind": "creature",
+ "hide": "scales",
+ "name": "storm_dragon",
+ "height": 6.0,
+ "gait": "fly",
+ "hover": 1.2,
+ "strike": "bite",
+ "soft": 0.35,
+ "eyes": "glow",
+ "primary": "#2E3446",
+ "secondary": "#4C566C",
+ "trim": "#E6F6FF",
+ "glow": "#9FF2FF",
+ "style": {
+  "key": 1.1,
+  "key_color": "#C8D8FF",
+  "fill": 0.4,
+  "rim": 3.6,
+  "rim_color": "#8FE0FF",
+  "gloss": 0.6,
+  "grain": 0.2,
+  "contrast": 1.2,
+  "saturation": 0.85,
+  "glow": 2.3,
+  "blend": 0.85,
+  "backdrop": "#26303F"
+ },
+ "parts": [
+  {
+   "role": "body",
+   "name": "torso",
+   "shape": "tube",
+   "points": [
+    [
+     0,
+     1.5,
+     -1.3
+    ],
+    [
+     0,
+     1.6,
+     -0.7
+    ],
+    [
+     0,
+     1.7,
+     0
+    ],
+    [
+     0,
+     1.75,
+     0.6
+    ],
+    [
+     0,
+     1.8,
+     1.0
+    ]
+   ],
+   "radii": [
+    0.28,
+    0.58,
+    0.68,
+    0.58,
+    0.36
+   ],
+   "color": "primary",
+   "stuff": "matte"
+  },
+  {
+   "shape": "tube",
+   "points": [
+    [
+     0,
+     1.25,
+     -0.9
+    ],
+    [
+     0,
+     1.15,
+     0
+    ],
+    [
+     0,
+     1.3,
+     0.8
+    ]
+   ],
+   "radii": [
+    0.25,
+    0.42,
+    0.25
+   ],
+   "color": "#1C2030",
+   "stuff": "matte"
+  },
+  {
+   "shape": "ball",
+   "at": [
+    0,
+    1.75,
+    -0.1
+   ],
+   "size": [
+    0.34,
+    0.27,
+    0.32
+   ],
+   "scatter": [
+    0.5,
+    0.32,
+    1.0
+   ],
+   "count": 14,
+   "jitter": 0.7,
+   "color": "secondary",
+   "stuff": "matte"
+  },
+  {
+   "shape": "ball",
+   "at": [
+    0,
+    1.25,
+    -0.3
+   ],
+   "size": [
+    0.28,
+    0.2,
+    0.28
+   ],
+   "scatter": [
+    0.45,
+    0.12,
+    0.9
+   ],
+   "count": 8,
+   "jitter": 0.7,
+   "color": "#1C2030",
+   "stuff": "matte"
+  },
+  {
+   "role": "neck",
+   "shape": "tube",
+   "points": [
+    [
+     0,
+     1.85,
+     0.85
+    ],
+    [
+     0,
+     2.2,
+     1.35
+    ],
+    [
+     0,
+     2.5,
+     1.7
+    ]
+   ],
+   "radii": [
+    0.36,
+    0.27,
+    0.23
+   ],
+   "color": "primary",
+   "stuff": "matte"
+  },
+  {
+   "shape": "ball",
+   "at": [
+    0,
+    2.2,
+    1.3
+   ],
+   "size": [
+    0.2,
+    0.16,
+    0.2
+   ],
+   "scatter": [
+    0.12,
+    0.25,
+    0.25
+   ],
+   "count": 5,
+   "jitter": 0.6,
+   "color": "secondary",
+   "stuff": "matte"
+  },
+  {
+   "role": "head",
+   "name": "head",
+   "face": "dragon",
+   "at": [
+    0,
+    2.5,
+    1.75
+   ],
+   "size": [
+    0.65
+   ],
+   "color": "primary"
+  },
+  {
+   "on": "head",
+   "shape": "tube",
+   "points": [
+    [
+     0.15,
+     2.72,
+     1.65
+    ],
+    [
+     0.32,
+     2.95,
+     1.35
+    ],
+    [
+     0.38,
+     3.05,
+     0.95
+    ]
+   ],
+   "radii": [
+    0.08,
+    0.045,
+    0.005
+   ],
+   "color": "trim",
+   "stuff": "bone",
+   "mirror": true
+  },
+  {
+   "on": "head",
+   "shape": "tube",
+   "points": [
+    [
+     0.22,
+     2.62,
+     1.75
+    ],
+    [
+     0.45,
+     2.72,
+     1.55
+    ],
+    [
+     0.55,
+     2.7,
+     1.3
+    ]
+   ],
+   "radii": [
+    0.05,
+    0.03,
+    0.004
+   ],
+   "color": "trim",
+   "stuff": "bone",
+   "mirror": true
+  },
+  {
+   "role": "arm",
+   "name": "fore",
+   "shape": "tube",
+   "points": [
+    [
+     0.38,
+     1.55,
+     0.6
+    ],
+    [
+     0.62,
+     1.1,
+     0.85
+    ],
+    [
+     0.5,
+     0.75,
+     1.2
+    ]
+   ],
+   "radii": [
+    0.18,
+    0.12,
+    0.08
+   ],
+   "foot": "claw",
+   "color": "primary",
+   "stuff": "matte"
+  },
+  {
+   "role": "leg",
+   "name": "hind",
+   "shape": "tube",
+   "points": [
+    [
+     0.38,
+     1.45,
+     -0.6
+    ],
+    [
+     0.62,
+     1.0,
+     -0.25
+    ],
+    [
+     0.5,
+     0.55,
+     -0.6
+    ]
+   ],
+   "radii": [
+    0.24,
+    0.15,
+    0.09
+   ],
+   "foot": "claw",
+   "color": "primary",
+   "stuff": "matte"
+  },
+  {
+   "role": "wing",
+   "name": "wing",
+   "shape": "sheet",
+   "points": [
+    [
+     0.45,
+     2.0,
+     0.3
+    ],
+    [
+     3.7,
+     3.5,
+     -0.2
+    ],
+    [
+     3.0,
+     1.3,
+     -1.3
+    ],
+    [
+     0.4,
+     1.8,
+     -0.9
+    ]
+   ],
+   "sag": 0.3,
+   "color": "#BFE9FF",
+   "stuff": "matte"
+  },
+  {
+   "on": "wing",
+   "shape": "tube",
+   "points": [
+    [
+     0.45,
+     2.0,
+     0.3
+    ],
+    [
+     2.0,
+     2.95,
+     0.1
+    ],
+    [
+     3.7,
+     3.5,
+     -0.2
+    ]
+   ],
+   "radii": [
+    0.15,
+    0.08,
+    0.02
+   ],
+   "color": "primary",
+   "stuff": "matte",
+   "mirror": true
+  },
+  {
+   "on": "wing",
+   "shape": "tube",
+   "points": [
+    [
+     0.6,
+     2.0,
+     0.15
+    ],
+    [
+     1.4,
+     2.55,
+     -0.05
+    ],
+    [
+     1.9,
+     2.25,
+     -0.15
+    ],
+    [
+     2.7,
+     3.0,
+     -0.2
+    ],
+    [
+     3.5,
+     3.35,
+     -0.22
+    ]
+   ],
+   "radii": [
+    0.06,
+    0.045,
+    0.04,
+    0.025,
+    0.008
+   ],
+   "color": "glow",
+   "stuff": "glow",
+   "mirror": true
+  },
+  {
+   "on": "wing",
+   "shape": "tube",
+   "points": [
+    [
+     1.9,
+     2.25,
+     -0.15
+    ],
+    [
+     2.2,
+     1.85,
+     -0.6
+    ],
+    [
+     2.75,
+     1.7,
+     -0.85
+    ],
+    [
+     2.95,
+     1.4,
+     -1.2
+    ]
+   ],
+   "radii": [
+    0.04,
+    0.03,
+    0.02,
+    0.006
+   ],
+   "color": "glow",
+   "stuff": "glow",
+   "mirror": true
+  },
+  {
+   "on": "wing",
+   "shape": "tube",
+   "points": [
+    [
+     1.0,
+     2.3,
+     -0.05
+    ],
+    [
+     1.2,
+     1.95,
+     -0.45
+    ],
+    [
+     0.9,
+     1.85,
+     -0.8
+    ]
+   ],
+   "radii": [
+    0.03,
+    0.02,
+    0.005
+   ],
+   "color": "trim",
+   "stuff": "glow",
+   "mirror": true
+  },
+  {
+   "role": "tail",
+   "name": "tail",
+   "shape": "tube",
+   "points": [
+    [
+     0,
+     1.5,
+     -1.15
+    ],
+    [
+     0,
+     1.4,
+     -2.2
+    ],
+    [
+     0,
+     1.6,
+     -3.2
+    ],
+    [
+     0,
+     1.95,
+     -4.0
+    ]
+   ],
+   "radii": [
+    0.32,
+    0.2,
+    0.12,
+    0.03
+   ],
+   "swing": 1.2,
+   "color": "primary",
+   "stuff": "matte"
+  },
+  {
+   "on": "tail",
+   "shape": "ball",
+   "at": [
+    0,
+    1.45,
+    -2.0
+   ],
+   "size": [
+    0.18,
+    0.15,
+    0.2
+   ],
+   "scatter": [
+    0.12,
+    0.12,
+    0.8
+   ],
+   "count": 5,
+   "jitter": 0.6,
+   "color": "secondary",
+   "stuff": "matte"
+  },
+  {
+   "on": "tail",
+   "shape": "tube",
+   "points": [
+    [
+     0,
+     1.95,
+     -3.95
+    ],
+    [
+     0.15,
+     2.25,
+     -4.2
+    ],
+    [
+     -0.1,
+     2.4,
+     -4.35
+    ],
+    [
+     0.05,
+     2.75,
+     -4.6
+    ]
+   ],
+   "radii": [
+    0.06,
+    0.045,
+    0.03,
+    0.005
+   ],
+   "color": "glow",
+   "stuff": "glow"
+  },
+  {
+   "shape": "tube",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     0,
+     0.34,
+     -0.16
+    ]
+   ],
+   "radii": [
+    0.09,
+    0.004
+   ],
+   "at": [
+    0,
+    2.3,
+    0.7
+   ],
+   "count": 7,
+   "step": [
+    0,
+    -0.07,
+    -0.38
+   ],
+   "grow": 0.9,
+   "color": "trim",
+   "stuff": "bone"
+  },
+  {
+   "shape": "tube",
+   "points": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     0.08,
+     0.12,
+     0
+    ],
+    [
+     -0.04,
+     0.22,
+     0.03
+    ],
+    [
+     0.05,
+     0.34,
+     0
+    ]
+   ],
+   "radii": [
+    0.025,
+    0.004
+   ],
+   "at": [
+    0,
+    1.7,
+    -0.1
+   ],
+   "scatter": [
+    0.7,
+    0.45,
+    1.2
+   ],
+   "count": 6,
+   "jitter": 0.9,
+   "color": "glow",
+   "stuff": "glow"
+  }
+ ],
+ "moves": [
+  {
+   "name": "roar",
+   "seconds": 2.0,
+   "loops": false,
+   "base": "stand",
+   "keys": [
+    {
+     "at": 0
+    },
+    {
+     "at": 0.3,
+     "turn": {
+      "body": [
+       12,
+       0,
+       0
+      ],
+      "chest": [
+       10,
+       0,
+       0
+      ],
+      "head": [
+       15,
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "at": 0.5,
+     "turn": {
+      "body": [
+       -14,
+       0,
+       0
+      ],
+      "chest": [
+       -18,
+       0,
+       0
+      ],
+      "head": [
+       -30,
+       0,
+       0
+      ]
+     },
+     "face": {
+      "open": 1,
+      "anger": 1
+     }
+    },
+    {
+     "at": 0.8,
+     "turn": {
+      "body": [
+       -14,
+       0,
+       0
+      ],
+      "chest": [
+       -18,
+       0,
+       0
+      ],
+      "head": [
+       -30,
+       0,
+       0
+      ]
+     },
+     "face": {
+      "open": 1,
+      "anger": 1
+     }
+    },
+    {
+     "at": 1
+    }
+   ]
+  }
+ ]
+}

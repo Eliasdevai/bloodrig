@@ -27,7 +27,7 @@ pub fn add_extras(spec: CharacterSpec, mut skel: Skeleton, mut mesh: CharMesh) -
     }
     in_colours(mut c, from, mut mesh, look_in(spec, "back"))
     from = c.m.verts.len()
-    if l.head != "human" && l.head != "cyclops" { beast_face(mut c, spec, skel) }
+    if l.head != "human" && l.head != "cyclops" && l.head != "none" { beast_face(mut c, spec, skel) }
     if l.hair_style == "snakes" && l.helmet == "bare" { snake_hair(mut c, spec, s) }
     in_colours(mut c, from, mut mesh, look_in(spec, "head"))
     let p = graft(mut skel, mut mesh, c)

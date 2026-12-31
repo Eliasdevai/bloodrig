@@ -35,6 +35,7 @@ Do not use `bloodrig make` yourself: that starts another AI to write the recipe,
 | a spell, blow or trap | `skill`: build it with `bloodrig skill my.json --glb my.glb --sheet my.png` |
 
 ## What goes wrong most
+- **Non-humanoid heads & elemental/organic bodies.** Do not try to hide the round human skull or cloth suit under stacked parts. Use `look.head: "none"` to sculpt any custom head shape on `head` (flared tree-stump, robot, alien, pumpkin, crystal), `look.mesh_style: "plain"` with `look.hide` (`wood`, `stone`, `slime`, `metal`, `scales`, etc.) for a clean bare body with no belt/loincloth/shoes, and `style.crag` (0.3..1.0) for rugged bark or stone across the whole body.
 - **Arms.** Leave them alone in an `idle` of your own. `look.hold` and `look.hold_l` place the hands; `tray` is the open palm. Guessed degrees look forced.
 - **Too plain.** A likeness of a picture takes 50 to 120 parts, not five.
 - **Too much glow.** A few small parts, never a whole body.

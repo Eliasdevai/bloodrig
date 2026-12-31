@@ -1,0 +1,17 @@
+{
+  "spec": 1,
+  "name": "ember_wizard",
+  "preset": "chibi",
+  "look": {
+    "mesh_style": "robe",
+    "helmet": "wizard_hat",
+    "pauldrons": "none",
+    "cape": true,
+    "weapon_r": "staff",
+    "weapon_l": "spellbook",
+    "primary": "#B02830",
+    "cloth": "#C83038",
+    "hair": "#3A3034",
+    "glow": "#8CF070"
+  }
+}

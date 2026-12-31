@@ -213,8 +213,9 @@ priv fn finished(move c0: Character) -> Character needs { std.tasks.Tasks } fail
     clear_wrist(mut c)
     find_wings(mut c)
     loosen(mut c)?
-    c.mesh.all_over = Finish { crack: linear_of(c.style.crack), crack_glow: c.style.crack_glow }
-    roughen(mut c.mesh, c.skel.total_h)
+    c.mesh.all_over = Finish { crack: linear_of(c.style.crack), crack_glow: c.style.crack_glow, crag: c.style.crag }
+    let held: Vec<u64> = if c.being is .Person { .. } { [B_HANDSLOT_L, B_HANDSLOT_R] } else { [] }
+    roughen(mut c.mesh, c.skel.total_h, held.view_of())
     steady_arms(mut c)
     tame_down(mut c)
     // first how it stands, then how everything comes out of that, then who makes room for whom on the way

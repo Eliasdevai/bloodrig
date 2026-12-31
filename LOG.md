@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.0 — 2026-12-31
+
+- `look.mesh_style` `plain`: a bare body of its hide alone, for treefolk, golems, statues, robots.
+- `look.head` `none`: no ready-made skull, so any head can be built from parts and still moves along. Helmets and horns can go on it, or be empty: living armour.
+- `style.crag`: the whole body rugged, with a grain in wood; what the hands hold stays as it is. Rugged wood of a part has that grain too.
+- The studio and the mixer are a page to try in the browser: `index.html`, with 26 recipes, and a slider for `crag`.
+- `tools/validate-glb.sh`: `check.sh` runs the glTF-Validator of Khronos when it is there.
+- License: AGPL-3.0 since 2026-12-30, with an exception for all that bloodrig makes (`LICENSE-EXCEPTION`).
+
 ## 0.10.0 — 2026-12-30
 
 - Creatures go no further than their own body allows: `src/tame.blood` looks at every movement with the real shape and shortens steps, passes paws beside each other,

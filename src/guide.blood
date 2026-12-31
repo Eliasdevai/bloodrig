@@ -42,8 +42,11 @@ A slender figure: head_scale 0.5, waist_width 0.6, shoulder_width 0.85, chest_de
 `body`, factors (1 = a stocky toy with a big head; height in metres, hunch in radians): ${body}tail true/false.
 `look`:
   head: ${listed(OPT_HEAD)}
+    none = no ready-made skull at all: build any head shape from parts on head (tree-stump heads, robots, aliens, pumpkins, crystals, masks) while keeping the humanoid body and animations.
+    Hair, beard and ears need a skull, so make those from parts too; a helmet, crown or horns can still go on (an empty warhelm on plate = living armour)
   mesh_style (what the body wears): ${listed(OPT_STYLE)}
-    suit = tight to the body with bare arms and slippers: dancers, acrobats, heroes in tights; the others are bulky
+    suit = tight to the body with bare arms and slippers: dancers, acrobats, heroes in tights
+    plain = bare body of hide alone, with no clothes, belt, loincloth, bracers, shoulder pieces or shoes: for treefolk, golems, elementals, statues, symbiotes, robots and aliens; pair with hide and style.crag when the body is bark, rock or rough hide
   helmet: ${listed(OPT_HELMET)} (a beast head takes only bare or crown)
   hair_style: ${listed(OPT_HAIR)}; beard: ${listed(OPT_BEARD)}; ears: ${listed(OPT_EARS)}; eyes: ${listed(OPT_EYES)}
   horns: ${listed(OPT_HORNS)}; pauldrons: ${listed(OPT_PAULDRONS)}; feet: ${listed(OPT_FEET)}; wings: ${listed(OPT_WINGS)}
@@ -137,7 +140,7 @@ Colours for the swatches: ${listed(FREE_COLORS)}.
 All parts share one space: the whole body stands in it as you would draw it, looking along +Z. Give the numbers of the finished body.
 Each part has a `role`; bones and movement follow from it by themselves:
   body: the trunk. The first one carries everything; a line of 3 or more points gets a chest that bends. More bodies (a belly, a thorax) get their own joint.
-  neck: tube from the body to the head. head: a ball or tube, or `face` (${listed(OPT_HEAD.replace("human|cyclops|", ""))}) with `at` = where the neck ends and `size` [k], k about 0.5 to 0.8 of the body's length.
+  neck: tube from the body to the head. head: a ball or tube, or `face` (${listed(OPT_HEAD.replace("human|cyclops|none|", ""))}) with `at` = where the neck ends and `size` [k], k about 0.5 to 0.8 of the body's length.
   jaw: opens when it bites; `pivot` = its hinge. eye: `at`, `size`; closes by itself. color white gets a pupil, stuff glow is a lit eye.
   leg: tube with 3 points: hip, knee, ankle (a 4th is a toe). The knee bends the way you draw it. `foot`: ${listed(OPT_FOOT)}. End an ankle at about y 0.09 when it has a foot, else at the floor. Both sides by itself.
   arm: shoulder, elbow, hand; strikes. beam: light that is only there when it attacks, with strike beam: a tube of stuff glow from where it comes out to where it ends (the ray of a UFO, eyes that burn, breath). tail: tail, tentacle, long ear, anything that swings; `swing` 0..3 = how much.

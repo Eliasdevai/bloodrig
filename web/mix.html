@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>bloodrig: put somebody together</title>
+<meta name="description" content="Swap the head, arms, legs and gear of a 3D character in your browser. Every figure is built on your own device.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 3c5 8 9 12 9 17a9 9 0 0 1-18 0c0-5 4-9 9-17z' fill='%23961f22'/%3E%3C/svg%3E">
+<style>
+:root { --paper: #ece2cc; --deep: #dccfb2; --ink: #2b2320; --soft: #5d4d42; --blood: #961f22; --line: #8c7a64 }
+* { box-sizing: border-box }
+body { margin: 0; min-height: 100dvh; background: radial-gradient(circle at 50% 42%, #f5eddb, var(--paper) 45%, var(--deep)); color: var(--ink); font: 17px/1.45 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif }
+main { max-width: 1240px; margin: auto; padding: max(18px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)) }
+header { text-align: center }
+h1 { margin: 0; font-size: clamp(27px, 5vw, 44px); font-weight: 600; line-height: 1.1; letter-spacing: -.01em }
+header p { margin: 6px auto 0; max-width: 56ch; color: var(--soft) }
+.plate { position: relative; display: grid; gap: 10px 14px; grid-template-columns: minmax(0, 1fr) }
+.stage { position: sticky; top: 0; z-index: 1; height: min(46dvh, 84vw, 460px); min-width: 0; background: linear-gradient(var(--paper) 94%, #ece2cc00) }
+.stage canvas { width: 100%; height: 100%; display: block; touch-action: pan-y; cursor: grab }
+.stage output { position: absolute; inset: auto 0 0; text-align: center; font-style: italic; color: var(--soft); min-height: 1.5em }
+.stage output.bad { color: var(--blood) }
+.side { display: grid; gap: 10px; min-width: 0; align-content: space-around }
+.slot { min-width: 0; margin: 0; padding: 0; border: 0 }
+.slot label { display: block; font-style: italic; color: var(--blood); font-size: 16px }
+.pick { display: flex; border: 1px solid var(--line); border-radius: 3px; background: #f7f0e0 }
+.pick select, .pick button { min-height: 44px; border: 0; background: none; color: inherit; font: inherit }
+.pick select { flex: 1; min-width: 0; max-width: 100%; padding: 0 2px; text-align: center; text-align-last: center; appearance: none; cursor: pointer }
+.pick button { width: 44px; flex: none; cursor: pointer; font-size: 20px }
+.pick button:hover, .pick select:hover { background: var(--deep) }
+:focus-visible { outline: 3px solid var(--blood); outline-offset: 1px }
+#lines { display: none }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 16px }
+.bar button { min-height: 44px; padding: 4px 16px; border: 1px solid var(--line); border-radius: 3px; background: none; color: var(--ink); font: inherit; cursor: pointer }
+.bar button:hover { background: var(--deep) }
+.bar button[aria-pressed=true] { border-color: var(--ink); background: var(--ink); color: var(--paper) }
+.bar .main { background: var(--blood); border-color: var(--blood); color: #fff }
+.bar .main:hover { background: #741417 }
+footer { margin-top: 22px; text-align: center; color: var(--soft); font-size: 16px }
+@media (min-width: 560px) and (max-width: 899px) { .side { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+@media (min-width: 900px) {
+  .plate { grid-template-columns: 250px minmax(0, 1fr) 250px; margin-top: 10px }
+  .stage { position: relative; height: min(66dvh, 640px); grid-column: 2; grid-row: 1; background: none }
+  .side { grid-row: 1 }
+  #lines { display: block; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+  #lines path { fill: none; stroke: var(--line); stroke-width: 1 }
+  #lines circle { fill: var(--blood) }
+}
+</style>
+<main>
+  <header>
+    <h1>Put somebody together</h1>
+    <p>Ten places, any piece in each of them. Your own device makes the mesh, the bones and the movements.</p>
+  </header>
+  <div class="plate">
+    <div class="stage"><canvas aria-label="The figure you put together" role="img"></canvas><output aria-live="polite">Waking up…</output></div>
+    <div class="side" id="left"></div>
+    <div class="side" id="right"></div>
+    <svg id="lines" aria-hidden="true"></svg>
+  </div>
+  <div class="bar" id="clips" role="group" aria-label="Movement"></div>
+  <div class="bar">
+    <button class="main" id="dice">Surprise me</button>
+    <button id="glb">Download .glb</button>
+    <button id="copy">Copy recipe</button>
+  </div>
+  <footer>Made with bloodrig, written in Blood. The .glb opens in Blender, Godot, Unity and Three.js.</footer>
+</main>
+<script type="module">
+import { load, moments } from './bloodrig.js'
+import { createArtist, warmUp } from './artist.js'
+
+const nice = (s) => s.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())
+const of = (preset, look, more) => ({ preset, ...(look && { look }), ...more })
+const presets = (names) => Object.fromEntries(names.split(' ').map((n) => [nice(n), of(n)]))
+const bones = of('human', { mesh_style: 'skeleton', skin: '#E8DCC0', eyes: 'glow', glow: '#7CF0C0', hair_style: 'none' })
+const steel = { metal: '#8E9BAA', trim: '#D9B35A', secondary: '#2A303A' }
+const sun = { metal: '#B07C34', trim: '#F2C25A', secondary: '#1E242E', glow: '#38DCFF', runes: true }
+const plates = { 'Steel plate': of('human', { mesh_style: 'plate', ...steel }), 'Rune plate': of('human', { mesh_style: 'plate', ...sun }) }
+const some = 'dwarf orc elf goblin ogre troll minotaur werewolf yeti lizardfolk dragonborn zombie mummy vampire demon gargoyle'
+const hold = (side, names, metal) => Object.fromEntries(names.split(' ').map((n) => [nice(n), of('human', { [side]: n, ...metal })]))
+
+const PIECES = {
+  head: { Human: of('human'), Skeleton: bones, ...presets('dwarf orc elf goblin cyclops minotaur werewolf gnoll yeti lizardfolk dragonborn kobold ratfolk birdfolk zombie vampire demon imp gargoyle medusa') },
+  torso: { Human: of('human'), Skeleton: bones, ...plates, ...presets(some) },
+  arms: { Human: of('human'), Skeleton: bones, ...plates, ...presets(some) },
+  legs: { Human: of('human'), Skeleton: bones, ...plates, ...presets(some + ' centaur naga mermaid drider') },
+  helmet: {
+    Nothing: 'none', Horned: of('human', { helmet: 'horned' }), 'Great helm': of('human', { helmet: 'greathelm' }), 'War helm': of('human', { helmet: 'warhelm', ...sun }),
+    Crown: of('human', { helmet: 'crown' }), Hood: of('human', { helmet: 'hood', cloth: '#3E5A48' }), 'Wizard hat': of('human', { helmet: 'wizard_hat', cloth: '#5A3E8A' }), 'Bull horns': of('human', { helmet: 'bare', horns: 'bull' }),
+  },
+  shoulders: { Nothing: 'none', Light: of('human', { pauldrons: 'light' }), Heavy: of('human', { pauldrons: 'heavy', ...steel }), Runes: of('human', { mesh_style: 'plate', pauldrons: 'heavy', ...sun }), Spiked: of('orc') },
+  back: {
+    Nothing: 'none', Cape: of('human', { cape: true }), 'Torn cape': of('human', { cape: true, torn: true, cloth: '#3A3448' }), 'High collar': of('vampire'),
+    'Bat wings': of('demon', { cape: false }), 'Feather wings': of('human', { wings: 'feather', primary: '#E8E4DA', secondary: '#C8A86A' }),
+  },
+  main: {
+    Nothing: 'none', ...hold('weapon_r', 'sword greatsword dagger warhammer battleaxe spear', steel), 'Rune blade': of('human', { weapon_r: 'sword', ...sun, metal: '#5A8AD0' }),
+    ...hold('weapon_r', 'staff wand bow'),
+  },
+  off: { Nothing: 'none', ...hold('weapon_l', 'kite_shield round_shield buckler sword dagger spellbook lantern', steel) },
+  charm: {
+    Nothing: 'none',
+    'Blood drop': { parts: [
+      { on: 'chest', slot: 'charm', shape: 'tube', points: [[-0.17, 0.16, 0.24], [-0.1, 0.02, 0.36], [0, -0.05, 0.385]], radii: [0.014], color: '#D9B35A', stuff: 'trim', mirror: true },
+      { on: 'chest', slot: 'charm', shape: 'ball', at: [0, -0.11, 0.39], size: [0.05, 0.065, 0.035], color: '#E0262C', stuff: 'glow' }] },
+    Quiver: { parts: [
+      { on: 'chest', slot: 'charm', shape: 'tube', points: [[0.14, -0.3, -0.38], [-0.14, 0.3, -0.42]], radii: [0.09], color: '#7A4A2A' },
+      { on: 'chest', slot: 'charm', shape: 'tube', points: [[-0.13, 0.26, -0.42], [-0.21, 0.46, -0.43]], radii: [0.016], color: '#E8DCC0', count: 3, step: [0.035, 0.012, 0.03] }] },
+  },
+}
+const NAMES = { head: 'Head', torso: 'Body', arms: 'Arms', legs: 'Legs', helmet: 'On the head', shoulders: 'Shoulders', back: 'Back', main: 'Right hand', off: 'Left hand', charm: 'Extra' }
+// where the line of a slot ends: across from the middle and up from the feet, in heights of the figure
+const SPOTS = { helmet: [-.08, .93], head: [-.12, .7], shoulders: [-.17, .47], main: [-.2, .27], legs: [-.09, .07], back: [.14, .5], torso: [.05, .38], charm: [.02, .45], arms: [.19, .36], off: [.21, .26] }
+const SIDES = { left: ['helmet', 'head', 'shoulders', 'main', 'legs'], right: ['back', 'charm', 'torso', 'arms', 'off'] }
+const BOTH = ['Greatsword', 'Battleaxe', 'Bow']
+const CLIPS = { idle: 24, walk: 24, attack: 32, cast: 32, hit: 12, die: 24, cheer: 32 }
+
+const $ = (q) => document.querySelector(q)
+const canvas = $('canvas'), say = $('output'), calm = matchMedia('(prefers-reduced-motion: reduce)')
+const chosen = { head: 'Elf', torso: 'Rune plate', arms: 'Orc', legs: 'Minotaur', helmet: 'Nothing', shoulders: 'Runes', back: 'Bat wings', main: 'Rune blade', off: 'Lantern', charm: 'Nothing' }
+try { for (const [k, v] of new URLSearchParams(location.hash.slice(1))) if (PIECES[k]?.[v]) chosen[k] = v } catch {}
+
+for (const [side, slots] of Object.entries(SIDES)) for (const slot of slots) {
+  const box = document.createElement('div')
+  box.className = 'slot'
+  box.innerHTML = `<label for="${slot}">${NAMES[slot]}</label><div class="pick"><button aria-label="${NAMES[slot]}: one back">‹</button><select id="${slot}"></select><button aria-label="${NAMES[slot]}: one on">›</button></div>`
+  const pick = box.querySelector('select')
+  for (const n of Object.keys(PIECES[slot])) pick.add(new Option(n))
+  pick.value = chosen[slot]
+  pick.onchange = () => { choose(slot, pick.value) }
+  box.querySelectorAll('button').forEach((b, i) => {
+    b.onclick = () => {
+      pick.selectedIndex = (pick.selectedIndex + (i ? 1 : -1) + pick.length) % pick.length
+      choose(slot, pick.value)
+    }
+  })
+  $('#' + side).append(box)
+}
+
+function choose(slot, piece) {
+  chosen[slot] = piece
+  // one of two hands has to give way
+  if (slot === 'main' && BOTH.includes(piece)) chosen.off = 'Nothing'
+  if (slot === 'off' && piece !== 'Nothing' && BOTH.includes(chosen.main)) chosen.main = 'Sword'
+  for (const s in chosen) $('#' + s).value = chosen[s]
+  history.replaceState(null, '', '#' + new URLSearchParams(chosen))
+  make()
+}
+
+function recipe() {
+  const wear = {}
+  for (const s in chosen) wear[s] = PIECES[s][chosen[s]]
+  return { spec: 1, kind: 'outfit', name: 'somebody', wear }
+}
+
+const FALL = 12 * Math.PI / 180
+const spans = {}
+let many = 0
+for (const c in CLIPS) { spans[c] = [many, many + CLIPS[c]]; many += CLIPS[c] }
+const all = moments(CLIPS)
+
+let rig, artist, figure, clip = 'idle', from = 0, yaw = 30, zoom = 0, dense = Math.min(2, devicePixelRatio || 1)
+function make() {
+  const start = performance.now()
+  try {
+    const next = artist.load(rig.figure(recipe(), all))
+    figure?.drop()
+    figure = next
+    say.className = ''
+    say.textContent = `Built here in ${Math.max(1, Math.round(performance.now() - start))} ms. Drag to turn.`
+    draw(performance.now())
+    lines()
+  } catch (e) {
+    say.className = 'bad'
+    say.textContent = e.message
+  }
+}
+
+let foot = { x: 0, y: 0 }
+function draw(now) {
+  const w = Math.round(canvas.clientWidth * dense), h = Math.round(canvas.clientHeight * dense)
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; zoom = 0 }
+  const [a, b] = spans[clip], n = b - a, { seconds, loop } = figure.index.clips[clip]
+  const room = h - 34 * dense, r = figure.reach_ ??= {}
+  const { across, up, floor } = r[clip] ??= figure.reach(a, b)
+  const fit = Math.min(room * .96 / (up * Math.cos(FALL) + (across * .5 + floor) * Math.sin(FALL)), w * .49 / across, h * .5 / figure.index.height * 1.35)
+  zoom = zoom ? zoom + (fit - zoom) * .12 : fit
+  foot = { x: w / 2, y: room - floor * Math.sin(FALL) * zoom }
+  let t = calm.matches && loop ? 0 : (now - from) / 1000 / seconds
+  t = loop ? (t % 1) * n : Math.min(1, t % (1 + 1.2 / seconds)) * (n - 1)
+  const k = Math.min(n - 1, Math.floor(t))
+  artist.clear()
+  figure.draw({ from: a + k, to: a + (loop ? (k + 1) % n : Math.min(n - 1, k + 1)), mix: t - k }, { zoom, yaw, pitch: 12 }, { wide: w, high: h, footX: foot.x, footY: foot.y })
+}
+
+let before = 0, slow = 0
+function tick(now) {
+  requestAnimationFrame(tick)
+  if (!figure || document.hidden) return
+  // a slower device gets fewer pixels, not fewer pictures
+  slow = now - before > 24 && now - before < 200 ? slow + 1 : Math.max(0, slow - .5)
+  before = now
+  if (slow > 24 && dense > .8) { dense *= .8; slow = 0 }
+  draw(now)
+}
+
+function lines() {
+  const svg = $('#lines'), area = svg.getBoundingClientRect()
+  if (!area.width || !figure) return
+  const c = canvas.getBoundingClientRect(), high = figure.index.height * zoom / dense
+  svg.innerHTML = Object.entries(SPOTS).map(([slot, [across, up]]) => {
+    const b = $('#' + slot).closest('.pick').getBoundingClientRect(), left = b.right < c.left + c.width / 2
+    const x0 = (left ? b.right : b.left) - area.left, y0 = b.top + b.height / 2 - area.top
+    const x1 = c.left + foot.x / dense + across * high - area.left, y1 = c.top + foot.y / dense - up * high - area.top
+    return `<path d="M${x0} ${y0}H${x0 + (left ? 26 : -26)}L${x1} ${y1}"/><circle cx="${x1}" cy="${y1}" r="2.5"/>`
+  }).join('')
+}
+new ResizeObserver(() => { if (figure) { zoom = 0; draw(performance.now()); lines() } }).observe(canvas)
+canvas.onpointerdown = (e) => { canvas.setPointerCapture(e.pointerId); canvas.drag = e.clientX }
+canvas.onpointermove = (e) => { if (canvas.drag != null) { yaw = (yaw - (e.clientX - canvas.drag) * .6) % 360; canvas.drag = e.clientX } }
+canvas.onpointerup = canvas.onpointercancel = () => { canvas.drag = null }
+
+for (const c in CLIPS) {
+  const b = document.createElement('button')
+  b.textContent = nice(c)
+  b.setAttribute('aria-pressed', c === clip)
+  b.onclick = () => {
+    clip = c
+    from = performance.now()
+    for (const o of $('#clips').children) o.setAttribute('aria-pressed', o === b)
+  }
+  $('#clips').append(b)
+}
+$('#dice').onclick = () => {
+  for (const s in chosen) {
+    const names = Object.keys(PIECES[s])
+    chosen[s] = names[Math.floor(Math.random() * names.length)]
+  }
+  choose('main', chosen.main)
+}
+$('#glb').onclick = () => {
+  try {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([rig.glb(recipe())], { type: 'model/gltf-binary' }))
+    a.download = 'somebody.glb'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000)
+  } catch (e) { say.className = 'bad'; say.textContent = e.message }
+}
+$('#copy').onclick = async () => {
+  const all = JSON.stringify(recipe(), null, 1)
+  try { await navigator.clipboard.writeText(all); say.className = ''; say.textContent = 'Recipe copied' } catch { prompt('The recipe:', all) }
+}
+
+try {
+  rig = await load()
+  artist = createArtist(canvas, await warmUp(canvas, './surfaces.webp'))
+  if (!artist) throw new Error('it has no WebGL 2')
+  make()
+  from = performance.now()
+  requestAnimationFrame(tick)
+} catch (e) { say.className = 'bad'; say.textContent = `This browser cannot run it: ${e.message}` }
+</script>
+</html>

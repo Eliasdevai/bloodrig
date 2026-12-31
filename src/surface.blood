@@ -364,18 +364,25 @@ pub fn sides_of(n: V3) -> V3 {
 }
 
 /// Makes the shape itself rugged where a part asks for it: every place moves a little its own way, so nothing tears open.
-pub fn roughen(mut m: CharMesh, tall: f32) {
-    let some: bool = false
+/// `held` are bones with things in hand: they are rugged only when they ask for it themselves.
+pub fn roughen(mut m: CharMesh, tall: f32, held: [u64]) {
+    let some: bool = m.all_over.crag > 0.0
     for f in m.finish { if f.crag > 0.0 { some = true } }
     if !some { return }
     let k = 11.0 / tall
     let turned = Vec.filled<bool>(m.verts.len(), false)
     for i in 0u64..m.verts.len() {
-        let c = finish_of(m, (m.verts[i].u * PAL_COUNT.to_f32()).to_u32()).crag
+        let idx = (m.verts[i].u * PAL_COUNT.to_f32()).to_u32()
+        let own = if idx >= PAL_OWN { m.finish[(idx - PAL_OWN).to_u64()].crag } else { 0.0f32 }
+        let in_hand = false
+        for b in held { if m.verts[i].j0.to_u64() == b { in_hand = true } }
+        let c = if own <= 0.0 && in_hand { 0.0f32 } else { finish_of(m, idx).crag }
         if c <= 0.0 { continue }
         let p = m.verts[i].pos
-        let q = v3_mul(p, k)
+        let wood = made_of(m, idx) == MADE_WOOD
+        let q = if wood { v3(p.x * k * 1.55, p.y * k * 0.42, p.z * k * 1.55) } else { v3_mul(p, k) }
         let d = v3(spots(v3_add(q, v3(3.1, 7.7, 1.3))) - 0.5, spots(v3_add(q, v3(17.0, 2.9, 9.4))) - 0.5, spots(v3_add(q, v3(5.6, 23.0, 14.2))) - 0.5)
+        if wood { d = v3(d.x, d.y * 0.35, d.z) }
         m.verts[i].pos = v3_add(p, v3_mul(d, c * tall * 0.055))
         turned[i] = true
     }

@@ -540,7 +540,7 @@ priv fn add_free(mut c: Clay, mut made: Vec<Made>, mut legs: Vec<V3>, q: Shape, 
                 let neck: Option<u64> = .None
                 for i in 0u64..c.plan.necks.len() { if c.plan.necks[i].head == up && c.plan.necks[i].jaw == up { neck = .Some(i) } }
                 if own_head {
-                    let kind = one_of("$place.face", q.face, OPT_HEAD.replace("human|cyclops|", ""))?
+                    let kind = one_of("$place.face", q.face, OPT_HEAD.replace("human|cyclops|none|", ""))?
                     let j = bone(mut c, "$tag.jaw", h.to_i64(), v3(at.x, at.y - 0.02 * q.size.x, at.z + 0.16 * q.size.x))
                     if neck is .Some(i) { c.plan.necks[i].jaw = j } else { c.plan.necks.push(Neck { base: h, head: h, jaw: j, phase: 0.2 * copy.to_f32() }) }
                     c.hand = j

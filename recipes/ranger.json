@@ -1,0 +1,14 @@
+{
+  "spec": 1,
+  "name": "ash_ranger",
+  "preset": "human",
+  "look": {
+    "mesh_style": "tunic",
+    "helmet": "hood",
+    "pauldrons": "none",
+    "weapon_r": "bow",
+    "weapon_l": "none",
+    "primary": "#2F7A5E",
+    "cloth": "#2E9E5C"
+  }
+}

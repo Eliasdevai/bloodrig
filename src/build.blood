@@ -117,6 +117,9 @@ pub fn finish_of(m: CharMesh, idx: u32) -> Finish {
         f.crack = m.all_over.crack
         f.crack_glow = m.all_over.crack_glow
     }
+    if f.crag <= 0.0 && m.all_over.crag > 0.0 && s != PAL_GLOW && s != PAL_DARK && s != PAL_WHITE && made_of(m, idx) != MADE_CLOTH && made_of(m, idx) != MADE_SMOOTH {
+        f.crag = m.all_over.crag
+    }
     f
 }
 

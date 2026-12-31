@@ -117,13 +117,14 @@ pub fn build_character_mesh(spec: CharacterSpec, skel: Skeleton) -> CharMesh {
     k.m.coat = MADE_CLOTH
     dye(mut k, of_torso, { mut q => if of_torso.mesh_style == "skeleton" { bones_rags(mut q) } else { torso(mut q, of_torso) } })
     if of_arms.mesh_style != "skeleton" { dye(mut k, of_arms, { mut q => arms(mut q, of_arms) }) }
-    dye(mut k, of_head, { mut q => if of_head.mesh_style == "skeleton" { if of_head.helmet != "warhelm" { skull(mut q, of_head) } } else { head(mut q, of_head) } })
+    dye(mut k, of_head, { mut q => if of_head.mesh_style == "skeleton" { if of_head.helmet != "warhelm" && of_head.head != "none" { skull(mut q, of_head) } } else { head(mut q, of_head) } })
     k.m.body_verts = k.m.verts.len()
 
     let of_helmet = look_in(spec, "helmet")
     dye(mut k, of_helmet, { mut q =>
-        if l.head == "human" || l.head == "cyclops" { helmet(mut q, of_helmet) }
-        if of_helmet.horns != "none" && (l.head == "human" || l.head == "cyclops") { horns(mut q, of_helmet) }
+        // without a skull a helmet can still sit on a head of one's own, or be empty
+        if is_in(l.head, "human|cyclops|none") { helmet(mut q, of_helmet) }
+        if of_helmet.horns != "none" && is_in(l.head, "human|cyclops|none") { horns(mut q, of_helmet) }
     })
     let of_shoulders = look_in(spec, "shoulders")
     if of_shoulders.pauldrons != "none" { dye(mut k, of_shoulders, { mut q => pauldrons(mut q, of_shoulders) }) }
@@ -252,15 +253,20 @@ priv fn torso(mut k: Maker, l: LookSpec) {
     let sk = torso_skin()
     let p = part()
     let rs: Vec<Ring> = []
+    if style == "plain" { rs.push(ring(0.335, 0.215, 0.190, 0.200)) }
     for i in 0u64..9u64 { rs.push(ring(TORSO[i][0], TORSO[i][1], TORSO[i][2], TORSO[i][3])) }
-    add_loft(mut p, rs.view_of(), 24, 2, 2.5)
-    let nude = is_in(style, "bare|fur|wrapped")
+    add_loft(mut p, rs.view_of(), if style == "plain" { 32 } else { 24 }, if style == "plain" { 4 } else { 2 }, 2.5)
+    let nude = is_in(style, "bare|plain|fur|wrapped")
     put(mut k, p, .Torso, if nude { PAL_SKIN } else if style == "plate" { PAL_SECONDARY } else { PAL_PRIMARY }, sk, 50.0)
     if nude {
         p = part()
-        add_loft(mut p, [ring(1.14, 0.17, 0.17, 0.17), ring(1.30, 0.17, 0.17, 0.17)], 12, 1, 2.0)
+        if style == "plain" {
+            add_loft(mut p, [ring(1.12, 0.215, 0.200, 0.200), ring(1.22, 0.160, 0.155, 0.155), ring(1.33, 0.125, 0.125, 0.125)], 20, 3, 2.2)
+        } else {
+            add_loft(mut p, [ring(1.14, 0.17, 0.17, 0.17), ring(1.30, 0.17, 0.17, 0.17)], 12, 1, 2.0)
+        }
         put(mut k, p, .Torso, PAL_SKIN, rigid(B_CHEST), 50.0)
-        bare_body(mut k, l)
+        if style != "plain" { bare_body(mut k, l) }
         return
     }
 
@@ -513,9 +519,9 @@ pub fn hands(mut k: Maker, pal: u32, palm: u32, r: f32, back: u32, nails: u32) {
 priv fn arms(mut k: Maker, l: LookSpec) {
     let style = l.mesh_style
     let nails = if has_claws(l) && l.lower == "legs" { PAL_BONE } else { NOTHING }
-    if is_in(style, "bare|fur|wrapped") {
+    if is_in(style, "bare|plain|fur|wrapped") {
         // shoulder, upper arm, elbow, forearm
-        sleeves(mut k, PAL_SKIN, 60.0, [[0.12, 0.090, 0.090], [0.19, 0.122, 0.124], [0.31, 0.112, 0.112], [0.45, 0.086, 0.086], [0.57, 0.104, 0.104], [0.70, 0.078, 0.078], [0.74, 0.070, 0.070]], 16, 3)
+        sleeves(mut k, PAL_SKIN, 60.0, [[0.12, 0.090, 0.090], [0.19, 0.122, 0.124], [0.31, 0.112, 0.112], [0.45, 0.086, 0.086], [0.57, 0.104, 0.104], [0.70, 0.078, 0.078], [0.74, 0.070, 0.070]], if style == "plain" { 20 } else { 16 }, if style == "plain" { 4 } else { 3 })
         if style == "bare" { sleeves(mut k, PAL_LEATHER, 42.0, [[0.600, 0.096, 0.096], [0.608, 0.112, 0.112], [0.700, 0.098, 0.098], [0.708, 0.080, 0.080]], 14, 1) }
         if style == "wrapped" { hands(mut k, PAL_LEATHER, PAL_LEATHER, 0.029, NOTHING, nails) } else { hands(mut k, PAL_SKIN, PAL_SKIN, 0.030, NOTHING, nails) }
         return
@@ -719,6 +725,14 @@ priv fn wraps(mut k: Maker) {
 priv fn legs(mut k: Maker, l: LookSpec) {
     let ll = rigid(B_LOWERLEG_L)
     let lr = rigid(B_LOWERLEG_R)
+    if l.mesh_style == "plain" {
+        put_pair(mut k, .LegL, .LegR, PAL_SKIN, leg_skin(false), leg_skin(true), 55.0, { mut p =>
+            add_loft(mut p, [ring_at(0.10, 0.078, 0.080, 0.078, BASE_LEG_X, 0.0), ring_at(0.24, 0.092, 0.092, 0.092, BASE_LEG_X, 0.0), ring_at(0.36, 0.110, 0.110, 0.108, BASE_LEG_X, 0.0), ring_at(0.50, 0.128, 0.128, 0.128, BASE_LEG_X, 0.0), ring_at(0.55, 0.100, 0.100, 0.100, BASE_LEG_X, 0.0)], 20, 4, 2.3)
+        })
+        if l.feet != "boots" { return wild_feet(mut k, l) }
+        put_pair(mut k, .LegL, .LegR, PAL_SKIN, rigid(B_FOOT_L), rigid(B_FOOT_R), 55.0, { mut p => add_body(mut p, [seg(BASE_LEG_X, 0.072, -0.105, 0.044, 0.048), seg(BASE_LEG_X, 0.074, -0.050, 0.082, 0.074), seg(BASE_LEG_X, 0.072, 0.050, 0.086, 0.070), seg(BASE_LEG_X, 0.046, 0.155, 0.088, 0.046), seg(BASE_LEG_X, 0.036, 0.225, 0.052, 0.032)], 18, 4, 2.4) })
+        return
+    }
     if is_in(l.mesh_style, "bare|fur|wrapped") {
         trousers(mut k, PAL_SKIN, 1.0)
         if l.mesh_style != "wrapped" && l.feet != "boots" { wild_feet(mut k, l) } else { boots(mut k, if l.mesh_style == "wrapped" { PAL_SKIN } else { PAL_LEATHER }, if l.mesh_style == "wrapped" { PAL_LEATHER } else { PAL_WOOD }) }
@@ -1358,8 +1372,36 @@ priv fn sound_with(key: str, options: str) -> u64 fails { SpecError } {
 }
 
 test "figure: every option builds a sound mesh" {
-    assert sound_with("mesh_style", OPT_STYLE)? + sound_with("helmet", OPT_HELMET)? + sound_with("hair_style", OPT_HAIR)? == 23u64
-    assert sound_with("head", OPT_HEAD)? + sound_with("feet", OPT_FEET)? + sound_with("wings", OPT_WINGS)? + sound_with("lower", OPT_LOWER)? == 32u64
+    assert sound_with("mesh_style", OPT_STYLE)? + sound_with("helmet", OPT_HELMET)? + sound_with("hair_style", OPT_HAIR)? == 24u64
+    assert sound_with("head", OPT_HEAD)? + sound_with("feet", OPT_FEET)? + sound_with("wings", OPT_WINGS)? + sound_with("lower", OPT_LOWER)? == 33u64
     assert sound_with("pauldrons", OPT_PAULDRONS)? + sound_with("beard", OPT_BEARD)? + sound_with("ears", OPT_EARS)? + sound_with("horns", OPT_HORNS)? == 15u64
     assert sound_with("weapon_r", OPT_WEAPON_R)? + sound_with("weapon_l", OPT_WEAPON_L)? == 18u64
+}
+
+test "figure: plain body with head none and style.crag builds cleanly" {
+    provide { std.tasks.PoolTasks } {
+        let c = make_character("{\"name\":\"wood_ent\",\"preset\":\"human\",\"look\":{\"mesh_style\":\"plain\",\"head\":\"none\",\"hide\":\"wood\",\"weapon_r\":\"none\",\"weapon_l\":\"none\"},\"style\":{\"crag\":0.6},\"parts\":[{\"on\":\"head\",\"shape\":\"lathe\",\"points\":[[0.15,0.0],[0.36,0.35],[0.48,0.85],[0.30,0.92],[0.01,0.90]],\"color\":\"#A68866\",\"stuff\":\"wood\"}]}")?
+        assert c.mesh.verts.len() > 1000u64 && sense_of(c).is_empty()
+    }
+}
+
+test "figure: without a skull nothing hangs in the air, and what needs one is refused" {
+    provide { std.tasks.PoolTasks } {
+        for style in ["plain", "skeleton", "armored"] {
+            let c = make_character("{\"look\": {\"head\": \"none\", \"mesh_style\": \"$style\"}}")?
+            for v in c.mesh.verts { assert v.j0.to_u64() != B_HEAD || v.w0 < 0.6 }
+        }
+        assert make_character("{\"look\": {\"head\": \"none\", \"mesh_style\": \"plate\", \"helmet\": \"warhelm\"}}")?.mesh.verts.len() > make_character("{\"look\": {\"head\": \"none\", \"mesh_style\": \"plate\"}}")?.mesh.verts.len()
+        for bad in ["\"hair_style\": \"snakes\"", "\"beard\": \"full\"", "\"ears\": \"pointed\""] { assert try { make_character("{\"look\": {\"head\": \"none\", $bad}}")? } is .Err(_) }
+        // a sword stays straight on a body of rock
+        let smooth = make_character("{\"look\": {\"mesh_style\": \"plain\"}}")?
+        let rough = make_character("{\"look\": {\"mesh_style\": \"plain\"}, \"style\": {\"crag\": 1}}")?
+        let moved: f32 = 0.0
+        for i in 0u64..smooth.mesh.verts.len() {
+            let d = v3_len(v3_sub(smooth.mesh.verts[i].pos, rough.mesh.verts[i].pos))
+            if smooth.mesh.verts[i].j0.to_u64() == B_HANDSLOT_R { assert d == 0.0 }
+            moved = std.f32.max(moved, d)
+        }
+        assert moved > 0.005
+    }
 }

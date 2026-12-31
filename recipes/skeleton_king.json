@@ -1,0 +1,18 @@
+{
+  "spec": 1,
+  "name": "skeleton_king",
+  "preset": "human",
+  "look": {
+    "mesh_style": "skeleton",
+    "helmet": "crown",
+    "cape": true,
+    "pauldrons": "none",
+    "weapon_r": "greatsword",
+    "weapon_l": "none",
+    "skin": "#E6D8BE",
+    "trim": "#B45CE0",
+    "cloth": "#5A3A78",
+    "primary": "#4A4654",
+    "glow": "#FFF070"
+  }
+}

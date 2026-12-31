@@ -1,0 +1,50 @@
+{
+  "spec": 1,
+  "name": "sun_paladin",
+  "preset": "human",
+  "body": {
+    "height": 2.1,
+    "head_scale": 0.44,
+    "torso_length": 1.32,
+    "leg_length": 2.7,
+    "leg_thick": 0.98,
+    "arm_length": 1.56,
+    "arm_thick": 0.92,
+    "shoulder_width": 1.16,
+    "waist_width": 0.76,
+    "chest_depth": 0.9,
+    "hand_scale": 0.84,
+    "foot_scale": 0.92,
+    "gear_scale": 1.45
+  },
+  "look": {
+    "mesh_style": "plate",
+    "helmet": "warhelm",
+    "pauldrons": "heavy",
+    "cape": true,
+    "torn": true,
+    "runes": true,
+    "weapon_r": "sword",
+    "weapon_l": "kite_shield",
+    "metal": "#A87A34",
+    "trim": "#F2C25A",
+    "secondary": "#1E242E",
+    "cloth": "#1C3A5C",
+    "leather": "#4A3022",
+    "glow": "#38DCFF"
+  },
+  "style": {
+    "key": 1.25,
+    "fill": 0.42,
+    "rim": 3.2,
+    "rim_color": "#6FC8FF",
+    "key_color": "#FFE2B8",
+    "metal": 0.9,
+    "gloss": 1.3,
+    "grain": 0.25,
+    "wear": 0.55,
+    "contrast": 1.12,
+    "glow": 1.7,
+    "backdrop": "#1A2233"
+  }
+}

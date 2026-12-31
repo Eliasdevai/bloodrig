@@ -32,6 +32,7 @@
       "ink": {"type": "number", "minimum": 0.0, "maximum": 12.0, "default": 0.0, "description": "drawn lines, in pixels of a 512 picture"},
       "glow": {"type": "number", "minimum": 0.0, "maximum": 4.0, "default": 1.0, "description": "light round glowing parts"},
       "relief": {"type": "number", "minimum": 0.0, "maximum": 2.0, "default": 1.0, "description": "threads in cloth, scratches in metal, strands of fur: 0 = smooth clay, 1.5 = very rough"},
+      "crag": {"type": "number", "minimum": 0.0, "maximum": 2.0, "default": 0.0, "description": "makes the whole body rugged, not what the hands hold, for bark, rock or old hide: 0.4 is worn, 1 is craggy (vertical grain on wood)"},
       "crack_glow": {"type": "number", "minimum": 0.0, "maximum": 6.0, "default": 0.0, "description": "light in the cracks of everything; needs crack, their colour"},
       "crack_patches": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7, "description": "0 = every crack is filled the same, 1 = in patches, with cold places between"},
       "cavity": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7, "description": "how much of cavity_color lies in hollows and seams; needs that colour"},
