@@ -90,6 +90,7 @@ a { color: var(--lit) }
     <p id="say" role="status"></p>
     <fieldset><legend>Change into</legend>
       <label class="dial"><select id="into" aria-label="Change into"><option value="">Choose…</option></select><input id="way" type="range" min="0" max="1" step="0.01" value="0" disabled aria-label="How far on the way"><output id="much">0 %</output></label>
+      <p class="help" id="no-way" hidden>This goes from one person to another. Pick the orc, the night count or the rune paladin above to try it.</p>
     </fieldset>
     <div class="tabs" role="tablist"><button role="tab" id="t-shape" aria-controls="shape">Shape</button><button role="tab" id="t-style" aria-controls="style">Surface and light</button><button role="tab" id="t-text" aria-controls="text">Recipe</button></div>
     <div id="shape" role="tabpanel" aria-labelledby="t-shape"></div>
@@ -119,7 +120,7 @@ import { createView } from './view.js'
 
 const MODELS = 'magma_behemoth rune_paladin storm_dragon moss_golem tower_snail night_count moon_howler_wolf skeleton_king plague_doctor sprout_gardener_bot hatchling_phoenix brass_cannon_spider mushroom_peddler prima_ballerina patchwork_champion orc old_windmill bone_chest eyeblade_crystal_sword'.split(' ')
 const MORE = 'goblin elf dwarf knight wizard ranger sun_paladin'.split(' ')
-const kinds = Promise.all(MODELS.concat(MORE).map(async (m) => { const r = await model(m).catch(() => ({})); return [m, r.kind === 'monster' ? r.species : r.kind ?? 'character'] })).then(Object.fromEntries)
+const kinds = Promise.all(MODELS.concat(MORE).map(async (m) => { const r = await model(m).catch(() => ({})); return [m, { sort: r.kind === 'monster' ? r.species : r.kind ?? 'character', name: r.name }] })).then(Object.fromEntries)
 // [key, name, lowest, highest, usual]
 const BODY = [['height', 'Height, m', .4, 6, 1.75], ['head_scale', 'Head', .3, 2, 1], ['shoulder_width', 'Shoulders', .5, 2.4, 1], ['chest_depth', 'Chest', .5, 2.4, 1], ['waist_width', 'Waist', .5, 2.4, 1], ['torso_length', 'Torso', .7, 1.8, 1], ['arm_length', 'Arm length', .6, 2.2, 1], ['arm_thick', 'Arm thickness', .4, 2.4, 1], ['leg_length', 'Leg length', .5, 3.2, 1], ['leg_thick', 'Leg thickness', .4, 2.4, 1], ['hand_scale', 'Hands', .5, 2.2, 1], ['foot_scale', 'Feet', .5, 2.2, 1], ['gear_scale', 'Weapons', .4, 2.4, 1], ['hunch', 'Hunch', -.2, .5, 0]]
 const BEAST = [['size', 'Size', .3, 3, 1], ['bulk', 'Bulk', .5, 2, 1], ['head', 'Head', .4, 2, 1], ['legs', 'Legs', .5, 2.2, 1]]
@@ -198,9 +199,14 @@ $('way').oninput = () => {
 $('way').onchange = () => dials()
 /** Only one of the same kind can be reached. */
 async function ways() {
-  const own = kind(), sort = own === 'monster' ? recipe.species : own
   const all = await kinds
-  $('into').replaceChildren(new Option('Choose…', ''), ...MODELS.concat(MORE).filter((m) => all[m] === sort && (own === 'character' || own === 'monster')).map((m) => new Option(plain(m), m)))
+  const own = kind(), sort = own === 'monster' ? recipe.species : own, may = own === 'character' || own === 'monster'
+  const others = MODELS.concat(MORE).filter((m) => may && all[m].sort === sort && all[m].name !== recipe.name)
+  $('into').replaceChildren(new Option('Choose…', ''), ...others.map((m) => new Option(plain(m), m)))
+  $('into').parentElement.hidden = !others.length
+  $('no-way').hidden = others.length > 0
+  $('way').value = 0
+  $('much').textContent = '0 %'
   $('way').disabled = true
 }
 
@@ -212,6 +218,7 @@ function remember() {
 function open(next) {
   if (!next || typeof next !== 'object' || Array.isArray(next)) throw Error('A recipe is an object: { "preset": "orc" }')
   recipe = next
+  start = goal = null
   dials()
   build()
   ways()
@@ -386,7 +393,9 @@ $('recipe').oninput = () => {
     if (JSON.stringify(next) === JSON.stringify(recipe)) return fault('')
     remember()
     recipe = next
+    start = goal = null
     dials()
+    ways()
     build(true)
   }, 180)
 }
