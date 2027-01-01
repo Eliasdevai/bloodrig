@@ -1,0 +1,198 @@
+/// Nobody goes through anybody. Every body is a set of rounded rods along its bones: a blade that comes to one stops there and has hit it, and
+/// a body that comes against one gives way.
+namespace bloodrig
+
+@derive(Copy)
+pub struct Limbrod { pub a: V3, pub b: V3, pub r: f32, pub bone: u64 }
+
+/// Something struck something: where, how fast, and which bone of the other one.
+@derive(Copy)
+pub struct Struck { pub at: V3, pub fast: f32, pub bone: u64 }
+
+/// The limbs of a figure where its bones are now; `m` takes it into the world.
+pub fn rods_in(solids: [Solid], world: [Mat4], m: Mat4, size: f32) -> Vec<Limbrod> {
+    [Limbrod { a: m4_pt(m, v3_mul(m4_pt(world[s.bone], s.a), size)), b: m4_pt(m, v3_mul(m4_pt(world[s.bone], s.b), size)), r: s.r * size, bone: s.bone } for s in solids]
+}
+
+/// The blade from a hand turned away from what it may not go through; `bite` is how deep it may cut. Also how deep it was.
+pub fn turned_off(hand: V3, dir: V3, long: f32, rods: [Limbrod], bite: f32) -> (V3, f32) {
+    let way = dir
+    let first: f32 = 0.0
+    for k in 0i32..6i32 {
+        let deep: f32 = 0.002
+        let goal = way
+        for q in rods {
+            let (p, c) = edges_near(v3_add(hand, v3_mul(way, long * 0.14)), v3_add(hand, v3_mul(way, long)), q.a, q.b)
+            let off = v3_sub(p, c)
+            let d = v3_len(off)
+            if q.r - bite - d <= deep { continue }
+            deep = q.r - bite - d
+            let out = if d > 0.01 { v3_mul(off, 1.0 / d) } else { v3_norm(v3_cross(way, v3_sub(q.b, q.a))) }
+            goal = v3_norm(v3_sub(v3_add(p, v3_mul(out, deep + 0.004)), hand))
+        }
+        if k == 0i32 { first = if deep > 0.002 { deep } else { 0.0 } }
+        if deep <= 0.002 { break }
+        way = goal
+    }
+    (way, first)
+}
+
+/// How a blade that is where it is has to move to be out of these, if it has to at all.
+pub fn pushed_out(hand: V3, dir: V3, long: f32, rods: [Limbrod]) -> V3 {
+    let deep: f32 = 0.004
+    let out = v3_zero()
+    for q in rods {
+        let (p, c) = edges_near(v3_add(hand, v3_mul(dir, long * 0.14)), v3_add(hand, v3_mul(dir, long)), q.a, q.b)
+        let off = v3_sub(p, c)
+        let d = v3_len(off)
+        if q.r - d <= deep { continue }
+        deep = q.r - d
+        out = v3_mul(if d > 0.01 { v3_mul(off, 1.0 / d) } else { v3_norm(v3_cross(dir, v3_sub(q.b, q.a))) }, deep + 0.005)
+    }
+    out
+}
+
+/// How far one body has to go to be out of the other, along the floor.
+pub fn gives_way(mine: [Limbrod], walls: [Limbrod]) -> V3 {
+    let out = v3_zero()
+    for _again in 0i32..2i32 { for m in mine { for w in walls {
+        let p = v3_add(m.a, out)
+        let (a, b) = edges_near(p, v3_add(m.b, out), w.a, w.b)
+        let off = v3_sub(a, b)
+        let d = v3_len(off)
+        let deep = m.r + w.r - d
+        if deep <= 0.0 { continue }
+        let flat = v3(off.x, 0.0, off.z)
+        let l = v3_len(flat)
+        let way = if l > 0.02 { v3_mul(flat, 1.0 / l) } else { v3(0.0, 0.0, 1.0) }
+        // what passes high above one goes over, not through
+        out = v3_add(out, v3_mul(way, std.f32.min(0.25, deep)))
+    } } }
+    out
+}
+
+/// How deep two bodies are in each other, and where.
+pub fn inside(mine: [Limbrod], walls: [Limbrod]) -> (f32, u64, u64) {
+    let most: f32 = 0.0
+    let who = (0u64, 0u64)
+    for m in mine { for w in walls {
+        let (a, b) = edges_near(m.a, m.b, w.a, w.b)
+        let deep = m.r + w.r - v3_len(v3_sub(a, b))
+        if deep > most {
+            most = deep
+            who = (m.bone, w.bone)
+        }
+    } }
+    (most, who.0, who.1)
+}
+
+/// A creature in a film: it is where it is told to be, tips and turns, and its mouth goes to a place.
+pub struct Performer {
+    pub live: Live
+    solids: Vec<Solid>
+    neck: Option<Neck>
+    open: PoseFrame
+    skin: Vec<Mat4>
+    pub rods: Vec<Limbrod>
+    pub mouth: V3
+    pub ahead: V3
+    pub x: f32, pub y: f32, pub z: f32, pub yaw: f32
+}
+
+/// How it is to be.
+@derive(Copy)
+pub struct Lair { pub x: f32, pub y: f32, pub z: f32, pub yaw: f32, pub pitch: f32, pub roll: f32, pub aim: V3, pub keen: f32, pub gape: f32, pub reach: f32 }
+
+pub fn Performer.new(move c: Character) -> Performer needs { std.tasks.Tasks } {
+    let live = Live.new(move c)
+    let solids = solids_of(live.c)
+    let neck = live.muzzle.neck
+    let open = clip_at(live, "cast", live.muzzle.gape / std.f32.max(0.01, seconds_of(live, "cast")))
+    Performer { solids, neck, open, skin: [], rods: [], mouth: v3_zero(), ahead: v3(0.0, 0.0, 1.0), x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, live }
+}
+
+pub fn Performer.goes(mut b: Performer, asked: Lair, dt: f32) {
+    let l = asked
+    b.live.stands_at(l.x, l.z)
+    b.live.looks(l.yaw)
+    b.live.tick(Steer {}, dt)
+    b.live.stands_at(l.x, l.z)
+    b.live.looks(l.yaw)
+    let skel = b.live.c.skel
+    let pose = b.live.shown.clone()
+    let middle = world_of(skel, pose)[1].c3
+    let tip = q_mul(q_axis_angle(v3(1.0, 0.0, 0.0), l.pitch), q_axis_angle(v3(0.0, 0.0, 1.0), l.roll))
+    let tilt = m4_trs(v3_sub(middle, q_rot(tip, middle)), tip, v3(1.0, 1.0, 1.0))
+    let back = q_axis_angle(v3(0.0, 1.0, 0.0), -l.yaw)
+    // the mouth on its way, seen from the body
+    let goal = m4_pt(m4_inv_rigid(tilt), q_rot(back, v3_sub(l.aim, v3(l.x, l.y, l.z))))
+    if b.neck is .Some(n) {
+        pose.rots[n.jaw] = q_nlerp(pose.rots[n.jaw], q_align(pose.rots[n.jaw], b.open.rots[n.jaw]), clamp01(l.gape))
+        let chain: Vec<u64> = [n.head]
+        let k = skel.bones[n.head].parent
+        while k > 1i64 && chain.len() < 4u64 {
+            chain.push(k.to_u64())
+            k = skel.bones[k.to_u64()].parent
+        }
+        for _r in 0i32..5i32 { for bone in chain {
+            let world = world_of(skel, pose)
+            let m = world[b.live.muzzle.bone]
+            let at = m4_pt(m, b.live.muzzle.at)
+            let root = world[bone].c3
+            // the head looks there, the neck goes there
+            let from = if bone == n.head { m4_vec(m, m4_vec(skel.inv_bind[b.live.muzzle.bone], v3(0.0, 0.0, 1.0))) } else { v3_sub(at, root) }
+            let to = v3_sub(goal, root)
+            if v3_len(from) < 0.01 || v3_len(to) < 0.01 { continue }
+            let whole = q_arc(from, to)
+            let angle = 2.0 * std.f32.acos(std.f32.min(1.0, std.f32.abs(whole.w)))
+            let by = q_nlerp(q_id(), q_align(q_id(), whole), l.keen * std.f32.min(0.5, 0.22 / std.f32.max(0.05, angle)))
+            let over = turned_at(skel, pose, skel.bones[bone].parent.to_u64())
+            pose.rots[bone] = q_norm(q_mul(q_mul(q_mul(q_inv(over), by), over), pose.rots[bone]))
+        } }
+    }
+    let world = [m4_mul(tilt, m) for m in world_of(skel, pose)]
+    let place = m4_trs(v3(l.x, l.y, l.z), q_axis_angle(v3(0.0, 1.0, 0.0), l.yaw), v3(1.0, 1.0, 1.0))
+    // when it means it, the body goes along until the mouth is there
+    if l.reach > 0.0 {
+        let miss = v3_mul(v3_sub(l.aim, m4_pt(m4_mul(place, world[b.live.muzzle.bone]), b.live.muzzle.at)), clamp01(l.reach))
+        l.x += miss.x
+        l.y += miss.y
+        l.z += miss.z
+        place.c3 = v3_add(place.c3, miss)
+    }
+    b.rods = rods_in(b.solids.view_of(), world.view_of(), place, 1.0)
+    let m = m4_mul(place, world[b.live.muzzle.bone])
+    b.mouth = m4_pt(m, b.live.muzzle.at)
+    b.ahead = v3_norm(m4_vec(m, m4_vec(skel.inv_bind[b.live.muzzle.bone], v3(0.0, 0.0, 1.0))))
+    b.skin = [m4_mul(tilt, q) for q in skin_of(b.live.fine.skel, with_half_turns(skel, b.live.halves.view_of(), pose))]
+    b.x = l.x
+    b.y = l.y
+    b.z = l.z
+    b.yaw = l.yaw
+}
+
+pub fn Performer.bones(b: Performer) -> Vec<f32> { rows_of_bones(b.skin.view_of()) }
+
+/// Twelve numbers a bone, as the chip wants them.
+pub fn rows_of_bones(skin: [Mat4]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(skin.len() * 12u64)
+    for m in skin { for x in [m.c0.x, m.c1.x, m.c2.x, m.c3.x, m.c0.y, m.c1.y, m.c2.y, m.c3.y, m.c0.z, m.c1.z, m.c2.z, m.c3.z] { out.push(x) } }
+    out
+}
+
+test "contact: a blade stops at a body, and a body gives way" {
+    let post = [Limbrod { a: v3(0.0, 0.0, 1.0), b: v3(0.0, 2.0, 1.0), r: 0.3, bone: 0u64 }]
+    let (way, deep) = turned_off(v3(0.0, 1.0, 0.0), v3(0.05, 0.0, 1.0), 2.0, post, 0.05)
+    assert deep > 0.1
+    let (p, q) = edges_near(v3_mul(way, 0.28), v3_mul(way, 2.0), v3(0.0, -1.0, 1.0), v3(0.0, 1.0, 1.0))
+    assert v3_len(v3_sub(p, q)) > 0.24
+    let me = [Limbrod { a: v3(0.1, 0.0, 0.7), b: v3(0.1, 1.0, 0.7), r: 0.2, bone: 0u64 }]
+    let by = gives_way(me, post)
+    assert v3_len(v3_sub(v3(0.1 + by.x, 0.0, 0.7 + by.z), v3(0.0, 0.0, 1.0))) > 0.45
+}
+
+/// A place on it in the world, seen on the figure at rest: that is where a wound is painted.
+pub fn Performer.at_rest(b: Performer, p: V3, bone: u64) -> V3 {
+    let place = m4_trs(v3(b.x, b.y, b.z), q_axis_angle(v3(0.0, 1.0, 0.0), b.yaw), v3(1.0, 1.0, 1.0))
+    m4_pt(m4_inv_rigid(b.skin[bone]), m4_pt(m4_inv_rigid(place), p))
+}

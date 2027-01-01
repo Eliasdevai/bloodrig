@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DShadow;
+layout(location=0) in vec4 place; layout(location=1) in vec4 how; layout(location=2) in vec4 more; uniform mat4 lens; uniform vec3 right, up; out vec2 q; out float high, off; flat out float age, seed, heat; void main() { q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.; age = more.x; seed = more.y; heat = more.z; vec2 v = vec2(dot(how.xyz, right), dot(how.xyz, up)); float l = length(v), far = min(1.1, l); v = l > .001 ? v / l : vec2(0, 1); vec2 a = (v * q.y * (1. + far) + vec2(-v.y, v.x) * q.x) * place.w; vec3 at = place.xyz + right * a.x + up * a.y; high = at.y; gl_Position = lens * vec4(at, 1); off = gl_Position.w; }

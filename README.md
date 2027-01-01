@@ -127,6 +127,19 @@ Bloodrig.player(orc).play("walk")
 
 Both of these are part of bloodrig, so the AGPL-3.0 goes for them too. A finished `.glb` in your game asks nothing of you.
 
+## A film
+
+`film/` is a film program in Blood: one line of JSON becomes a goblin, the next one a dragon, and then they have to sort it out. It draws with the graphics chip, composes the
+music and writes the `.mp4` itself, without a browser, ffmpeg or a game engine. 45 seconds at 60 pictures a second take about 85 seconds on a small desktop.
+
+```sh
+docker build -t bloodrig-toolchain:0.0.25 tools/docker && docker build -t bloodrig-film:0.0.25 film/docker
+film/make.sh goblin.mp4
+```
+
+It needs Linux and an Intel or AMD graphics chip that makes H.264; tried on Intel only. Its shaders are GLSL. The story is still written in code ([`film/src/story.blood`](film/src/story.blood)),
+so this is for reading and trying out, not yet a tool for your own film. More in [`film/README.md`](film/README.md).
+
 ## Why Blood
 
 The whole engine is [Blood](https://github.com/anomalyco/blood) without a single dependency: mesh, bones, animation, cloth, renderer, the glTF writer. What a function
@@ -139,9 +152,9 @@ Intel desktop with 12 threads, from reading the recipe to the finished file. The
 
 | | |
 |---|---:|
-| Orc, 16 000 triangles, 8 animations, `.glb` with materials | 0.21 s |
-| Dragon with one melted skin, `.glb` with materials | 0.11 s |
-| 50 different orcs, `.glb` with materials | 6.5 s |
+| Orc, 16 000 triangles, 8 animations, `.glb` with materials | 0.25 s |
+| Dragon with one melted skin, `.glb` with materials | 0.16 s |
+| 50 different orcs, `.glb` with materials | 8.9 s |
 | 54 sprites of 384 × 384, on the CPU | 0.75 s |
 
 ## Good to know

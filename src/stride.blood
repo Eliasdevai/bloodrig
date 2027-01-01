@@ -1,0 +1,166 @@
+/// What a game has to know of a movement and cannot see in it: how far one round of steps goes, and when and where a blow lands. Both are
+/// measured on the finished figure, so they are right for every weapon, every leg and every body, also one that nobody made before.
+namespace bloodrig
+
+/// A walk or a run: a foot that stands stays where it is when somebody moves `stride` metres in one round.
+pub struct Pace {
+    pub clip: str
+    pub seconds: f32
+    pub stride: f32
+    /// when the first leg is furthest ahead, from 0 to 1: two gaits go together when these do
+    pub ahead: f32
+}
+
+/// A blow: when it lands, in seconds, between which moments it can hit, and how far ahead and how high.
+pub struct Blow {
+    pub clip: str
+    pub at: f32
+    pub from: f32
+    pub to: f32
+    pub reach: f32
+    pub high: f32
+    /// how far to its left
+    pub side: f32
+    /// what hits, and from where to where on it, seen from that bone
+    pub bone: u64
+    pub base: V3
+    pub tip: V3
+    /// it does not hit by itself: an arrow or a spell leaves at `at`
+    pub far: bool
+}
+
+/// The bones that touch the floor.
+pub fn feet_of(c: Character) -> Vec<u64> {
+    match c.being {
+        .Person { spec, extra } => if spec.look.lower == "legs" { [B_FOOT_L, B_FOOT_R] } else { [l.foot for l in extra.legs] }
+        .Monster(p) => [l.foot for l in p.legs]
+    }
+}
+
+pub fn pace_of(c: Character, b: BakedClip) -> Pace {
+    let n = b.frames.len()
+    let seconds = (n - 1u64).to_f32() / ANIM_FPS
+    let feet = feet_of(c)
+    let worlds = [world_of(c.skel, f) for f in b.frames]
+    let sum: f32 = 0.0
+    let many: f32 = 0.0
+    for f in feet {
+        let lo: f32 = 1.0e9
+        let hi: f32 = -1.0e9
+        for w in worlds {
+            lo = std.f32.min(lo, w[f].c3.y)
+            hi = std.f32.max(hi, w[f].c3.y)
+        }
+        for k in 1u64..n {
+            if worlds[k][f].c3.y > lo + 0.25 * (hi - lo) { continue }
+            let back = (worlds[k - 1u64][f].c3.z - worlds[k][f].c3.z) * ANIM_FPS
+            if back <= 0.0 { continue }
+            sum += back
+            many += 1.0
+        }
+    }
+    let usual = c.skel.total_h * (if b.name == "run" { 2.1 } else { 0.95 })
+    let speed = if many > 0.0 { sum / many } else { 0.0 }
+    // what floats or crawls has no feet to measure
+    if speed < usual * 0.12 { speed = usual }
+    let ahead: f32 = 0.0
+    if feet.len() > 0u64 {
+        let best: f32 = -1.0e9
+        for k in 0u64..n - 1u64 { if worlds[k][feet[0]].c3.z > best {
+            best = worlds[k][feet[0]].c3.z
+            ahead = k.to_f32() / (n - 1u64).to_f32()
+        } }
+    }
+    Pace { clip: b.name.clone(), seconds, stride: speed * seconds, ahead }
+}
+
+/// What this one strikes with in a movement, and when.
+pub fn blow_of(c: Character, b: BakedClip) -> Blow {
+    let n = b.frames.len()
+    // the point of every bone that lies furthest from where it begins
+    let tips = Vec.filled<V3>(c.skel.bones.len(), v3_zero())
+    let many = Vec.filled<u32>(c.skel.bones.len(), 0u32)
+    let light = if c.being is .Monster(p) { [q.bone for q in p.beams] } else { [] }
+    for v in c.mesh.verts {
+        if v.loose > 0u16 || v.w0 < 0.5 { continue }
+        let j = v.j0.to_u64()
+        let p = m4_pt(c.skel.inv_bind[j], v.pos)
+        many[j] += 1u32
+        if v3_len(p) > v3_len(tips[j]) { tips[j] = p }
+    }
+    let list: Vec<u64> = []
+    let far = false
+    if c.being is .Person { spec, .. } {
+        far = b.name == "cast" || b.name == "attack" && is_in(spec.look.weapon_r, "bow|staff|wand") && !chops(spec)
+        if many[B_HANDSLOT_R] > 8u32 { list.push(B_HANDSLOT_R) } else { for j in [B_HAND_R, B_HAND_L] { list.push(j) } }
+    } else {
+        far = b.name == "cast" || light.len() > 0u64 && b.name == "attack"
+        for j in 1u64..c.skel.bones.len() { if many[j] > 8u32 && !light.contains(j) { list.push(j) } }
+    }
+    let worlds = [world_of(c.skel, f) for f in b.frames]
+    let best: f32 = -1.0
+    let out = Blow { clip: b.name.clone(), at: 0.0, from: 0.0, to: 0.0, reach: c.skel.total_h * 0.5, high: c.skel.total_h * 0.5, side: 0.0, bone: if list.len() > 0u64 { list[0] } else { 0u64 }, base: v3_zero(), tip: v3_zero(), far }
+    let which = 1u64
+    for j in list {
+        let most: f32 = 0.01
+        for w in worlds { most = std.f32.max(most, m4_pt(w[j], tips[j]).z) }
+        for k in 1u64..n {
+            let p = m4_pt(worlds[k][j], tips[j])
+            let v = v3_len(v3_sub(p, m4_pt(worlds[k - 1u64][j], tips[j]))) * ANIM_FPS
+            // fast, well ahead, and not over the head of somebody as tall
+            let score = v * clamp01(p.z / most) * clamp01(p.z / most) * most * (if p.y > c.skel.total_h * 1.02 { 0.35 } else { 1.0 })
+            if score > best {
+                best = score
+                which = k
+                out.bone = j
+                out.tip = tips[j]
+                out.reach = std.f32.max(0.05 * c.skel.total_h, p.z)
+                out.high = p.y
+                out.side = p.x
+            }
+        }
+    }
+    let top: f32 = 0.001
+    let fast: Vec<f32> = [0.0]
+    for k in 1u64..n {
+        fast.push(v3_len(v3_sub(m4_pt(worlds[k][out.bone], out.tip), m4_pt(worlds[k - 1u64][out.bone], out.tip))) * ANIM_FPS)
+        top = std.f32.max(top, fast[k])
+    }
+    let a = which
+    while a > 1u64 && fast[a - 1u64] > 0.30 * top { a -= 1 }
+    let z = which
+    while z + 1u64 < n && fast[z + 1u64] > 0.30 * top { z += 1 }
+    out.at = which.to_f32() / ANIM_FPS
+    out.from = (a - 1u64).to_f32() / ANIM_FPS
+    out.to = z.to_f32() / ANIM_FPS
+    // the third of a shaft that is in the hand hurts nobody
+    out.base = v3_mul(out.tip, 0.22)
+    out
+}
+
+pub fn facts_json(c: Character, clips: [BakedClip]) -> str {
+    let paces: Vec<Pace> = []
+    let blows: Vec<Blow> = []
+    for b in clips {
+        if is_in(b.name, "walk|run") { paces.push(pace_of(c, b)) } else if !loops_in(c, b.name) { blows.push(blow_of(c, b)) }
+    }
+    facts_of(c, paces.view_of(), blows.view_of())
+}
+
+pub fn facts_of(c: Character, paces: [Pace], blows: [Blow]) -> str {
+    let j = "{\"paces\":{"
+    let first = true
+    for p in paces {
+        j.push("${if first { "" } else { "," }}\"${p.clip}\":{\"stride\":${p.stride},\"ahead\":${p.ahead}}")
+        first = false
+    }
+    j.push("},\"blows\":{")
+    let first = true
+    for w in blows {
+        if is_in(w.clip, "idle|hit|die|cheer|open") { continue }
+        j.push("${if first { "" } else { "," }}\"${w.clip}\":{\"at\":${w.at},\"from\":${w.from},\"to\":${w.to},\"reach\":${w.reach},\"high\":${w.high},\"bone\":\"${c.skel.bones[w.bone].name}\",\"far\":${w.far}}")
+        first = false
+    }
+    j.push("}}")
+    j
+}

@@ -1,0 +1,579 @@
+/// The music and the noise of it, made from nothing. Time bends to the fight and not the other way round: between two blows there is always a
+/// whole number of notes, so every blow lands on a beat.
+namespace film
+
+const RATE: f32 = 48000.0
+const TURN: f32 = 6.2831855
+
+pub struct Tape { l: Vec<f32>, r: Vec<f32>, wet: Vec<f32>, dice: Dice }
+
+priv fn Tape.put(mut t: Tape, i: u64, v: f32, pan: f32, wet: f32) {
+    if i >= t.l.len() { return }
+    t.l[i] += v * (1.0 - std.f32.max(0.0, pan))
+    t.r[i] += v * (1.0 + std.f32.min(0.0, pan))
+    t.wet[i] += v * wet
+}
+
+priv fn at_of(s: f32) -> u64 { (std.f32.max(0.0, s) * RATE).to_u64() }
+/// The note `n` half tones above the low D of a double bass.
+priv fn note(n: f32) -> f32 { 36.708 * std.f32.pow(2.0, n / 12.0) }
+
+/// A filter that stays calm however fast it is turned.
+@derive(Copy)
+struct Sieve { a: f32, b: f32 }
+priv fn Sieve.low(mut s: Sieve, x: f32, hz: f32, q: f32) -> f32 {
+    let g = std.f32.tan(3.14159265 * std.f32.min(0.45, hz / RATE))
+    let k = 1.0 / q
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    let v3 = x - s.b
+    let v1 = a1 * s.a + g * a1 * v3
+    let v2 = s.b + g * a1 * s.a + g * g * a1 * v3
+    s.a = 2.0 * v1 - s.a
+    s.b = 2.0 * v2 - s.b
+    v2
+}
+priv fn Sieve.band(mut s: Sieve, x: f32, hz: f32, q: f32) -> f32 {
+    let g = std.f32.tan(3.14159265 * std.f32.min(0.45, hz / RATE))
+    let k = 1.0 / q
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    let v3 = x - s.b
+    let v1 = a1 * s.a + g * a1 * v3
+    let v2 = s.b + g * a1 * s.a + g * g * a1 * v3
+    s.a = 2.0 * v1 - s.a
+    s.b = 2.0 * v2 - s.b
+    v1 * k
+}
+priv fn sieve() -> Sieve { Sieve { a: 0.0, b: 0.0 } }
+
+/// A saw without the hiss of its corner; `p` runs from 0 to 1.
+priv fn saw(mut p: f32, step: f32) -> f32 {
+    p += step
+    if p >= 1.0 { p -= 1.0 }
+    let v = 2.0 * p - 1.0
+    if p < step {
+        let u = p / step
+        v -= u + u - u * u - 1.0
+    } else if p > 1.0 - step {
+        let u = (p - 1.0) / step
+        v -= u * u + u + u + 1.0
+    }
+    v
+}
+
+/// A drum as tall as a man: the skin falls in tone, the stick clicks, the room answers.
+priv fn Tape.drum(mut t: Tape, s: f32, loud: f32, hz: f32, long: f32, pan: f32) {
+    let from = at_of(s)
+    let p: f32 = 0.0
+    let q: f32 = 0.0
+    let f = sieve()
+    let g = sieve()
+    for i in 0u64..at_of(long * 3.2) {
+        let u = i.to_f32() / RATE
+        let fall = hz * (1.0 + 1.5 * std.f32.exp(-u * 42.0))
+        p += fall / RATE
+        q += fall * 1.593 / RATE
+        let n = t.dice.roll() * 2.0 - 1.0
+        let skin = std.f32.sin(p * TURN) * std.f32.exp(-u / long) + 0.42 * std.f32.sin(q * TURN) * std.f32.exp(-u / (long * 0.45))
+        let stick = f.low(n, 2600.0, 0.7) * std.f32.exp(-u * 75.0) * 1.1 + g.band(n, 320.0, 1.2) * std.f32.exp(-u * 16.0) * 0.9
+        t.put(from + i, std.f32.tanh((skin + stick) * 1.5) * loud * 1.05, pan, 0.34)
+    }
+}
+
+/// What one feels more than hears.
+priv fn Tape.boom(mut t: Tape, s: f32, loud: f32, long: f32) {
+    let from = at_of(s)
+    let p: f32 = 0.0
+    let f = sieve()
+    for i in 0u64..at_of(long * 3.0) {
+        let u = i.to_f32() / RATE
+        p += (27.0 + 62.0 * std.f32.exp(-u * 7.0)) / RATE
+        let n = f.low(t.dice.roll() * 2.0 - 1.0, 180.0 + 3800.0 * std.f32.exp(-u * 13.0), 0.7)
+        t.put(from + i, (std.f32.tanh(std.f32.sin(p * TURN) * 1.9) * std.f32.exp(-u / long) + n * 1.2 * std.f32.exp(-u * 3.6)) * loud * 1.05, 0.0, 0.30)
+    }
+}
+
+/// Strings, many at a desk: `bite` is how hard the bow comes down, `bright` how open they are, and `swell` from where to where they grow.
+priv fn Tape.bows(mut t: Tape, s: f32, long: f32, hz: f32, loud: f32, bright: f32, bite: f32, swell: (f32, f32), shiver: f32, pan: f32) {
+    let from = at_of(s)
+    let ps: [f32; 5] = [t.dice.roll(), t.dice.roll(), t.dice.roll(), t.dice.roll(), t.dice.roll()]
+    let by: [f32; 5] = [0.9952, 0.9981, 1.0, 1.0023, 1.0051]
+    let f = sieve()
+    let g = sieve()
+    let box = sieve()
+    let cellar: f32 = 0.0
+    let end = if bite > 0.5 { 0.07 } else { 0.35 }
+    let n = at_of(long + end)
+    for i in 0u64..n {
+        let u = i.to_f32() / RATE
+        let up = std.f32.min(1.0, u / (if bite > 0.5 { 0.006 } else { std.f32.min(0.25, long * 0.4) }))
+        let down = if u > long { std.f32.max(0.0, 1.0 - (u - long) / end) } else { 1.0 }
+        let grown = bloodrig.lerp(swell.0, swell.1, std.f32.min(1.0, u / long))
+        let shake = 1.0 + 0.0035 * std.f32.sin(u * 34.0 + ps[0] * 6.0) * std.f32.min(1.0, u * 3.0) * (1.0 - bite)
+        let v: f32 = 0.0
+        for k in 0u64..5u64 {
+            let p = ps[k]
+            v += saw(mut p, hz * by[k] * shake / RATE)
+            ps[k] = p
+        }
+        // a bow that goes to and fro very fast
+        let trem = if shiver > 0.0 { 1.0 - 0.55 * (0.5 + 0.5 * std.f32.sin(u * TURN * shiver)) } else { 1.0 }
+        let hit = bite * std.f32.exp(-u * 24.0)
+        let rosin = (t.dice.roll() * 2.0 - 1.0) * (0.05 + 0.55 * hit)
+        let open = std.f32.min(9000.0, hz * 2.0 + bright * (1100.0 + 5200.0 * hit) * grown)
+        let x = f.low(v * 0.2 + rosin * 0.25, open, 0.8)
+        cellar += (x - cellar) * 0.0125
+        let body = box.band(x, 290.0, 0.8) * 0.8 + g.band(x, 1450.0, 1.0) * 0.45
+        t.put(from + i, (x - cellar * 0.85 + body) * up * down * down * trem * grown * loud * (0.55 + 0.45 * bite * std.f32.exp(-u * 7.0) + 0.35 * (1.0 - bite)), pan, 0.30)
+    }
+}
+
+/// Low brass: the harder it is blown, the more it rasps.
+priv fn Tape.horns(mut t: Tape, s: f32, long: f32, hz: f32, loud: f32, rasp: f32, pan: f32) {
+    let from = at_of(s)
+    let ps: [f32; 3] = [t.dice.roll(), t.dice.roll(), t.dice.roll()]
+    let f = sieve()
+    let g = sieve()
+    for i in 0u64..at_of(long + 0.5) {
+        let u = i.to_f32() / RATE
+        let e = (1.0 - std.f32.exp(-u * 32.0)) * (if u > long { std.f32.exp(-(u - long) * 9.0) } else { 1.0 - 0.35 * std.f32.min(1.0, u / long) })
+        let scoop = 1.0 - 0.022 * std.f32.exp(-u * 26.0)
+        let v: f32 = 0.0
+        for k in 0u64..3u64 {
+            let p = ps[k]
+            v += saw(mut p, hz * scoop * (0.9965 + 0.0035 * k.to_f32()) / RATE)
+            ps[k] = p
+        }
+        let open = hz * 1.5 + rasp * 3600.0 * e * e * (0.55 + 0.45 * std.f32.exp(-u * 5.0))
+        let x = f.low(std.f32.tanh(v * (0.5 + rasp * 0.9)), open, 1.1)
+        t.put(from + i, (x + g.band(x, 620.0, 1.0) * 0.6) * e * loud * 0.5, pan, 0.36)
+    }
+}
+
+/// People singing one vowel, far off.
+priv fn Tape.voices(mut t: Tape, s: f32, long: f32, hz: f32, loud: f32, swell: (f32, f32), pan: f32) {
+    let from = at_of(s)
+    let ps: [f32; 4] = [t.dice.roll(), t.dice.roll(), t.dice.roll(), t.dice.roll()]
+    let f1 = sieve()
+    let f2 = sieve()
+    let f3 = sieve()
+    for i in 0u64..at_of(long + 0.9) {
+        let u = i.to_f32() / RATE
+        let e = std.f32.min(1.0, u / 0.22) * (if u > long { std.f32.max(0.0, 1.0 - (u - long) / 0.9) } else { 1.0 }) * bloodrig.lerp(swell.0, swell.1, std.f32.min(1.0, u / long))
+        let v: f32 = 0.0
+        for k in 0u64..4u64 {
+            let p = ps[k]
+            let w = 1.0 + 0.006 * std.f32.sin(u * (29.0 + 2.3 * k.to_f32()) + k.to_f32() * 2.0)
+            v += saw(mut p, hz * (0.994 + 0.004 * k.to_f32()) * w / RATE)
+            ps[k] = p
+        }
+        v += (t.dice.roll() - 0.5) * 0.25
+        let x = f1.band(v, 680.0, 4.5) + 0.55 * f2.band(v, 1120.0, 6.0) + 0.22 * f3.band(v, 2750.0, 7.0)
+        t.put(from + i, x * e * e * loud * 0.6, pan, 0.75)
+    }
+}
+
+/// Steel: partials that have nothing to do with each other, each dying at its own pace.
+priv fn Tape.steel(mut t: Tape, s: f32, loud: f32, hz: f32, rings: f32, pan: f32) {
+    let from = at_of(s)
+    let parts: [f32; 11] = [1.0, 1.483, 2.112, 2.756, 3.391, 4.17, 5.404, 6.79, 8.21, 9.93, 11.7]
+    for k in 0u64..11u64 {
+        let f = hz * parts[k] * (1.0 + (t.dice.roll() - 0.5) * 0.02)
+        if f > 17000.0 { continue }
+        let die = rings / (1.0 + 0.30 * k.to_f32())
+        let a = loud * (0.20 / (1.0 + 0.16 * k.to_f32())) * (0.6 + 0.8 * t.dice.roll())
+        let p = t.dice.roll()
+        for i in 0u64..at_of(die * 5.0) {
+            let u = i.to_f32() / RATE
+            p += f / RATE
+            t.put(from + i, std.f32.sin(p * TURN) * a * std.f32.exp(-u / die) * (1.0 + 0.3 * std.f32.sin(u * (19.0 + 6.0 * k.to_f32()))), pan, 0.30)
+        }
+    }
+    let f = sieve()
+    for i in 0u64..3600u64 {
+        let u = i.to_f32() / RATE
+        t.put(from + i, f.band(t.dice.roll() * 2.0 - 1.0, 4200.0, 0.8) * std.f32.exp(-u * 85.0) * loud * 1.7, pan, 0.2)
+    }
+}
+
+/// A heavy thing into water, and the drops that come down after it.
+priv fn Tape.water(mut t: Tape, s: f32, loud: f32, size: f32) {
+    let from = at_of(s)
+    let f = sieve()
+    let g = sieve()
+    for i in 0u64..at_of(0.25 + 1.1 * size) {
+        let u = i.to_f32() / RATE
+        let n = t.dice.roll() * 2.0 - 1.0
+        let k = std.f32.exp(-u * (7.0 - 4.2 * size))
+        t.put(from + i, (f.band(n, 500.0 + 1700.0 * (1.0 - k), 0.7) + 0.5 * g.band(n, 3200.0, 0.8)) * k * std.f32.min(1.0, u * 180.0) * loud, 0.0, 0.25)
+    }
+    for _k in 0i32..(5.0 + 34.0 * size).to_i32() {
+        let when = s + 0.05 + t.dice.roll() * (0.25 + 1.1 * size)
+        let hz = 420.0 + 1500.0 * t.dice.roll()
+        let a = loud * 0.13 * t.dice.roll()
+        let pan = t.dice.roll() * 1.2 - 0.6
+        let p: f32 = 0.0
+        for i in 0u64..3400u64 {
+            let u = i.to_f32() / RATE
+            p += hz * (1.0 + u * 16.0) / RATE
+            t.put(at_of(when) + i, std.f32.sin(p * TURN) * a * std.f32.exp(-u * 62.0), pan, 0.4)
+        }
+    }
+}
+
+/// Everything backwards: what is coming.
+priv fn Tape.rises(mut t: Tape, a: f32, b: f32, loud: f32) {
+    let from = at_of(a)
+    let f = sieve()
+    let n = at_of(b - a)
+    for i in 0u64..n {
+        let u = i.to_f32() / n.to_f32()
+        t.put(from + i, f.band(t.dice.roll() * 2.0 - 1.0, 260.0 + 5200.0 * u * u, 1.3) * u * u * u * loud, 0.0, 0.3)
+    }
+}
+
+/// How many notes fit between two blows, and then exactly that many.
+priv fn Tape.drives(mut t: Tape, a: f32, b: f32, roots: [f32], loud: f32, high: bool, drums: bool) {
+    let n = std.num.max(2u64, ((b - a) / 0.104 * 0.5 + 0.5).to_u64() * 2u64)
+    let step = (b - a) / n.to_f32()
+    let figure: [f32; 8] = [0.0, 12.0, 7.0, 12.0, 15.0, 12.0, 7.0, 10.0]
+    for i in 0u64..n {
+        let root = roots[std.num.min(roots.len() - 1u64, i * roots.len() / n)]
+        let s = a + step * i.to_f32()
+        let on = i % 4u64 == 0u64
+        let k = loud * (if on { 1.0 } else if i % 2u64 == 0u64 { 0.72 } else { 0.55 }) * (0.85 + 0.25 * i.to_f32() / n.to_f32())
+        t.bows(s, step * 0.62, note(root + 12.0 + figure[i % 8u64]), k * 0.60, 1.0, 1.0, (1.0, 1.0), 0.0, -0.25)
+        t.bows(s, step * 0.55, note(root + if on { 0.0 } else { 12.0 }), k * 0.62, 0.55, 1.0, (1.0, 1.0), 0.0, 0.2)
+        if high { t.bows(s, step * 0.50, note(root + 36.0 + figure[(i * 3u64 + 2u64) % 8u64]), k * 0.24, 1.3, 1.0, (1.0, 1.0), 0.0, 0.35) }
+        if drums && i > 0u64 { if on { t.drum(s, 0.62 * loud, 62.0, 0.20, -0.15) } else if i % 8u64 == 3u64 || i % 8u64 == 6u64 || i + 2u64 >= n { t.drum(s, 0.40 * loud, 96.0, 0.13, 0.3) } else if high { t.drum(s, 0.17 * loud, 150.0, 0.07, -0.4) } }
+    }
+}
+
+priv fn Tape.stab(mut t: Tape, s: f32, root: f32, long: f32, loud: f32) {
+    for (k, p) in [(0.0f32, 0.0f32), (12.0, -0.3), (19.0, 0.3), (24.0, -0.1), (27.0, 0.2)] { t.horns(s, long, note(root + k), loud * (if k < 1.0 { 0.9 } else { 0.55 }), 0.9, p) }
+    t.drum(s, 1.0 * loud, 52.0, 0.30, 0.0)
+    t.drum(s + 0.004, 0.7 * loud, 78.0, 0.20, 0.25)
+}
+
+priv fn when(list: [(f32, u32, f32)], kind: u32, nth: u64) -> f32 {
+    let n = nth
+    for (s, k, _v) in list { if k == kind {
+        if n == 0u64 { return s }
+        n -= 1
+    } }
+    0.0
+}
+
+/// A string that is plucked.
+priv fn Tape.pluck(mut t: Tape, s: f32, hz: f32, loud: f32, pan: f32) {
+    let n = (RATE / hz).to_u64()
+    let line = [(t.dice.roll() * 2.0 - 1.0) for _i in 0u64..n]
+    let from = at_of(s)
+    let low: f32 = 0.0
+    for i in 0u64..at_of(0.9) {
+        let j = i % n
+        let v = line[j]
+        line[j] = (v + line[(j + 1u64) % n]) * 0.4965
+        low += (v - low) * 0.45
+        t.put(from + i, low * loud, pan, 0.28)
+    }
+}
+
+/// An animal as large as a house.
+priv fn Tape.roar(mut t: Tape, s: f32, loud: f32, long: f32) {
+    let from = at_of(s)
+    let p: [f32; 3] = [0.0, 0.0, 0.0]
+    let f = sieve()
+    let g = sieve()
+    let h = sieve()
+    for i in 0u64..at_of(long) {
+        let u = i.to_f32() / RATE
+        let k = u / long
+        let e = std.f32.min(1.0, u / 0.10) * std.f32.pow(1.0 - k, 0.8)
+        let rough = 1.0 + 0.34 * std.f32.sin(u * TURN * 31.0) + 0.16 * std.f32.sin(u * TURN * 47.0)
+        let v: f32 = 0.0
+        for (j, hz) in [(0u64, 58.0f32), (1u64, 87.0), (2u64, 117.0)] {
+            let q = p[j]
+            v += saw(mut q, hz * (1.55 - 0.75 * k) * rough / RATE)
+            p[j] = q
+        }
+        let n = t.dice.roll() * 2.0 - 1.0
+        let x = f.band(std.f32.tanh(v * 1.4) + n * 0.9, 420.0 + 700.0 * std.f32.sin(3.1416 * std.f32.min(1.0, k * 1.3)), 1.1) + 0.6 * g.band(v + n, 1500.0 - 600.0 * k, 1.4) + 0.8 * h.low(v, 160.0, 0.8)
+        t.put(from + i, std.f32.tanh(x * 1.3) * e * loud, 0.0, 0.45)
+    }
+}
+
+priv fn Tape.fire(mut t: Tape, s: f32, long: f32, loud: f32) {
+    let from = at_of(s)
+    let f = sieve()
+    let g = sieve()
+    let slow: f32 = 0.0
+    for i in 0u64..at_of(long + 0.9) {
+        let u = i.to_f32() / RATE
+        let e = std.f32.min(1.0, u / 0.14) * (if u > long { std.f32.max(0.0, 1.0 - (u - long) / 0.9) } else { 1.0 })
+        let n = t.dice.roll() * 2.0 - 1.0
+        slow += (n - slow) * 0.0022
+        let x = f.low(n, 620.0 + 9000.0 * std.f32.abs(slow), 0.8) + 0.35 * g.band(n, 2300.0, 0.6) * (0.5 + 14.0 * std.f32.abs(slow))
+        t.put(from + i, x * e * e * loud, 0.0, 0.2)
+    }
+}
+
+/// `heard`: when, what and how loud. `blades`: how fast the tip goes, picture by picture.
+pub fn scored(heard: Vec<(f32, u32, f32)>, blades: Vec<f32>, long: f32) -> (Vec<f32>, Vec<f32>) needs { std.tasks.Tasks } {
+    let n = at_of(long)
+    let h = heard.view_of()
+    let (melt1, rise1, melt2, rise2, roar1) = (when(h, 10u32, 0u64), when(h, 11u32, 0u64), when(h, 10u32, 1u64), when(h, 11u32, 1u64), when(h, 12u32, 0u64))
+    let (hands, turns, off, dives, odd, bites, fight, hurt, kneels) = (when(h, 30u32, 0u64), when(h, 31u32, 0u64), when(h, 32u32, 0u64), when(h, 33u32, 0u64), when(h, 34u32, 0u64), when(h, 35u32, 0u64), when(h, 36u32, 0u64), when(h, 37u32, 0u64), when(h, 38u32, 0u64))
+    let (pop1, pop2, army_, cheer, charge, leaps, grows, cut, lands, calm, title) = (when(h, 15u32, 0u64), when(h, 15u32, 1u64), when(h, 20u32, 0u64), when(h, 21u32, 0u64), when(h, 22u32, 0u64), when(h, 23u32, 0u64), when(h, 24u32, 0u64), when(h, 6u32, 0u64), when(h, 7u32, 0u64), when(h, 25u32, 0u64), when(h, 26u32, 0u64))
+    let hits = [q.0 for q in heard if q.1 == 3u32 && q.0 > fight]
+    let tapes = std.tasks.par_map([0u64, 1u64, 2u64, 3u64, 4u64, 5u64]) { which =>
+        let t = Tape { l: Vec.filled<f32>(n, 0.0), r: Vec.filled<f32>(n, 0.0), wet: Vec.filled<f32>(n, 0.0), dice: Dice.new(which + 3u64) }
+        if which == 0u64 {
+            // almost nothing, and then the first one is there: small, curious feet on plucked strings
+            t.bows(melt1, rise1 - melt1 + 0.4, note(12.0), 0.20, 0.5, 0.0, (0.2, 1.0), 0.0, 0.0)
+            t.rises(rise1 - 0.8, rise1, 0.20)
+            let d = 0.235
+            let tune: [f32; 12] = [36.0, 43.0, 39.0, 43.0, 38.0, 43.0, 39.0, 46.0, 44.0, 43.0, 39.0, 38.0]
+            let k = 0u64
+            let s = hands - 0.5
+            while s < turns - 0.1 {
+                t.pluck(s, note(tune[k % 12u64]), 0.85, if k % 2u64 == 0u64 { -0.3 } else { 0.3 })
+                if k % 4u64 == 0u64 { t.pluck(s, note(24.0), 0.70, 0.0) }
+                s += d
+                k += 1
+            }
+            // somebody writes behind him
+            t.bows(turns, melt2 - turns + 0.3, note(0.0), 0.34, 0.5, 0.0, (0.3, 1.0), 0.0, 0.0)
+            t.bows(turns + 0.3, rise2 - turns - 0.3, note(37.0), 0.15, 1.0, 0.0, (0.1, 1.5), 12.0, 0.4)
+            t.bows(turns + 0.3, rise2 - turns - 0.3, note(38.0), 0.12, 1.0, 0.0, (0.1, 1.5), 13.0, -0.4)
+            t.rises(rise2 - 1.0, rise2, 0.50)
+            // what it looks like when it is there
+            let b = (roar1 - rise2) / 3.0
+            for (i, root) in [(0.0f32, 0.0f32), (1.0, 1.0), (2.0, -4.0)] {
+                for (k2, p, v) in [(0.0f32, 0.0f32, 1.0f32), (12.0, -0.3, 0.7), (19.0, 0.3, 0.5)] { t.horns(rise2 + b * i, b * 0.92, note(root + k2), v * 0.60, 0.75, p) }
+                t.drum(rise2 + b * i, 0.85, 50.0, 0.32, 0.0)
+            }
+            t.bows(roar1, off - roar1, note(13.0), 0.24, 1.0, 0.0, (1.2, 0.3), 14.0, 0.2)
+        } else if which == 1u64 {
+            // run
+            let mid = off + (dives - off) * 0.5
+            t.drives(off, mid, [0.0, 0.0], 0.92, false, true)
+            t.drives(mid, dives, [-4.0, -2.0], 1.05, true, true)
+            t.stab(off, 0.0, 0.25, 0.70)
+            t.stab(mid, -4.0, 0.25, 0.75)
+            t.boom(dives, 0.7, 0.4)
+            // is it over? small feet again, and a clock
+            let s = odd + 0.1
+            let k = 0u64
+            while s < pop2 - 0.15 {
+                let x: [f32; 8] = [36.0, 37.0, 36.0, 42.0, 36.0, 37.0, 43.0, 42.0]
+                if s < pop1 - 0.15 || s > pop1 + 0.45 { t.pluck(s, note(x[k % 8u64]), 0.75, if k % 2u64 == 0u64 { -0.35 } else { 0.35 }) }
+                if k % 2u64 == 0u64 { t.drum(s, 0.13, 210.0, 0.04, 0.4) }
+                s += 0.27
+                k += 1
+            }
+            t.bows(odd, pop2 - odd, note(0.0), 0.16, 0.4, 0.0, (0.8, 1.0), 0.0, 0.0)
+            // oh. That is a lot of sword
+            t.stab(pop2, 0.0, 0.55, 0.80)
+            for (i, k2) in [(0.0f32, 12.0f32), (0.16, 11.0), (0.30, 10.0), (0.43, 7.0)] { t.horns(pop2 + 0.25 + i, 0.16, note(k2), 0.45, 0.55, 0.15) }
+            t.rises(bites - 0.35, bites, 0.30)
+            t.stab(bites, 1.0, 0.35, 0.95)
+            t.boom(bites, 0.7, 0.35)
+            t.bows(bites + 0.3, fight - bites - 0.3, note(0.0), 0.40, 0.8, 0.0, (0.5, 1.2), 11.0, 0.0)
+            t.bows(bites + 0.3, fight - bites - 0.3, note(24.0), 0.24, 1.0, 0.0, (0.3, 1.3), 12.0, 0.3)
+        } else if which == 2u64 {
+            // the fight, from blow to blow
+            let marks: Vec<f32> = [fight]
+            for s in hits { if s - marks[marks.len() - 1u64] > 0.35 && s < hurt - 0.3 { marks.push(s) } }
+            marks.push(hurt)
+            for i in 0u64..marks.len() - 1u64 {
+                let roots: [f32; 4] = [0.0, -2.0, -4.0, 1.0]
+                t.drives(marks[i], marks[i + 1u64], [roots[i % 4u64]], 1.0 + 0.05 * i.to_f32(), true, true)
+                t.stab(marks[i], roots[i % 4u64], 0.28, 0.72)
+            }
+            // it has him: everything stops, and one cello is left
+            t.boom(hurt, 1.0, 0.5)
+            t.stab(hurt, -6.0, 0.20, 0.85)
+            let d = (army_ - kneels - 0.3) / 6.0
+            for (i, k, m) in [(0.0f32, 24.0f32, 1.5f32), (1.5, 22.0, 0.5), (2.0, 20.0, 1.5), (3.5, 19.0, 2.3)] { t.bows(kneels + 0.15 + d * i, d * m * 1.03, note(k), 0.70, 0.8, 0.0, (0.7, 1.0), 0.0, 0.05) }
+            t.bows(kneels, army_ - kneels, note(0.0), 0.20, 0.4, 0.0, (0.5, 0.9), 0.0, -0.1)
+            for k in 0i32..3i32 {
+                t.drum(kneels + 0.35 + k.to_f32() * 0.78, 0.34, 44.0, 0.15, 0.0)
+                t.drum(kneels + 0.53 + k.to_f32() * 0.78, 0.22, 40.0, 0.13, 0.0)
+            }
+        } else if which == 3u64 {
+            // he is not alone: it begins low and far off and comes nearer
+            let d = (cheer - army_) / 3.0
+            for i in 0i32..3i32 {
+                let roots: [f32; 3] = [0.0, -4.0, -2.0]
+                let s = army_ + d * i.to_f32()
+                t.drives(s, s + d, [roots[i.to_u64()]], 0.45 + 0.24 * i.to_f32(), i == 2i32, true)
+                for (k, p) in [(24.0f32, -0.4f32), (31.0, 0.35), (36.0, 0.0)] { t.voices(s, d, note(k + roots[i.to_u64()]), 0.13 + 0.06 * i.to_f32(), (0.7, 1.15), p) }
+            }
+            t.rises(cheer - 0.9, cheer, 0.45)
+            t.stab(cheer, 5.0, charge - cheer, 0.95)
+            t.boom(cheer, 0.7, 0.4)
+            let e = (leaps - charge) / 4.0
+            for i in 0i32..4i32 {
+                let roots: [f32; 4] = [5.0, 1.0, 3.0, 7.0]
+                let root = roots[i.to_u64()]
+                let s = charge + e * i.to_f32()
+                t.drives(s, s + e, [root], 1.10 + 0.05 * i.to_f32(), true, true)
+                t.stab(s, root, e * 0.6, 0.78)
+                for (k, p) in [(24.0f32, -0.4f32), (31.0, 0.35), (36.0, 0.0), (39.0, 0.2)] { t.voices(s, e, note(k + root), 0.21, (1.1, 1.0), p) }
+            }
+        } else if which == 4u64 {
+            // in the air there is no drum
+            t.stab(leaps, 7.0, 0.3, 0.8)
+            for (k, p) in [(26.0f32, -0.4f32), (31.0, 0.0), (35.0, 0.4), (43.0, 0.15)] { t.voices(leaps, cut - leaps - 0.20, note(k), 0.26, (0.45, 1.55), p) }
+            for q in 0i32..8i32 {
+                let d = (cut - grows) / 8.0
+                for (k, p) in [(12.0f32, -0.2f32), (24.0, 0.2), (31.0, -0.4), (36.0, 0.4)] { t.bows(grows + d * q.to_f32(), d * 1.05, note(k + q.to_f32()), 0.20, 1.0, 0.0, (0.6 + 0.09 * q.to_f32(), 0.7 + 0.09 * q.to_f32()), 13.0, p) }
+            }
+            t.boom(grows, 0.8, 0.9)
+            t.rises(cut - 1.1, cut - 0.16, 0.55)
+            // one blow
+            t.boom(cut, 1.15, 0.5)
+            t.boom(lands, 1.35, 1.0)
+            t.drum(lands, 1.2, 46.0, 0.5, 0.0)
+            // and it is a major chord at last
+            for (k, p, v) in [(2.0f32, 0.0f32, 1.0f32), (14.0, -0.25, 0.75), (21.0, 0.25, 0.65), (26.0, -0.35, 0.55), (30.0, 0.35, 0.50)] { t.horns(lands, calm - lands + 0.2, note(k), v * 0.62, 0.65, p) }
+            for (k, p) in [(26.0f32, -0.4f32), (30.0, 0.3), (33.0, 0.0), (38.0, 0.45), (42.0, -0.2)] { t.voices(lands, title - lands, note(k), 0.23, (1.25, 0.6), p) }
+            // his own little tune, all of them together now
+            let tune: [f32; 8] = [26.0, 33.0, 30.0, 33.0, 28.0, 33.0, 35.0, 38.0]
+            let d = (title - calm) / 8.0
+            for i in 0u64..8u64 {
+                let s = calm + d * i.to_f32()
+                t.bows(s, d * 0.9, note(tune[i]), 0.40, 0.9, 0.3, (1.0, 1.0), 0.0, -0.1)
+                t.bows(s, d * 0.9, note(tune[i] + 12.0), 0.26, 1.1, 0.3, (1.0, 1.0), 0.0, 0.3)
+                t.pluck(s, note(tune[i] + 12.0), 0.30, 0.3)
+                t.drum(s, if i % 2u64 == 0u64 { 0.45 } else { 0.22 }, if i % 4u64 == 0u64 { 54.0 } else { 88.0 }, 0.16, 0.1)
+            }
+            t.rises(title - 0.5, title, 0.35)
+            let rest = long - title
+            t.boom(title, 1.0, 0.9)
+            for (k, p, v) in [(2.0f32, 0.0f32, 1.0f32), (14.0, -0.25, 0.8), (21.0, 0.25, 0.7), (26.0, -0.35, 0.6), (30.0, 0.35, 0.55)] { t.horns(title, rest * 0.45, note(k), v * 0.60, 0.7, p) }
+            for (k, p) in [(26.0f32, -0.4f32), (30.0, 0.3), (33.0, 0.0), (38.0, 0.45)] { t.voices(title, rest * 0.62, note(k), 0.24, (1.3, 0.4), p) }
+            for (i, k) in [(0u64, 38.0f32), (1u64, 45.0), (2u64, 42.0), (3u64, 50.0)] { t.pluck(long - 2.2 + 0.24 * i.to_f32(), note(k), 0.34, 0.2) }
+        } else {
+            // what happens in the picture
+            for (s, k, v) in heard {
+                if k == 1u32 {
+                    t.steel(s, 0.13, 1900.0 + 700.0 * t.dice.roll(), 0.008, 0.0)
+                    t.drum(s, 0.24, 190.0 + 70.0 * t.dice.roll(), 0.02, 0.0)
+                } else if k == 2u32 { t.water(s, 0.10 + 0.14 * v, 0.05) } else if k == 3u32 {
+                    // into flesh, with steel in it
+                    t.water(s, 0.75, 0.30)
+                    t.drum(s, 0.85, 88.0, 0.10, 0.0)
+                    t.steel(s, 0.40, 700.0 + 200.0 * t.dice.roll(), 0.30, 0.1)
+                    t.roar(s + 0.05, 0.50, 0.75)
+                } else if k == 4u32 { t.steel(s, 0.42, 2500.0, 0.55, 0.1) } else if k == 5u32 {
+                    t.drum(s, 1.1, 60.0, 0.22, 0.0)
+                    t.water(s + 0.05, 0.5, 0.3)
+                } else if k == 6u32 {
+                    t.water(s, 1.2, 1.0)
+                    t.water(s + 0.15, 0.9, 1.0)
+                    t.steel(s, 0.60, 420.0, 1.1, 0.1)
+                    t.roar(s + 0.02, 0.45, 0.5)
+                } else if k == 7u32 { t.water(s, 1.3, 1.0) } else if k == 10u32 {
+                    for _i in 0i32..(40.0 * v).to_i32() { t.pluck(s + 0.2 + 1.3 * t.dice.roll(), 300.0 + 900.0 * t.dice.roll(), 0.035, t.dice.roll() * 1.4 - 0.7) }
+                    t.water(s + 0.45, 0.35 * v, 0.8)
+                } else if k == 11u32 { t.water(s, 0.35 * std.f32.min(3.0, v) + 0.1, 0.35 + 0.2 * v) } else if k == 12u32 { t.roar(s, 0.85 * v + 0.1, 1.1 + 0.6 * v) } else if k == 13u32 {
+                    t.drum(s, 0.7, 150.0, 0.05, 0.0)
+                    t.steel(s, 0.25, 820.0, 0.04, 0.0)
+                } else if k == 14u32 { t.fire(s, 0.20, 0.50) } else if k == 15u32 {
+                    t.water(s, 0.35 * v, 0.2)
+                    if v > 1.0 { t.steel(s, 0.6, 330.0, 1.0, 0.0) } else { t.steel(s, 0.22, 3100.0, 0.45, 0.2) }
+                } else if k == 16u32 { t.fire(s, v, 0.95) } else if k == 20u32 {
+                    for i in 0i32..14i32 { t.water(s + i.to_f32() * 0.14 + t.dice.roll() * 0.08, 0.16, 0.3) }
+                } else if k == 21u32 {
+                    // three hundred throats
+                    for _i in 0i32..40i32 {
+                        let at = s + t.dice.roll() * 0.22
+                        let hz = 210.0 + 300.0 * t.dice.roll()
+                        let pan = t.dice.roll() * 1.6 - 0.8
+                        let f = sieve()
+                        let p = t.dice.roll()
+                        for i in 0u64..at_of(0.75) {
+                            let u = i.to_f32() / RATE
+                            let x = f.band(saw(mut p, hz * (0.85 + 0.45 * std.f32.sin(3.1416 * std.f32.min(1.0, u * 1.6))) / RATE), 900.0 + 500.0 * u, 2.4)
+                            t.put(at_of(at) + i, x * std.f32.sin(3.1416 * u / 0.75) * 0.10, pan, 0.4)
+                        }
+                    }
+                } else if k == 24u32 { t.water(s, 0.5, 0.5) } else if k == 26u32 { t.water(s + 0.1, 0.45, 0.9) }
+            }
+            // an army runs through water
+            for i in 0i32..120i32 { t.water(charge + (leaps + 1.2 - charge) * i.to_f32() / 120.0 + 0.05 * t.dice.roll(), 0.07 + 0.05 * t.dice.roll(), 0.05) }
+            // the air that a blade cuts
+            let wide = sieve()
+            let soft: f32 = 0.0
+            for i in 0u64..n {
+                let at = i.to_f32() / RATE * FPS
+                let k = at.to_u64()
+                if k + 1u64 >= blades.len() { break }
+                let x = t.dice.roll() * 2.0 - 1.0
+                soft += (std.f32.max(0.0, std.f32.min(30.0, bloodrig.lerp(blades[k], blades[k + 1u64], at - k.to_f32())) - 5.0) * 0.050 - soft) * 0.0009
+                t.put(i, wide.band(x, 420.0 + 900.0 * soft, 1.8) * soft * soft * 0.42, 0.0, 0.2)
+            }
+        }
+        t
+    }
+    let l = Vec.filled<f32>(n, 0.0)
+    let r = Vec.filled<f32>(n, 0.0)
+    let wet = Vec.filled<f32>(n, 0.0)
+    for i in 0u64..n {
+        // for a breath before the cut there is nothing at all
+        let s = i.to_f32() / RATE
+        let hush = 1.0 - bloodrig.smoothstep((s - cut + 0.22) / 0.06) * (if s < cut { 1.0 } else { 0.0 })
+        for k in 0u64..tapes.len() {
+            l[i] += tapes[k].l[i] * hush
+            r[i] += tapes[k].r[i] * hush
+            wet[i] += tapes[k].wet[i] * hush
+        }
+    }
+    finished(l, r, wet, long)
+}
+
+/// A large dark hall, and then as loud as it may be.
+priv fn finished(l: Vec<f32>, r: Vec<f32>, wet: Vec<f32>, long: f32) -> (Vec<f32>, Vec<f32>) {
+    let n = l.len()
+    let size: [u64; 8] = [1423u64, 1777u64, 2137u64, 2521u64, 2963u64, 3359u64, 3863u64, 4409u64]
+    let lines = [Vec.filled<f32>(s, 0.0) for s in size]
+    let dull: [f32; 8] = [0.0; 8]
+    let early = Vec.filled<f32>(960u64, 0.0)
+    let a = Vec.filled<f32>(n, 0.0)
+    let b = Vec.filled<f32>(n, 0.0)
+    let peak: f32 = 0.0
+    for i in 0u64..n {
+        let x = early[i % 960u64]
+        early[i % 960u64] = wet[i]
+        let v: [f32; 8] = [0.0; 8]
+        let sum: f32 = 0.0
+        for k in 0u64..8u64 {
+            dull[k] += (lines[k][i % size[k]] - dull[k]) * 0.42
+            v[k] = dull[k]
+            sum += v[k]
+        }
+        for k in 0u64..8u64 {
+            // what each gives back to all of them
+            let g = std.f32.pow(0.001, size[k].to_f32() / RATE / 2.6)
+            lines[k][i % size[k]] = (v[k] - sum * 0.25) * g + x * 0.35
+        }
+        a[i] = l[i] + (v[0] - v[2] + v[4] - v[6]) * 0.55
+        b[i] = r[i] + (v[1] - v[3] + v[5] - v[7]) * 0.55
+        peak = std.f32.max(peak, std.f32.max(std.f32.abs(a[i]), std.f32.abs(b[i])))
+    }
+    // loud and quiet nearer to each other, without a click
+    let level = 2.1 / std.f32.max(0.5, peak)
+    let held: f32 = 0.0
+    for i in 0u64..n {
+        let most = std.f32.max(std.f32.abs(a[i]), std.f32.abs(b[i]))
+        held += (most - held) * (if most > held { 0.02 } else { 0.00012 })
+        // only what is far too loud is held back
+        let gain = 1.0 / std.f32.max(1.0, held * 0.62)
+        let s = i.to_f32() / RATE
+        let fade = std.f32.min(1.0, s * 8.0) * std.f32.min(1.0, std.f32.max(0.0, long - s) * 1.6)
+        a[i] = std.f32.tanh(a[i] * gain * level) * 0.94 * fade
+        b[i] = std.f32.tanh(b[i] * gain * level) * 0.94 * fade
+    }
+    (a, b)
+}

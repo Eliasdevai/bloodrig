@@ -1,0 +1,73 @@
+/// Half bones: at every joint one that turns half as far as the joint does, for the skin that lies over it. An elbow or a knee stays round
+/// instead of folding, and a back bends in more places than it has bones.
+namespace bloodrig
+
+pub struct Half {
+    pub joint: u64
+}
+
+/// The same figure with half bones at the end of its skeleton, and the joint each one belongs to.
+pub fn with_halves(c: Character) -> (Character, Vec<Half>) {
+    let out = c.clone()
+    let halves: Vec<Half> = []
+    let n = c.skel.bones.len()
+    let which = Vec.filled<u64>(n, 0u64)
+    for i in 0u64..c.mesh.verts.len() {
+        let v = c.mesh.verts[i]
+        if v.loose > 0u16 || v.w1 <= 0.0 || v.w2 > 0.0 && v.w2 > 0.25 { continue }
+        let a = v.j0.to_u64()
+        let b = v.j1.to_u64()
+        if a == b { continue }
+        // one of both hangs on the other
+        let a_up = c.skel.bones[b].parent == a.to_i64()
+        if !a_up && c.skel.bones[a].parent != b.to_i64() { continue }
+        let joint = if a_up { b } else { a }
+        let root = if a_up { a } else { b }
+        if c.skel.bones[joint].parent < 0 { continue }
+        if which[joint] == 0u64 {
+            which[joint] = n + halves.len()
+            halves.push(Half { joint })
+            let q = c.skel.bones[joint]
+            out.skel.bones.push(Bone { name: "${q.name}.half", parent: q.parent, rest_t: q.rest_t, rest_r: q.rest_r })
+            out.skel.bind_world.push(c.skel.bind_world[joint])
+            out.skel.inv_bind.push(c.skel.inv_bind[joint])
+        }
+        let both = v.w0 + v.w1
+        let far = (if a_up { v.w1 } else { v.w0 }) / both
+        let end = if far < 0.5 { root } else { joint }
+        let half = if far < 0.5 { 2.0 * far } else { 2.0 - 2.0 * far }
+        // the larger one first: that is what others look at
+        let first = half >= 0.5
+        out.mesh.verts[i].j0 = (if first { which[joint] } else { end }).to_u16()
+        out.mesh.verts[i].j1 = (if first { end } else { which[joint] }).to_u16()
+        out.mesh.verts[i].w0 = both * (if first { half } else { 1.0 - half })
+        out.mesh.verts[i].w1 = both * (if first { 1.0 - half } else { half })
+    }
+    (out, halves)
+}
+
+/// A pose for the figure with half bones.
+pub fn with_half_turns(skel: Skeleton, halves: [Half], pose: PoseFrame) -> PoseFrame {
+    let out = pose.clone()
+    for h in halves {
+        let rest = skel.bones[h.joint].rest_r
+        out.rots.push(q_nlerp(rest, q_align(rest, pose.rots[h.joint]), 0.5))
+        if pose.scales.len() > 0u64 { out.scales.push(v3_lerp(v3(1.0, 1.0, 1.0), pose.scales[h.joint], 0.5)) }
+    }
+    out
+}
+
+test "fine: at rest half bones change nothing, and a bent elbow keeps more of its thickness" {
+    provide { std.tasks.PoolTasks } {
+        let c = make_character("{\"body\": {\"arm_length\": 1.5}}")?
+        let (f, halves) = with_halves(c)
+        assert halves.len() > 4u64 && f.skel.bones.len() == c.skel.bones.len() + halves.len()
+        let rest = PoseFrame { rots: [b.rest_r for b in c.skel.bones], hips: c.skel.bones[B_HIPS].rest_t, scales: [] }
+        let skin = skin_of(f.skel, with_half_turns(c.skel, halves.view_of(), rest))
+        for v in f.mesh.verts {
+            if v.loose > 0u16 { continue }
+            assert std.f32.abs(v.w0 + v.w1 + v.w2 + v.w3 - 1.0) < 0.001
+            assert v3_len(v3_sub(m4_pt(skin[v.j0.to_u64()], v.pos), v.pos)) < 0.002 * c.skel.total_h
+        }
+    }
+}

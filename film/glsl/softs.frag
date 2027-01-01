@@ -1,0 +1,4 @@
+#version 300 es
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DShadow;
+in vec2 q; out vec4 o; uniform sampler2D src; uniform vec2 one; uniform float sharp, open, high; float coc(float d) { return clamp(abs(d - sharp) / max(d, .05) * open, 0., 1.) * 17.; }
+void main() { vec4 c = texture(src, q); float me = coc(c.a), all = 1.; vec3 s = c.rgb; float most = max(me, 2.); for (int i = 1; i < 20; i++) { float r = sqrt(float(i) / 20.) * 17., a = float(i) * 2.39996; vec2 at = q + vec2(cos(a), sin(a)) * r * one; vec4 d = texture(src, at); float k = coc(d.a); if (d.a > c.a) k = min(k, me * 1.6); float w = smoothstep(r - 1.2, r + 1.2, k); s += min(d.rgb, vec3(9.)) * w; all += w; } for (int i = 0; i < 4; i++) me = min(me, coc(texture(src, q + (vec2(i & 1, i >> 1) * 2. - 1.) * one * 1.2).a)); o = vec4(s / all, me); }

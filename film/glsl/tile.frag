@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DShadow;
+in vec2 q; out vec4 o; uniform sampler2D src; uniform vec2 one; void main() { vec2 m = vec2(0); float l = 0.; for (int x = 0; x < 6; x++) for (int y = 0; y < 6; y++) { vec2 v = texture(src, q + (vec2(x, y) - 2.5) * one * 5.).rg; float k = dot(v, v); if (k > l) { l = k; m = v; } } o = vec4(m, 0, 1); }

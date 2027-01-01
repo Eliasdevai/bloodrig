@@ -1,0 +1,275 @@
+/// A body that knows how wide it is. The shape of trunk, clothes and head is measured once, all the way round, on the finished figure; then,
+/// in every picture and whatever the pose came from, arms and what they hold are kept outside of it. Nothing here knows a recipe or a
+/// clip, so it holds for figures that nobody has thought of yet.
+namespace bloodrig
+
+const ROWS: u64 = 12u64
+const SIDES_OF: u64 = 24u64
+
+/// The outside of everything that goes along with one bone of the trunk, as it was built: how far from its axis, by height and direction.
+pub struct Girth {
+    pub bone: u64
+    low: f32
+    high: f32
+    mid: V3
+    far: Vec<f32>
+}
+
+/// A spot on an arm or on what it holds, and how thick it is there.
+@derive(Copy)
+struct Feeler {
+    bone: u64
+    at: V3
+    r: f32
+    /// it can only get away by the whole arm, not by the forearm alone
+    upper: bool
+}
+
+pub struct Aware {
+    girths: Vec<Girth>
+    /// left and right
+    arms: [Vec<Feeler>; 2]
+}
+
+const TRUNK: [u64; 4] = [B_HIPS, B_SPINE, B_CHEST, B_HEAD]
+
+/// The bone of the trunk that a bone goes along with; none for arms and legs and what hangs on them.
+priv fn goes_with(skel: Skeleton, bone: u64) -> Option<u64> {
+    let j = bone.to_i64()
+    while j >= 0 {
+        let u = j.to_u64()
+        if u == B_HIPS || u == B_SPINE || u == B_CHEST || u == B_HEAD { return .Some(u) }
+        if u >= B_UPPERARM_L && u <= B_HANDSLOT_R || u >= B_UPPERLEG_L && u < CORE_BONE_COUNT { return .None }
+        j = skel.bones[u].parent
+    }
+    .None
+}
+
+/// `holds`: whether what is in the left and the right hand has to stay outside too.
+pub fn aware_of(c: Character, holds: [bool; 2]) -> Aware {
+    let out = Aware { girths: [], arms: [[], []] }
+    if c.being is .Monster(_) { return out }
+    let n = c.skel.bones.len()
+    let home = [goes_with(c.skel, i) for i in 0u64..n]
+    for bone in TRUNK {
+        let mine: Vec<V3> = []
+        // the flat insides of large triangles count too
+        for t in 0u64..c.mesh.tris.len() / 3u64 {
+            let a = c.mesh.verts[c.mesh.tris[t * 3u64].to_u64()]
+            let b = c.mesh.verts[c.mesh.tris[t * 3u64 + 1u64].to_u64()]
+            let d = c.mesh.verts[c.mesh.tris[t * 3u64 + 2u64].to_u64()]
+
+            let .Some(h) = home[a.j0.to_u64()] else { continue }
+            if h != bone { continue }
+            for p in [a.pos, v3_lerp(a.pos, b.pos, 0.5), v3_lerp(b.pos, d.pos, 0.5), v3_lerp(d.pos, a.pos, 0.5), v3_mul(v3_add(v3_add(a.pos, b.pos), d.pos), 1.0 / 3.0)] {
+                // a cape, a scarf or a tail gives way; only a skirt keeps its place round the hips
+                if a.loose > 0u16 && (bone != B_HIPS || std.f32.sqrt(p.x * p.x + p.z * p.z) > 0.24 * c.skel.total_h) { continue }
+                mine.push(p)
+            }
+        }
+        if mine.len() < 12u64 { continue }
+        let low: f32 = 1.0e9
+        let high: f32 = -1.0e9
+        let mid = v3_zero()
+        for p in mine {
+            low = std.f32.min(low, p.y)
+            high = std.f32.max(high, p.y)
+            mid = v3_add(mid, p)
+        }
+        mid = v3_mul(mid, 1.0 / mine.len().to_f32())
+        mid.x = 0.0
+        let far = Vec.filled<f32>(ROWS * SIDES_OF, 0.0)
+        for p in mine {
+            let row = std.num.min(ROWS - 1u64, ((p.y - low) / std.f32.max(1.0e-4, high - low) * ROWS.to_f32()).to_u64())
+            let way = std.f32.atan2(p.x - mid.x, p.z - mid.z) / TAU + 0.5
+            let side = (way * SIDES_OF.to_f32()).to_u64() % SIDES_OF
+            let r = std.f32.sqrt((p.x - mid.x) * (p.x - mid.x) + (p.z - mid.z) * (p.z - mid.z))
+            far[row * SIDES_OF + side] = std.f32.max(far[row * SIDES_OF + side], r)
+        }
+        // where no point fell the neighbours tell
+        for _k in 0i32..1i32 {
+            let was = far.clone()
+            for row in 0u64..ROWS { for side in 0u64..SIDES_OF { if was[row * SIDES_OF + side] <= 0.0 {
+                let near = std.f32.max(was[row * SIDES_OF + (side + 1u64) % SIDES_OF], was[row * SIDES_OF + (side + SIDES_OF - 1u64) % SIDES_OF])
+                if near <= 0.0 && row > 0u64 { near = was[(row - 1u64) * SIDES_OF + side] }
+                if near <= 0.0 && row + 1u64 < ROWS { near = was[(row + 1u64) * SIDES_OF + side] }
+                far[row * SIDES_OF + side] = near
+            } } }
+        }
+        out.girths.push(Girth { bone, low, high, mid, far })
+    }
+    for i in 0u64..2u64 { out.arms[i] = knobs_of(c, i == 0u64, holds[i]) }
+    out
+}
+
+priv fn knobs_of(c: Character, left: bool, holds: bool) -> Vec<Feeler> {
+    let out: Vec<Feeler> = []
+    let (upper, lower, hand, last) = if left { (B_UPPERARM_L, B_LOWERARM_L, B_HAND_L, B_HANDSLOT_L) } else { (B_UPPERARM_R, B_LOWERARM_R, B_HAND_R, B_HANDSLOT_R) }
+    let b = c.skel.bind_world
+    for (bone, end, high) in [(upper, lower, true), (lower, hand, false)] {
+        let p = b[bone].c3
+        let d = v3_sub(b[end].c3, p)
+        let long = v3_len(d)
+        if long < 1.0e-4 { continue }
+        let u = v3_mul(d, 1.0 / long)
+        let sum: f32 = 0.0
+        let many: f32 = 0.0
+        for v in c.mesh.verts { if v.loose == 0u16 && v.j0.to_u64() == bone && v.w0 > 0.5 {
+            let e = v3_sub(v.pos, p)
+            let t = v3_dot(e, u)
+            if t < 0.2 * long || t > 1.1 * long { continue }
+            sum += v3_len(v3_sub(e, v3_mul(u, t)))
+            many += 1.0
+        } }
+        let r = if many > 0.0 { sum / many } else { 0.02 * c.skel.total_h }
+        // an arm grows out of the body: near the shoulder it may lie in it, the elbow shows, and from there on it is outside
+        for t in if high { [0.80f32, 0.90, 1.0] } else { [0.35f32, 0.7, 1.0] } { out.push(Feeler { bone, at: m4_pt(c.skel.inv_bind[bone], v3_add(p, v3_mul(u, t * long))), r: r * (if high { -2.4 + 2.6 * t } else { 0.35 + 0.35 * t }), upper: high }) }
+    }
+    // the ends of the hand and of what is in it, in all directions
+    let ways = [v3(1.0, 0.0, 0.0), v3(-1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, -1.0), v3(0.6, 0.6, 0.5), v3(-0.6, 0.6, 0.5), v3(0.6, -0.6, 0.5), v3(-0.6, -0.6, 0.5), v3(0.6, 0.6, -0.5), v3(-0.6, 0.6, -0.5), v3(0.6, -0.6, -0.5), v3(-0.6, -0.6, -0.5)]
+    for w in ways {
+        let most: f32 = -1.0e9
+        let who = 0u64
+        for i in 0u64..c.mesh.verts.len() {
+            let v = c.mesh.verts[i]
+            if v.loose > 0u16 { continue }
+            if !holds && v.j0.to_u64() == last { continue }
+            let j = v.j0.to_i64()
+            while j >= 0 && j.to_u64() != hand { j = if j.to_u64() == last || j.to_u64() >= CORE_BONE_COUNT { c.skel.bones[j.to_u64()].parent } else { -1i64 } }
+            if j < 0 { continue }
+            let x = v3_dot(v.pos, w)
+            if x > most {
+                most = x
+                who = i
+            }
+        }
+        if most > -1.0e8 {
+            let v = c.mesh.verts[who]
+            out.push(Feeler { bone: v.j0.to_u64(), at: m4_pt(c.skel.inv_bind[v.j0.to_u64()], v.pos), r: 0.004 * c.skel.total_h, upper: false })
+        }
+    }
+    out
+}
+
+/// How deep a ball is in the body, and the way out.
+priv fn sunk_in(a: Aware, skel: Skeleton, world: [Mat4], p: V3, r: f32) -> (f32, V3) {
+    let deep: f32 = 0.0
+    let out = v3_zero()
+    for g in a.girths {
+        let skin = m4_mul(world[g.bone], skel.inv_bind[g.bone])
+        let q = m4_pt(m4_inv_rigid(skin), p)
+        let tall = std.f32.max(1.0e-4, g.high - g.low)
+        let h = (q.y - g.low) / tall
+        // it fades out above and below, so that nothing jumps at an edge
+        let edge = r / tall + 0.02
+        if h < -edge || h > 1.0 + edge { continue }
+        let here = clamp01((h + edge) / (2.0 * edge)) * clamp01((1.0 + edge - h) / (2.0 * edge))
+        let dx = q.x - g.mid.x
+        let dz = q.z - g.mid.z
+        let l = std.f32.sqrt(dx * dx + dz * dz)
+        if l < 1.0e-5 { continue }
+        let row = std.f32.max(0.0, std.f32.min(ROWS.to_f32() - 1.001, h * ROWS.to_f32() - 0.5))
+        let side = (std.f32.atan2(dx, dz) / TAU + 0.5) * SIDES_OF.to_f32() - 0.5
+        if side < 0.0 { side += SIDES_OF.to_f32() }
+        let i = row.to_u64()
+        let j = side.to_u64() % SIDES_OF
+        let k = (j + 1u64) % SIDES_OF
+        let fr = row - std.f32.floor(row)
+        let fs = side - std.f32.floor(side)
+        let wall = lerp(lerp(g.far[i * SIDES_OF + j], g.far[i * SIDES_OF + k], fs), lerp(g.far[(i + 1u64) * SIDES_OF + j], g.far[(i + 1u64) * SIDES_OF + k], fs), fr)
+        let d = (wall + r - l) * here
+        if d > deep {
+            deep = d
+            out = m4_vec(skin, v3(dx / l, 0.0, dz / l))
+        }
+    }
+    (deep, out)
+}
+
+/// How far the body reaches sideways at a bone.
+pub fn Aware.wide_at(a: Aware, bone: u64) -> f32 {
+    for g in a.girths { if g.bone == bone {
+        let most: f32 = 0.0
+        for f in g.far { most = std.f32.max(most, f) }
+        return most
+    } }
+    0.1
+}
+
+/// How deep an arm or what it holds still is in the body, in metres.
+pub fn arm_sunk(a: Aware, c: Character, left: bool, pose: PoseFrame) -> f32 {
+    let world = world_of(c.skel, pose)
+    let most: f32 = 0.0
+    for k in a.arms[if left { 0u64 } else { 1u64 }] {
+        let (d, _o) = sunk_in(a, c.skel, world.view_of(), m4_pt(world[k.bone], k.at), k.r)
+        most = std.f32.max(most, d)
+    }
+    most
+}
+
+/// Takes an arm out of the body by the shortest way, shoulder and elbow together, and never turns it further than `far`. What it holds keeps the way it is held.
+pub fn clears(a: Aware, c: Character, left: bool, far: f32, mut pose: PoseFrame) {
+    if a.girths.len() == 0u64 { return }
+    let (upper, lower, wrist, hand) = if left { (B_UPPERARM_L, B_LOWERARM_L, B_WRIST_L, B_HAND_L) } else { (B_UPPERARM_R, B_LOWERARM_R, B_WRIST_R, B_HAND_R) }
+    let held = turned_at(c.skel, pose, hand)
+    let moved = false
+    // never further than this: better a sleeve in a coat than an arm that flies up
+    let free: [f32; 2] = [far, far * 0.9]
+    for _round in 0i32..10i32 {
+        let world = world_of(c.skel, pose)
+        let deep: f32 = 0.0015 * c.skel.total_h
+        let worst: Option<(V3, V3, bool, bool)> = .None
+        for k in a.arms[if left { 0u64 } else { 1u64 }] {
+            let p = m4_pt(world[k.bone], k.at)
+            let (d, way) = sunk_in(a, c.skel, world.view_of(), p, k.r)
+            if d > deep {
+                deep = d
+                // what is in the hand goes ahead of the body rather than beside it
+                let thing = k.bone >= hand && !k.upper && k.r < 0.01 * c.skel.total_h
+                let off = if thing { v3_mul(v3_norm(v3_add(v3_mul(way, 0.9), v3(0.0, 0.0, 0.8))), d * 1.3) } else { v3_mul(way, d) }
+                worst = .Some((p, off, k.upper, thing))
+            }
+        }
+        let .Some(w) = worst else { break }
+        let (p, by, high, thing) = w
+        moved = true
+        if thing {
+            // the hand goes that far, and shoulder and elbow follow
+            let leg = Leg { hip: upper, knee: lower, foot: wrist, phase: 0.0, front: false, bend: v3(if left { 0.8 } else { -0.8 }, -0.5, -0.5) }
+            bend_to(c.skel, leg, v3_add(world[wrist].c3, v3_mul(by, 0.8)), mut pose)
+            pose.rots[hand] = q_norm(q_mul(q_inv(turned_at(c.skel, pose, wrist)), held))
+            continue
+        }
+        let nth = 0u64
+        for (bone, share) in if high { [(upper, 1.0f32), (lower, 0.0f32)] } else { [(upper, 0.65f32), (lower, 0.50f32)] } {
+            let root = world_of(c.skel, pose)[bone].c3
+            let arm = v3_sub(p, root)
+            if v3_len(arm) < 1.0e-3 || share <= 0.0 { continue }
+            let angle = std.f32.min(free[nth], v3_len(by) * share / v3_len(arm))
+            free[nth] -= angle
+            nth += 1u64
+            let goal = v3_norm(v3_add(v3_norm(arm), v3_mul(v3_norm(by), 0.5)))
+            let whole = q_arc(arm, goal)
+            let most = std.f32.acos(std.f32.max(-1.0, std.f32.min(1.0, v3_dot(v3_norm(arm), goal))))
+            let turn = q_nlerp(q_id(), q_align(q_id(), whole), std.f32.min(1.0, angle / std.f32.max(0.01, most)))
+            let over = turned_at(c.skel, pose, c.skel.bones[bone].parent.to_u64())
+            pose.rots[bone] = q_norm(q_mul(q_mul(q_mul(q_inv(over), turn), over), pose.rots[bone]))
+        }
+    }
+    if moved { pose.rots[hand] = q_norm(q_mul(q_inv(turned_at(c.skel, pose, wrist)), held)) }
+}
+
+test "aware: whoever it is and however wide, no arm is in the clothes, standing, walking or running" {
+    provide { std.tasks.PoolTasks } {
+        for recipe in ["{}", "{\"look\": {\"mesh_style\": \"tunic\", \"helmet\": \"hood\", \"weapon_r\": \"bow\", \"weapon_l\": \"none\"}}", "{\"look\": {\"mesh_style\": \"robe\", \"weapon_r\": \"none\", \"weapon_l\": \"none\"}}", "{\"preset\": \"orc\"}", "{\"look\": {\"weapon_r\": \"none\", \"weapon_l\": \"none\"}, \"body\": {\"leg_length\": 2.3, \"arm_length\": 1.5, \"head_scale\": 0.45, \"waist_width\": 1.1, \"chest_depth\": 1.1}}"] {
+            let s = Live.new(make_character(recipe)?)
+            for (z, run) in [(0.0f32, false), (1.0f32, false), (1.0f32, true)] {
+                for k in 0i32..120i32 {
+                    s.tick(Steer { z, run }, 1.0 / 60.0)
+                    if k < 40i32 { continue }
+                    assert s.arms_sunk() < 0.025 * s.c.skel.total_h
+                }
+            }
+        }
+    }
+}

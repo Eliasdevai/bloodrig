@@ -17,6 +17,7 @@ Usage:
   bloodrig guide                       all an AI must know to write recipes
   bloodrig presets                     body presets with their measures
   bloodrig bones                       the skeleton
+  bloodrig facts <recipe.json> ...     when and where its blows land and how far its steps go, for games
   bloodrig --version
 """
 
@@ -533,6 +534,7 @@ priv fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.s
     if cmd == "skill" { return cmd_skill(args)? }
     if cmd == "make" { return cmd_make(args)? }
     if cmd == "check" { return cmd_check(args)? }
+    if cmd == "facts" { return cmd_facts(args)? }
     if cmd == "crowd" { return cmd_crowd(args)? }
     if cmd == "morph" { return cmd_morph(args)? }
     if cmd == "guide" { return say(guide()) }
@@ -563,5 +565,13 @@ pub fn main() -> u8 {
                 e.code
             }
         }
+    }
+}
+
+/// Times and measures of movements, for games.
+priv fn cmd_facts(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Refusal } {
+    for i in 1u64..args.len() {
+        let c = made_from(read_file(args[i])?, args[i])?
+        say("${c.name}: ${facts_json(c, bake_all_clips(c).view_of())}\n")
     }
 }

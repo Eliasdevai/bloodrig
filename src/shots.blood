@@ -77,6 +77,8 @@ pub struct Character {
     pub dodges: Vec<Dodge> = []
     /// how it stands: what every movement that does not go round comes from and goes back to
     pub still: Option<PoseFrame> = .None
+    /// how it moves as somebody with weight (natural.blood)
+    pub natural: Option<Natural> = .None
 }
 
 pub fn make_person(spec: CharacterSpec) -> Character {

@@ -1,0 +1,154 @@
+/// The graphics chip, without a window: what of OpenGL ES 3 a film needs.
+namespace film
+
+extern service Gl {
+    fn egl_display(platform: u32, native: u64, attribs: u64) -> u64 = "eglGetPlatformDisplay";
+    fn egl_init(d: u64, major: u64, minor: u64) -> u32 = "eglInitialize";
+    fn egl_api(api: u32) -> u32 = "eglBindAPI";
+    fn egl_context(d: u64, config: u64, share: u64, @ptr attribs: [i32]) -> u64 = "eglCreateContext";
+    fn egl_current(d: u64, draw: u64, read: u64, ctx: u64) -> u32 = "eglMakeCurrent";
+    fn create_shader(kind: u32) -> u32 = "glCreateShader";
+    fn shader_source(s: u32, n: i32, @ptr text: [u64], @ptr long: [i32]) = "glShaderSource";
+    fn compile_shader(s: u32) = "glCompileShader";
+    fn shader_log(s: u32, most: i32, got: u64, @ptr mut out: [u8]) = "glGetShaderInfoLog";
+    fn create_program() -> u32 = "glCreateProgram";
+    fn attach(p: u32, s: u32) = "glAttachShader";
+    fn varyings(p: u32, n: i32, @ptr names: [u64], how: u32) = "glTransformFeedbackVaryings";
+    fn link(p: u32) = "glLinkProgram";
+    fn program_log(p: u32, most: i32, got: u64, @ptr mut out: [u8]) = "glGetProgramInfoLog";
+    fn program_iv(p: u32, what: u32, @ptr mut out: [i32]) = "glGetProgramiv";
+    fn use_program(p: u32) = "glUseProgram";
+    fn place(p: u32, name: std.ffi.CStr) -> i32 = "glGetUniformLocation";
+    fn u1i(at: i32, v: i32) = "glUniform1i";
+    fn u1f(at: i32, v: f32) = "glUniform1f";
+    fn u2f(at: i32, x: f32, y: f32) = "glUniform2f";
+    fn u2i(at: i32, x: i32, y: i32) = "glUniform2i";
+    fn u3f(at: i32, x: f32, y: f32, z: f32) = "glUniform3f";
+    fn u4f(at: i32, x: f32, y: f32, z: f32, w: f32) = "glUniform4f";
+    fn u3fv(at: i32, n: i32, @ptr v: [f32]) = "glUniform3fv";
+    fn u4fv(at: i32, n: i32, @ptr v: [f32]) = "glUniform4fv";
+    fn um4(at: i32, n: i32, turned: u8, @ptr v: [f32]) = "glUniformMatrix4fv";
+    fn gen_textures(n: i32, @ptr mut out: [u32]) = "glGenTextures";
+    fn active(unit: u32) = "glActiveTexture";
+    fn bind_texture(kind: u32, t: u32) = "glBindTexture";
+    fn tex_2d(kind: u32, level: i32, inner: i32, w: i32, h: i32, border: i32, format: u32, ty: u32, data: Option<std.ffi.Ptr<u8>>) = "glTexImage2D";
+    fn tex_2d_of(kind: u32, level: i32, inner: i32, w: i32, h: i32, border: i32, format: u32, ty: u32, @ptr data: [u8]) = "glTexImage2D";
+    fn tex_2d_f(kind: u32, level: i32, inner: i32, w: i32, h: i32, border: i32, format: u32, ty: u32, @ptr data: [f32]) = "glTexImage2D";
+    fn tex_sub_f(kind: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, @ptr data: [f32]) = "glTexSubImage2D";
+    fn tex_sub(kind: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, @ptr data: [u8]) = "glTexSubImage2D";
+    fn tex_3d_of(kind: u32, level: i32, inner: i32, w: i32, h: i32, d: i32, border: i32, format: u32, ty: u32, @ptr data: [u8]) = "glTexImage3D";
+    fn tex_i(kind: u32, what: u32, v: i32) = "glTexParameteri";
+    fn tex_f(kind: u32, what: u32, v: f32) = "glTexParameterf";
+    fn mipmap(kind: u32) = "glGenerateMipmap";
+    fn pixel_store(what: u32, v: i32) = "glPixelStorei";
+    fn gen_framebuffers(n: i32, @ptr mut out: [u32]) = "glGenFramebuffers";
+    fn bind_framebuffer(kind: u32, f: u32) = "glBindFramebuffer";
+    fn framebuffer_texture(kind: u32, at: u32, t: u32, tex: u32, level: i32) = "glFramebufferTexture2D";
+    fn framebuffer_buffer(kind: u32, at: u32, t: u32, r: u32) = "glFramebufferRenderbuffer";
+    fn framebuffer_status(kind: u32) -> u32 = "glCheckFramebufferStatus";
+    fn draw_buffers(n: i32, @ptr list: [u32]) = "glDrawBuffers";
+    fn read_buffer(at: u32) = "glReadBuffer";
+    fn blit(x0: i32, y0: i32, x1: i32, y1: i32, a0: i32, b0: i32, a1: i32, b1: i32, what: u32, how: u32) = "glBlitFramebuffer";
+    fn gen_renderbuffers(n: i32, @ptr mut out: [u32]) = "glGenRenderbuffers";
+    fn bind_renderbuffer(kind: u32, r: u32) = "glBindRenderbuffer";
+    fn renderbuffer(kind: u32, samples: i32, inner: u32, w: i32, h: i32) = "glRenderbufferStorageMultisample";
+    fn gen_buffers(n: i32, @ptr mut out: [u32]) = "glGenBuffers";
+    fn bind_buffer(kind: u32, b: u32) = "glBindBuffer";
+    fn bind_base(kind: u32, at: u32, b: u32) = "glBindBufferBase";
+    fn buffer_room(kind: u32, n: i64, data: u64, how: u32) = "glBufferData";
+    fn buffer_of(kind: u32, n: i64, @ptr data: [u8], how: u32) = "glBufferData";
+    fn buffer_f(kind: u32, n: i64, @ptr data: [f32], how: u32) = "glBufferData";
+    fn gen_arrays(n: i32, @ptr mut out: [u32]) = "glGenVertexArrays";
+    fn bind_array(a: u32) = "glBindVertexArray";
+    fn enable_attrib(at: u32) = "glEnableVertexAttribArray";
+    fn attrib(at: u32, n: i32, ty: u32, whole: u8, stride: i32, from: u64) = "glVertexAttribPointer";
+    fn divisor(at: u32, n: u32) = "glVertexAttribDivisor";
+    fn gen_feedbacks(n: i32, @ptr mut out: [u32]) = "glGenTransformFeedbacks";
+    fn bind_feedback(kind: u32, f: u32) = "glBindTransformFeedback";
+    fn begin_feedback(mode: u32) = "glBeginTransformFeedback";
+    fn end_feedback() = "glEndTransformFeedback";
+    fn enable(what: u32) = "glEnable";
+    fn disable(what: u32) = "glDisable";
+    fn depth_func(f: u32) = "glDepthFunc";
+    fn depth_mask(on: u8) = "glDepthMask";
+    fn color_mask(r: u8, g: u8, b: u8, a: u8) = "glColorMask";
+    fn cull_face(f: u32) = "glCullFace";
+    fn blend_func(a: u32, b: u32) = "glBlendFunc";
+    fn viewport(x: i32, y: i32, w: i32, h: i32) = "glViewport";
+    fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor";
+    fn clear(what: u32) = "glClear";
+    fn clear_fv(what: u32, at: i32, @ptr v: [f32]) = "glClearBufferfv";
+    fn draw(mode: u32, from: i32, n: i32) = "glDrawArrays";
+    fn draw_many(mode: u32, from: i32, n: i32, many: i32) = "glDrawArraysInstanced";
+    fn elements(mode: u32, n: i32, ty: u32, from: u64) = "glDrawElements";
+    fn elements_many(mode: u32, n: i32, ty: u32, from: u64, many: i32) = "glDrawElementsInstanced";
+    fn read_into(x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, at: u64) = "glReadPixels";
+    fn fence(what: u32, flags: u32) -> u64 = "glFenceSync";
+    fn wait(s: u64, flags: u32, ns: u64) -> u32 = "glClientWaitSync";
+    fn delete_fence(s: u64) = "glDeleteSync";
+    fn map(kind: u32, from: i64, n: i64, how: u32) -> std.ffi.Ptr<u8> = "glMapBufferRange";
+    fn unmap(kind: u32) -> u8 = "glUnmapBuffer";
+    fn flush() = "glFlush";
+    fn finish() = "glFinish";
+    fn error() -> u32 = "glGetError";
+    fn name_of(what: u32) -> std.ffi.Ptr<u8> = "glGetString";
+}
+
+priv fn keep_alive<T>(_v: T) {}
+
+/// Opens the chip; false when there is none.
+pub fn opens() -> bool needs { Gl } {
+    let d = Gl.egl_display(0x31DDu32, 0u64, 0u64)
+    if d == 0u64 || Gl.egl_init(d, 0u64, 0u64) == 0u32 { return false }
+    let _ = Gl.egl_api(0x30A0u32)
+    let c = Gl.egl_context(d, 0u64, 0u64, [0x3098i32, 3i32, 0x30FBi32, 2i32, 0x3038i32])
+    c != 0u64 && Gl.egl_current(d, 0u64, 0u64, c) != 0u32
+}
+
+pub const TEX: u32 = 0x0DE1u32
+pub const ARRAY: u32 = 0x8892u32
+pub const CORNERS: u32 = 0x8893u32
+pub const TO: u32 = 0x8D40u32
+pub const COLOR0: u32 = 0x8CE0u32
+pub const TRIS: u32 = 4u32
+pub const STRIP: u32 = 5u32
+pub const POINTS: u32 = 0u32
+pub const FLOATS: u32 = 0x1406u32
+pub const BYTES: u32 = 0x1401u32
+pub const WHOLES: u32 = 0x1405u32
+pub const DEPTH: u32 = 0x0B71u32
+pub const CULL: u32 = 0x0B44u32
+pub const BLEND: u32 = 0x0BE2u32
+pub const ONE: u32 = 1u32
+pub const LESS_SRC: u32 = 0x0303u32
+
+/// A program of the chip, and setting what it asks for by name; what it does not have is passed over.
+@derive(Copy)
+pub struct Prog { pub id: u32 }
+
+pub fn Prog.on(p: Prog) needs { Gl } { Gl.use_program(p.id) }
+pub fn Prog.f(p: Prog, n: std.ffi.CStr, v: f32) needs { Gl } { Gl.u1f(Gl.place(p.id, n), v) }
+pub fn Prog.i(p: Prog, n: std.ffi.CStr, v: i32) needs { Gl } { Gl.u1i(Gl.place(p.id, n), v) }
+pub fn Prog.f2(p: Prog, n: std.ffi.CStr, x: f32, y: f32) needs { Gl } { Gl.u2f(Gl.place(p.id, n), x, y) }
+pub fn Prog.i2(p: Prog, n: std.ffi.CStr, x: i32, y: i32) needs { Gl } { Gl.u2i(Gl.place(p.id, n), x, y) }
+pub fn Prog.v(p: Prog, n: std.ffi.CStr, v: bloodrig.V3) needs { Gl } { Gl.u3f(Gl.place(p.id, n), v.x, v.y, v.z) }
+pub fn Prog.f4(p: Prog, n: std.ffi.CStr, x: f32, y: f32, z: f32, w: f32) needs { Gl } { Gl.u4f(Gl.place(p.id, n), x, y, z, w) }
+pub fn Prog.v3s(p: Prog, n: std.ffi.CStr, v: [f32]) needs { Gl } { Gl.u3fv(Gl.place(p.id, n), (v.len() / 3u64).to_i32(), v) }
+pub fn Prog.v4s(p: Prog, n: std.ffi.CStr, v: [f32]) needs { Gl } { Gl.u4fv(Gl.place(p.id, n), (v.len() / 4u64).to_i32(), v) }
+pub fn Prog.m(p: Prog, n: std.ffi.CStr, v: M4) needs { Gl } { Gl.um4(Gl.place(p.id, n), 1i32, 0u8, v.a) }
+pub fn Prog.t(p: Prog, n: std.ffi.CStr, unit: u32, tex: u32) needs { Gl } { p.tk(n, unit, TEX, tex) }
+pub fn Prog.tk(p: Prog, n: std.ffi.CStr, unit: u32, kind: u32, tex: u32) needs { Gl } {
+    Gl.active(0x84C0u32 + unit)
+    Gl.bind_texture(kind, tex)
+    Gl.u1i(Gl.place(p.id, n), unit.to_i32())
+}
+
+/// Four by four, a column after the other.
+@derive(Copy)
+pub struct M4 { pub a: [f32; 16] }
+
+pub fn M4.by(p: M4, q: M4) -> M4 {
+    let o: [f32; 16] = [0.0; 16]
+    for c in 0u64..4u64 { for r in 0u64..4u64 { for k in 0u64..4u64 { o[c * 4u64 + r] += p.a[k * 4u64 + r] * q.a[c * 4u64 + k] } } }
+    M4 { a: o }
+}

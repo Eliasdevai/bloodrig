@@ -1,0 +1,485 @@
+/// A fight as it is staged for a film: somebody says where a body, a hand and a blade have to be at a few moments, and everything in between is
+/// one movement. Hips go first, the shoulders follow, the blade comes last and whips through; feet step by themselves to stay under the body;
+/// what hangs loose swings with what really happens.
+namespace bloodrig
+
+/// How much further a foot is left behind in a run, in lengths of the leg.
+const STRIDES: f32 = 0.52
+
+/// One moment. What is said of hand and blade is seen from the body: x to its left, y up, z ahead.
+@derive(Copy)
+pub struct Beat {
+    pub at: f32
+    /// where it stands and which way its hips look, in the world
+    pub x: f32
+    pub z: f32
+    pub yaw: f32
+    /// how deep it crouches, in lengths of its legs, and how high it is in the air, in metres
+    pub drop: f32 = 0.06
+    pub lift: f32 = 0.0
+    /// the back: ahead, round (to its left) and sideways (to its left), in radians; `lean` tips the whole body ahead from the hips
+    pub bow: f32 = 0.08
+    pub twist: f32 = 0.0
+    pub side: f32 = 0.0
+    pub lean: f32 = 0.0
+    /// the hand with the blade, from the middle between the shoulders, in lengths of the arm
+    pub hand: V3
+    /// where the blade points
+    pub blade: V3
+    /// the other hand, when it is not on the blade too
+    pub other: V3 = V3 { x: 0.55, y: -0.55, z: 0.25 }
+    /// 1: both hands on it
+    pub both: f32 = 1.0
+    /// which foot is ahead: 1 the left, -1 the right
+    pub lead: f32 = 0.6
+    /// how far its feet are ahead of it, in lengths of its legs: for who slides
+    pub feet: f32 = 0.0
+}
+
+@derive(Copy)
+struct Sole {
+    at: V3
+    yaw: f32
+    from: V3
+    to: V3
+    yaw0: f32
+    yaw1: f32
+    /// 1 when it stands
+    u: f32
+    long: f32
+}
+
+pub struct Fighter {
+    pub c: Character
+    fine: Character
+    halves: Vec<Half>
+    gait: Stroll
+    aware: Aware
+    pub arm: f32
+    /// from the hand to the tip, and to where the blade begins
+    pub long: f32
+    soles: [Sole; 2]
+    flow: Flow
+    pub beats: Vec<Beat>
+    /// where a blow has to meet: when, how far the hand is moved for it (in the world), how long that lasts
+    pub meets: Vec<(f32, V3, f32)>
+    /// whom it looks at, in the world
+    pub eyes: V3
+    pub at: f32
+    fresh: bool
+    /// where it is now
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub yaw: f32
+    pub shown: PoseFrame
+    /// feet that came down since the last time: where, and how hard
+    pub steps: Vec<(f32, f32, f32)>
+    /// its own limbs, and those of others that it may not go through; what its blade struck since the last time
+    solids: Vec<Solid>
+    pub rods: Vec<Limbrod>
+    pub walls: Vec<Limbrod>
+    pub hits: Vec<Struck>
+    /// how deep a blow may go in, in metres
+    pub bite: f32
+    /// how far the arms are swung: it follows the legs, and not at once
+    swing: f32
+    /// how far it was pushed from where it is meant to be, and how its blade gives way
+    pub shove: V3
+    give: V3
+    rest: f32
+    gap: f32
+    /// how it looks: brows, anger, smile, mouth, eyes
+    pub mood: Option<Feeling>
+    /// larger or smaller than it was made
+    pub size: f32
+    /// hilt and tip of the blade now, in the world, and a picture ago
+    pub edge: (V3, V3)
+    pub was: (V3, V3)
+}
+
+pub fn Fighter.new(move c: Character, move beats: Vec<Beat>) -> Fighter fails { SpecError } {
+    let .Some(gait) = gait_of(c) else { fail bad("a fighter needs two legs") }
+    let (fine, halves) = with_halves(c)
+    let rest = rested(c)
+    let flow = Flow.new(c, rest)
+    let long: f32 = 0.0
+    for v in c.mesh.verts { if v.loose == 0u16 && v.j0.to_u64() == B_HANDSLOT_R { long = std.f32.max(long, m4_pt(c.skel.inv_bind[B_HANDSLOT_R], v.pos).y) } }
+    let arm = v3_len(c.skel.bones[B_LOWERARM_R].rest_t) + v3_len(c.skel.bones[B_WRIST_R].rest_t)
+    let nil = Sole { at: v3_zero(), yaw: 0.0, from: v3_zero(), to: v3_zero(), yaw0: 0.0, yaw1: 0.0, u: 1.0, long: 0.2 }
+    let aware = aware_of(c, [false, false])
+    let solids = solids_of(c)
+    solids.retain { q => q.bone != B_HANDSLOT_R && q.bone != B_HANDSLOT_L }
+    Fighter { solids, rods: [], walls: [], hits: [], bite: 0.05, swing: 0.0, shove: v3_zero(), give: v3_zero(), rest: 0.0, gap: 9.0, mood: .None, size: 1.0, fine, halves, gait, aware, arm, long, soles: [nil, nil], flow, beats, meets: [], eyes: v3(0.0, 1.0, 0.0), at: 0.0, fresh: true, x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, shown: rest, steps: [], edge: (v3_zero(), v3_zero()), was: (v3_zero(), v3_zero()), c }
+}
+
+priv fn rested(c: Character) -> PoseFrame { PoseFrame { rots: [q.rest_r for q in c.skel.bones], hips: c.skel.bones[B_HIPS].rest_t, scales: [] } }
+
+/// A smooth line through moments: as fast through each of them as its neighbours ask, and never beyond what stands still.
+priv fn flowing(beats: [Beat], t: f32, get: Beat -> f32) -> f32 {
+    let n = beats.len()
+    if n == 0u64 { return 0.0 }
+    if t <= beats[0].at { return get(beats[0]) }
+    if t >= beats[n - 1u64].at { return get(beats[n - 1u64]) }
+    let i = 0u64
+    while i + 2u64 < n && t > beats[i + 1u64].at { i += 1 }
+    let a = get(beats[i])
+    let b = get(beats[i + 1u64])
+    let long = std.f32.max(1.0e-4, beats[i + 1u64].at - beats[i].at)
+    let here = (b - a) / long
+    let slope = fn_slope(here, if i > 0u64 { (a - get(beats[i - 1u64])) / std.f32.max(1.0e-4, beats[i].at - beats[i - 1u64].at) } else { 0.0 })
+    let next = fn_slope(here, if i + 2u64 < n { (get(beats[i + 2u64]) - b) / std.f32.max(1.0e-4, beats[i + 2u64].at - beats[i + 1u64].at) } else { 0.0 })
+    let u = (t - beats[i].at) / long
+    let u2 = u * u
+    let u3 = u2 * u
+    a * (2.0 * u3 - 3.0 * u2 + 1.0) + slope * long * (u3 - 2.0 * u2 + u) + b * (3.0 * u2 - 2.0 * u3) + next * long * (u3 - u2)
+}
+
+/// How fast through a moment: nothing at a turning point, else between both sides, nearer to the slower.
+priv fn fn_slope(a: f32, b: f32) -> f32 { if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) } }
+
+/// How it is meant to be at a moment: hips early, the blade late.
+pub fn Fighter.beat(f: Fighter, t: f32) -> Beat {
+    let b = f.beats.view_of()
+    let early = t + 0.045
+    let late = t - 0.020
+    Beat {
+        at: t, x: flowing(b, t) { q => q.x }, z: flowing(b, t) { q => q.z }, yaw: flowing(b, early) { q => q.yaw }
+        drop: flowing(b, t) { q => q.drop }, lift: std.f32.max(0.0, flowing(b, t) { q => q.lift })
+        bow: flowing(b, t) { q => q.bow }, twist: flowing(b, early) { q => q.twist }, side: flowing(b, t) { q => q.side }, lean: flowing(b, t) { q => q.lean }
+        hand: v3(flowing(b, t) { q => q.hand.x }, flowing(b, t) { q => q.hand.y }, flowing(b, t) { q => q.hand.z })
+        blade: v3_norm(v3(flowing(b, late) { q => q.blade.x }, flowing(b, late) { q => q.blade.y }, flowing(b, late) { q => q.blade.z }))
+        other: v3(flowing(b, t) { q => q.other.x }, flowing(b, t) { q => q.other.y }, flowing(b, t) { q => q.other.z })
+        both: clamp01(flowing(b, t) { q => q.both }), lead: flowing(b, t) { q => q.lead }, feet: flowing(b, t) { q => q.feet }
+    }
+}
+
+priv fn round_y(p: V3, yaw: f32) -> V3 {
+    let c = std.f32.cos(yaw)
+    let s = std.f32.sin(yaw)
+    v3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c)
+}
+
+/// The next moment; `dt` in seconds of the world, at most a twentieth.
+pub fn Fighter.goes(mut f: Fighter, t: f32, dt: f32) {
+    let b = f.beat(t)
+    // pushed away, and slowly back
+    if f.fresh { f.shove = v3_zero() } else {
+        let by = gives_way(f.rods.view_of(), f.walls.view_of())
+        f.shove = v3_add(v3_mul(f.shove, std.f32.exp(-dt * (if v3_len(by) > 0.0 { 0.0 } else { 1.6 }))), by)
+    }
+    b.x += f.shove.x
+    b.z += f.shove.z
+    let g = f.gait
+    let skel = f.c.skel
+    let first = f.fresh
+    let before = f.beat(t - 0.02)
+    let after = f.beat(t + 0.02)
+    let fast = v3((after.x - before.x) / 0.04, 0.0, (after.z - before.z) / 0.04)
+    let gone = round_y(v3(b.x - f.x, 0.0, b.z - f.z), -b.yaw)
+    let turned = b.yaw - f.yaw
+    f.steps.clear()
+    f.soles_go(b, fast, dt)
+    // ---- the back ----
+    let pose = rested(f.c)
+    let up = v3(0.0, 1.0, 0.0)
+    let ahead = v3(1.0, 0.0, 0.0)
+    let over = v3(0.0, 0.0, 1.0)
+    let fast_in = round_y(fast, -b.yaw)
+    // a body leans into where it goes
+    let go = std.f32.max(-0.22, std.f32.min(0.30, fast_in.z * 0.055))
+    let tip = std.f32.max(-0.20, std.f32.min(0.20, -fast_in.x * 0.050))
+    let hips = q_mul(q_axis_angle(ahead, b.lean + go * 0.5 + 0.10 * b.drop), q_axis_angle(over, tip * 0.5 - b.side * 0.25))
+    pose.rots[B_HIPS] = hips
+    let share = q_mul(q_mul(q_axis_angle(up, b.twist * 0.5), q_axis_angle(ahead, b.bow * 0.5 + go * 0.25)), q_axis_angle(over, -b.side * 0.5 + tip * 0.25))
+    pose.rots[B_SPINE] = q_mul(share, skel.bones[B_SPINE].rest_r)
+    pose.rots[B_CHEST] = q_mul(share, skel.bones[B_CHEST].rest_r)
+    pose.hips = v3(0.0, g.leg * (0.965 - b.drop) + g.ankle + g.drop + b.lift, -g.leg * 0.06 * b.drop)
+    // ---- the eyes on the other one ----
+    let chest = turned_at(skel, pose, B_CHEST)
+    let head = world_of(skel, pose)[B_HEAD].c3
+    let to = round_y(v3_sub(f.eyes, v3(b.x, 0.0, b.z)), -b.yaw)
+    let way = v3_sub(to, v3(head.x, head.y + 0.12 * skel.total_h, head.z))
+    let round = std.f32.atan2(way.x, way.z)
+    let high = std.f32.atan2(way.y, std.f32.sqrt(way.x * way.x + way.z * way.z))
+    let most = b.twist + 1.15
+    let least = b.twist - 1.15
+    // whom it cannot see any more it lets go of, on the side where he went
+    let see = if std.f32.abs(round) > 2.6 { b.twist * 0.6 } else { std.f32.max(least, std.f32.min(most, round)) }
+    let want = q_mul(q_axis_angle(up, see), q_axis_angle(ahead, std.f32.max(-0.55, std.f32.min(0.55, -high))))
+    pose.rots[B_HEAD] = q_norm(q_mul(q_inv(chest), q_nlerp(chest, q_align(chest, want), 0.88)))
+    if f.mood is .Some(m) { if f.c.being is .Person { extra, .. } { if extra.face is .Some(q) {
+        pose.scales = Vec.filled<V3>(skel.bones.len(), v3(1.0, 1.0, 1.0))
+        set_face(extra, q, m, mut pose.rots, mut pose.scales)
+    } } }
+    // ---- legs ----
+    for i in 0u64..2u64 {
+        let (upper, lower, foot, toes) = if i == 0u64 { (B_UPPERLEG_L, B_LOWERLEG_L, B_FOOT_L, B_TOES_L) } else { (B_UPPERLEG_R, B_LOWERLEG_R, B_FOOT_R, B_TOES_R) }
+        let s = f.soles[i]
+        let there = round_y(v3_sub(s.at, v3(b.x, 0.0, b.z)), -b.yaw)
+        let turn = s.yaw - b.yaw
+        // a foot left behind comes up on its toes
+        let hip = world_of(skel, pose)[upper].c3
+        let far = v3_len(v3_sub(v3(there.x, there.y + g.ankle, there.z), hip)) / g.leg
+        let roll = std.f32.min(0.9, std.f32.max(0.0, far - 0.93) * 3.2) * if there.z < hip.z { 1.0 } else { -0.35 }
+        let air = smoothstep(b.lift / (0.12 * skel.total_h))
+        let pitch = lerp(roll, 0.75, air)
+        bend_to(skel, Leg { hip: upper, knee: lower, foot, phase: 0.0, front: false, bend: v3(if i == 0u64 { 0.28 } else { -0.28 }, 0.0, 1.0) }, v3(there.x, there.y + g.ankle + g.ball * std.f32.sin(std.f32.max(0.0, pitch)) * (1.0 - air) + g.heel * std.f32.max(0.0, std.f32.sin(-pitch)), there.z + g.ball * (1.0 - std.f32.cos(pitch)) * (1.0 - air)), mut pose)
+        let sole = q_mul(q_mul(q_axis_angle(up, turn), q_axis_angle(ahead, pitch)), g.flat[i])
+        pose.rots[foot] = q_norm(q_mul(q_inv(turned_at(skel, pose, lower)), sole))
+        pose.rots[toes] = skel.bones[toes].rest_r
+    }
+    // ---- arms ----
+    let goes = std.f32.max(-0.36, std.f32.min(0.36, round_y(v3_sub(f.soles[1].at, f.soles[0].at), -b.yaw).z / g.leg * 0.36)) * smoothstep((v3_len(fast) - 0.8) / 1.5) * (1.0 - smoothstep(b.lift * 8.0))
+    f.swing = if first { 0.0 } else { f.swing + (goes - f.swing) * (1.0 - std.f32.exp(-dt * 11.0)) }
+    let body = body_of(skel, pose)
+    let mid = v3_lerp(body.at[B_UPPERARM_L], body.at[B_UPPERARM_R], 0.5)
+    // what the shoulders do takes the arms along, half of it
+    let along = q_nlerp(q_id(), q_align(q_id(), chest), 0.5)
+    let blade = v3_norm(q_rot(along, b.blade))
+    let grip = v3_add(mid, q_rot(along, v3_mul(b.hand, f.arm)))
+    if f.long <= 0.12 {
+        let pump = -f.swing
+        grip = v3_add(grip, v3_mul(v3(0.0, std.f32.abs(pump) * 0.35, pump), f.arm))
+    }
+    for (when, by, soft) in f.meets {
+        let k = (t - when) / soft
+        grip = v3_add(grip, v3_mul(round_y(by, -b.yaw), std.f32.exp(-k * k)))
+    }
+    // not through himself, and no further into others than a blade goes
+    if f.long > 0.12 {
+        let own = rods_in(f.solids.view_of(), world_of(skel, pose).view_of(), m4_trs(v3_zero(), q_id(), v3(1.0, 1.0, 1.0)), 1.0)
+        own.retain { q => q.bone == B_HEAD || q.bone < B_UPPERARM_L || q.bone >= B_UPPERLEG_L }
+        let place = m4_trs(v3(b.x, 0.0, b.z), q_axis_angle(up, b.yaw), v3(1.0, 1.0, 1.0))
+        let back = m4_inv_rigid(place)
+        let (a, _d) = turned_off(grip, v3_norm(v3_add(blade, f.give)), f.long, own.view_of(), 0.0)
+        let others = [Limbrod { a: v3_mul(m4_pt(back, q.a), 1.0 / f.size), b: v3_mul(m4_pt(back, q.b), 1.0 / f.size), r: q.r / f.size, bone: q.bone } for q in f.walls]
+        let (w, _e) = turned_off(grip, a, f.long, others.view_of(), f.bite / f.size)
+        // it bounces off at once, and comes back softly
+        f.give = v3_mul(v3_sub(w, blade), if first { 0.0 } else { std.f32.exp(-dt * 14.0) })
+        blade = w
+    }
+    let own = rods_in(f.solids.view_of(), world_of(skel, pose).view_of(), m4_trs(v3_zero(), q_id(), v3(1.0, 1.0, 1.0)), 1.0)
+    own.retain { q => q.bone == B_HEAD || q.bone < B_UPPERARM_L || q.bone >= B_UPPERLEG_L }
+    let round = m4_inv_rigid(m4_trs(v3(b.x, 0.0, b.z), q_axis_angle(up, b.yaw), v3(1.0, 1.0, 1.0)))
+    for q in f.walls { if q.r > f.bite { own.push(Limbrod { a: v3_mul(m4_pt(round, q.a), 1.0 / f.size), b: v3_mul(m4_pt(round, q.b), 1.0 / f.size), r: (q.r - f.bite) / f.size, bone: q.bone }) } }
+    for k in 0i32..5i32 {
+        let arm = pose.clone()
+        reach_for(skel, body, false, grip, blade, .None, 1.0, false, mut arm)
+        // an arm cannot always do what is asked: what counts is where the blade really is
+        let fist = world_of(skel, arm)[B_HANDSLOT_R]
+        let real = v3_norm(fist.c1)
+        let out = if f.long > 0.12 { pushed_out(fist.c3, real, f.long, own.view_of()) } else { v3_zero() }
+        if v3_len(out) < 1.0e-4 || k == 4i32 {
+            pose = arm
+            break
+        }
+        // hand and blade both go round it
+        grip = v3_add(grip, v3_mul(out, 0.7))
+        blade = v3_norm(v3_add(blade, v3_mul(out, 1.1 / f.long)))
+    }
+    let fist = world_of(skel, pose)[B_HANDSLOT_R]
+    let held = v3_norm(fist.c1)
+    // a free arm goes with the other leg
+    let pump = f.swing
+    let free = v3_add(mid, q_rot(along, v3_mul(v3_add(b.other, v3(0.0, std.f32.abs(pump) * 0.35, pump)), f.arm)))
+    let second = v3_sub(fist.c3, v3_mul(held, 0.105 * skel.total_h * 0.9))
+    reach_for(skel, body, true, v3_lerp(free, second, smoothstep(b.both)), v3_norm(v3_lerp(v3(0.0, 0.2, 1.0), held, b.both)), .None, 1.0, false, mut pose)
+    if b.both < 0.5 { clears(f.aware, f.c, true, 0.8, mut pose) }
+    if first { f.flow = Flow.new(f.c, pose) } else { f.flow.swing(f.c, mut pose, gone, turned, std.f32.max(0.0, std.f32.min(0.05, dt))) }
+    f.x = b.x
+    f.z = b.z
+    f.yaw = b.yaw
+    f.y = b.lift
+    f.at = t
+    f.shown = pose.clone()
+    f.fresh = false
+    let hand = world_of(skel, pose)[B_HANDSLOT_R]
+    let point = v3_norm(hand.c1)
+    let here = v3(b.x, 0.0, b.z)
+    f.was = f.edge
+    f.edge = (v3_add(here, round_y(v3_add(hand.c3, v3_mul(point, f.long * 0.20)), b.yaw)), v3_add(here, round_y(v3_add(hand.c3, v3_mul(point, f.long)), b.yaw)))
+    if first { f.was = f.edge }
+    f.rods = rods_in(f.solids.view_of(), world_of(skel, pose).view_of(), m4_trs(here, q_axis_angle(up, b.yaw), v3(1.0, 1.0, 1.0)), f.size)
+    if f.size != 1.0 { f.edge = (v3_add(here, v3_mul(v3_sub(f.edge.0, here), f.size)), v3_add(here, v3_mul(v3_sub(f.edge.1, here), f.size))) }
+    // whatever its blade came to, it has hit
+    f.hits.clear()
+    f.rest -= dt
+    if !first && dt > 0.0 && f.long > 0.12 && f.rest <= 0.0 {
+let fast = v3_len(v3_sub(f.edge.1, f.was.1)) / dt
+        let near: f32 = 9.0
+        let who = Struck { at: v3_zero(), fast: 0.0, bone: 0u64 }
+        for q in f.walls {
+            let (p, c) = edges_near(f.edge.0, f.edge.1, q.a, q.b)
+            let d = v3_len(v3_sub(p, c)) - q.r
+            if d < near {
+                near = d
+                who = Struck { at: p, fast, bone: q.bone }
+            }
+        }
+        // it does not matter which of the two was moving
+        let closing = (f.gap - near) / dt
+        f.gap = near
+        if near < 0.03 * f.size && (fast > 2.2 * f.size || closing > 1.2 * f.size) {
+            who.fast = std.f32.max(fast, closing)
+            f.hits.push(who)
+            f.rest = 0.30
+        }
+    }
+}
+
+/// Feet stay where they stand, until the body is no longer over them.
+priv fn Fighter.soles_go(mut f: Fighter, b: Beat, fast: V3, dt: f32) {
+    let g = f.gait
+    let speed = v3_len(fast)
+    let air = b.lift > 0.04 * f.c.skel.total_h
+    let wide = lerp(g.foot, g.hip, 0.5) * (1.15 + 1.6 * b.drop)
+    let homes: [V3; 2] = [v3_zero(), v3_zero()]
+    for i in 0u64..2u64 {
+        let side: f32 = if i == 0u64 { 1.0 } else { -1.0 }
+        let p = v3(side * wide, 0.0, side * b.lead * g.leg * (0.24 + 0.30 * b.drop) + b.feet * g.leg)
+        homes[i] = v3_add(v3(b.x, 0.0, b.z), round_y(p, b.yaw))
+    }
+    for i in 0u64..2u64 {
+        let side: f32 = if i == 0u64 { 1.0 } else { -1.0 }
+        let s = f.soles[i]
+        let out = b.yaw + side * (0.18 + 0.25 * b.drop)
+        if f.fresh {
+            s.at = homes[i]
+            s.yaw = out
+            s.u = 1.0
+        } else if air {
+            // drawn up under it, one knee higher than the other
+            let p = v3(side * wide * 0.8, b.lift + g.leg * (0.965 - b.drop) - g.leg * (if side * b.lead > 0.0 { 0.60 } else { 0.84 }), side * b.lead * g.leg * 0.30)
+            let goal = v3_add(v3(b.x, 0.0, b.z), round_y(p, b.yaw))
+            s.at = v3_lerp(s.at, goal, 1.0 - std.f32.exp(-dt * 22.0))
+            s.at.x += fast.x * dt * 0.8
+            s.at.z += fast.z * dt * 0.8
+            s.yaw = out
+            s.u = 0.0
+            s.from = s.at
+            s.to = homes[i]
+            s.yaw0 = out
+            s.yaw1 = out
+            s.long = 0.10
+        } else if s.u < 1.0 {
+            if s.u < 0.65 {
+                s.to = v3_add(homes[i], v3_mul(fast, s.long * (1.0 - s.u) + 0.10 * g.leg))
+                s.yaw1 = out
+            }
+            s.u = std.f32.min(1.0, s.u + dt / s.long)
+            let k = smoothstep(s.u)
+            s.at = v3_lerp(s.from, s.to, k)
+            s.at.y = lerp(s.from.y, 0.0, k) + g.leg * std.f32.min(0.30, 0.07 + 0.05 * speed / std.f32.sqrt(g.leg)) * std.f32.sin(PI * std.f32.pow(s.u, 0.85))
+            s.yaw = s.yaw0 + (s.yaw1 - s.yaw0) * k
+            if s.u >= 1.0 {
+                s.at.y = 0.0
+                f.steps.push((s.at.x, s.at.z, 0.25 + 0.15 * speed))
+            }
+        } else {
+            let other = f.soles[1u64 - i]
+            let off = v3_len(v3_sub(homes[i], s.at)) / g.leg + std.f32.abs(out - s.yaw) * 0.38
+            let worse = v3_len(v3_sub(homes[1u64 - i], other.at)) / g.leg + std.f32.abs(b.yaw - side * 0.18 - other.yaw) * 0.38
+            let may = other.u >= 1.0 && off >= worse || other.u > lerp(1.0, 0.55, clamp01(speed / (3.0 * std.f32.sqrt(g.leg))))
+            if off > 0.20 + 0.10 * clamp01(speed) + STRIDES * clamp01((speed - 0.8) / 1.6) && may && b.feet < 0.3 {
+                s.from = s.at
+                s.to = v3_add(homes[i], v3_mul(fast, 0.2))
+                s.yaw0 = s.yaw
+                s.yaw1 = out
+                s.u = 0.0
+                s.long = std.f32.sqrt(g.leg / 0.9) * std.f32.max(0.35, 0.40 - 0.030 * speed / std.f32.sqrt(g.leg))
+            } else if b.feet >= 0.3 {
+                // sliding
+                s.at = v3_lerp(s.at, homes[i], 1.0 - std.f32.exp(-dt * 18.0))
+                s.yaw = out
+            }
+        }
+        f.soles[i] = s
+    }
+}
+
+/// Twelve numbers a bone, for whoever draws it.
+pub fn Fighter.bones(f: Fighter) -> Vec<f32> {
+    let skin = skin_of(f.fine.skel, with_half_turns(f.c.skel, f.halves.view_of(), f.shown))
+    let out: Vec<f32> = Vec.with_capacity<f32>(skin.len() * 12u64)
+    for m in skin { for x in [m.c0.x, m.c1.x, m.c2.x, m.c3.x, m.c0.y, m.c1.y, m.c2.y, m.c3.y, m.c0.z, m.c1.z, m.c2.z, m.c3.z] { out.push(x) } }
+    out
+}
+
+/// The figure that is drawn: with half bones.
+pub fn Fighter.figure(f: Fighter) -> Character { f.fine.clone() }
+
+/// Two blades that have to touch at a moment: both hands give way half of what is missing. The answer is where they meet.
+pub fn crosses(mut a: Fighter, mut b: Fighter, t: f32, share: f32) -> V3 {
+    let spot = v3_zero()
+    for _k in 0i32..4i32 {
+        a.fresh = true
+        b.fresh = true
+        a.goes(t, 0.0)
+        b.goes(t, 0.0)
+        let (p, q) = edges_near(a.edge.0, a.edge.1, b.edge.0, b.edge.1)
+        let gap = v3_sub(q, p)
+        add_meet(mut a, t, v3_mul(gap, share))
+        add_meet(mut b, t, v3_mul(gap, share - 1.0))
+        spot = v3_lerp(p, q, share)
+    }
+    a.fresh = true
+    b.fresh = true
+    spot
+}
+
+priv fn add_meet(mut f: Fighter, t: f32, by: V3) {
+    for i in 0u64..f.meets.len() { if f.meets[i].0 == t {
+        f.meets[i] = (t, v3_add(f.meets[i].1, by), f.meets[i].2)
+        return
+    } }
+    f.meets.push((t, by, 0.11f32))
+}
+
+/// Where two edges come nearest to each other.
+pub fn edges_near(p1: V3, q1: V3, p2: V3, q2: V3) -> (V3, V3) {
+    let d1 = v3_sub(q1, p1)
+    let d2 = v3_sub(q2, p2)
+    let r = v3_sub(p1, p2)
+    let a = std.f32.max(1.0e-6, v3_dot(d1, d1))
+    let e = std.f32.max(1.0e-6, v3_dot(d2, d2))
+    let f = v3_dot(d2, r)
+    let c = v3_dot(d1, r)
+    let b = v3_dot(d1, d2)
+    let low = a * e - b * b
+    let s = if low > 1.0e-6 { clamp01((b * f - c * e) / low) } else { 0.5 }
+    let t = (b * s + f) / e
+    if t < 0.0 {
+        t = 0.0
+        s = clamp01(-c / a)
+    } else if t > 1.0 {
+        t = 1.0
+        s = clamp01((b - c) / a)
+    }
+    (v3_add(p1, v3_mul(d1, s)), v3_add(p2, v3_mul(d2, t)))
+}
+
+test "duel: one flowing line, feet that stand still, and blades that meet" {
+    provide { std.tasks.PoolTasks } {
+        let low = v3(-0.1, -0.5, 0.7)
+        let high = v3(-0.1, 0.5, 0.4)
+        let blow: Vec<Beat> = [Beat { at: 0.0, x: 0.0, z: 0.0, yaw: 0.0, hand: low, blade: v3(0.0, 0.8, 0.6) }, Beat { at: 0.4, x: 0.0, z: 0.1, yaw: 0.0, hand: high, blade: v3(0.0, 0.7, -0.7) }, Beat { at: 0.6, x: 0.0, z: 0.4, yaw: 0.0, hand: v3(0.0, -0.1, 0.8), blade: v3(0.0, 0.3, 0.95) }, Beat { at: 1.0, x: 0.0, z: 0.4, yaw: 0.0, hand: low, blade: v3(0.0, -0.4, 0.9) }]
+        let a = Fighter.new(make_character("{\"body\": {\"leg_length\": 1.6, \"arm_length\": 1.3, \"head_scale\": 0.6}}")?, blow.clone())?
+        let b = Fighter.new(make_character("{\"body\": {\"leg_length\": 1.6, \"arm_length\": 1.3, \"head_scale\": 0.6}}")?, [Beat { z: 1.9, yaw: PI, ..q } for q in blow])?
+        let _ = crosses(mut a, mut b, 0.6, 0.5)
+        let was = v3_zero()
+        for k in 0i32..60i32 {
+            let t = k.to_f32() / 60.0
+            a.goes(t, 1.0 / 60.0)
+            b.goes(t, 1.0 / 60.0)
+            let tip = a.edge.1
+            if k > 0i32 { assert v3_len(v3_sub(tip, was)) < 0.55 }
+            was = tip
+            assert lowest_point(a.c.mesh, skin_of(a.c.skel, a.shown).view_of()) > -0.06
+            if k == 36i32 {
+                let (p, q) = edges_near(a.edge.0, a.edge.1, b.edge.0, b.edge.1)
+                assert v3_len(v3_sub(p, q)) < 0.06
+            }
+        }
+    }
+}

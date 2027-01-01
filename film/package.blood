@@ -1,0 +1,10 @@
+Package {
+    name: "film"
+    version: "0.1.0"
+    entry: "film.main"
+    deps: [Dep { name: "bloodrig", source: .Path { path: "../bloodrig" }, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["gl*", "egl*", "va*", "open", "memcpy"]
+        linux: Link { libs: ["EGL", "GLESv2", "va", "va-drm", "m"] }
+    }
+}

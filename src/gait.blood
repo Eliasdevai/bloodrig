@@ -1,0 +1,315 @@
+/// How people walk, made from their own legs and not from a clip: nearly straight legs, the heel first, over the whole foot and off from the
+/// toes, with the hips highest over the leg that stands. Lengths and times follow from the legs, so long ones stride and short ones patter.
+namespace bloodrig
+
+/// A pair of legs, measured where they stand straight.
+pub struct Stroll {
+    /// from hip to ankle, and how high the ankle is above the floor
+    pub leg: f32
+    pub ankle: f32
+    /// from the ankle to the ball of the foot and back to the heel, along the floor
+    pub ball: f32
+    pub heel: f32
+    /// how high the joint of the toes lies
+    pub tip: f32
+    /// how much its foot rolls, 1 for feet as large as those of people
+    pub rolls: f32
+    /// how far beside the middle the hips and the feet are
+    pub hip: f32
+    pub foot: f32
+    /// from the hip bone down to where the legs begin
+    pub drop: f32
+    /// how the feet and toes lie when they stand flat, left and right
+    flat: [Quat; 2]
+    toes: [Quat; 2]
+    pub stride: f32
+    pub seconds: f32
+}
+
+/// A foot stands this part of the time; the rest it is on its way.
+const STANDS: f32 = 0.61
+
+pub fn gait_of(c: Character) -> Option<Stroll> {
+    let .Person { spec, .. } = c.being else { return .None }
+    if spec.look.lower != "legs" { return .None }
+    let b = c.skel.bind_world
+    let thigh = v3_len(v3_sub(b[B_LOWERLEG_L].c3, b[B_UPPERLEG_L].c3))
+    let shin = v3_len(v3_sub(b[B_FOOT_L].c3, b[B_LOWERLEG_L].c3))
+    let leg = (thigh + shin) * 0.985
+    if leg < 0.05 { return .None }
+    let still = PoseFrame { rots: [q.rest_r for q in c.skel.bones], hips: c.skel.bones[B_HIPS].rest_t, scales: [] }
+    let ball = std.f32.max(0.10 * leg, b[B_TOES_L].c3.z - b[B_FOOT_L].c3.z)
+    // the boot behind the ankle, as it was made
+    let heel = 0.2 * ball
+    for v in c.mesh.verts { if v.loose == 0u16 && v.j0.to_u64() == B_FOOT_L && v.pos.y < 0.5 * b[B_FOOT_L].c3.y {
+        heel = std.f32.max(heel, b[B_FOOT_L].c3.z - v.pos.z)
+        // and its front, when that is one stiff piece
+        ball = std.f32.max(ball, v.pos.z - b[B_FOOT_L].c3.z)
+    } }
+    // large shoes on short legs roll less
+    let rolls = std.f32.max(0.25, std.f32.min(1.0, 0.30 * leg / ball))
+    .Some(Stroll {
+        leg, ankle: b[B_FOOT_L].c3.y, ball, heel, tip: std.f32.min(b[B_TOES_L].c3.y, b[B_FOOT_L].c3.y), rolls
+        hip: std.f32.abs(b[B_UPPERLEG_L].c3.x), foot: std.f32.abs(b[B_FOOT_L].c3.x), drop: b[B_HIPS].c3.y - b[B_UPPERLEG_L].c3.y
+        flat: [turned_at(c.skel, still, B_FOOT_L), turned_at(c.skel, still, B_FOOT_R)], toes: [turned_at(c.skel, still, B_TOES_L), turned_at(c.skel, still, B_TOES_R)]
+        stride: leg * 1.34, seconds: 1.06 * std.f32.sqrt(leg / 0.9)
+    })
+}
+
+/// A foot at moment `t` of its own round, 0 when its heel touches the floor: its ankle seen from under the hips, how far its toes point up.
+priv fn foot_at(g: Stroll, t: f32) -> (V3, f32) {
+    let reach = g.stride * STANDS * 0.5
+    if t < STANDS {
+        let z = reach - g.stride * t
+        // on the heel, flat, and over the ball of the foot
+        let up = 0.30 * g.rolls * (1.0 - smoothstep(t / 0.09))
+        let down = 0.86 * g.rolls * std.f32.pow(clamp01((t - 0.34) / (STANDS - 0.34)), 1.7)
+        if up > 0.0 {
+            // it turns round the heel
+            let c = std.f32.cos(up)
+            let s = std.f32.sin(up)
+            return (v3(0.0, g.ankle * c + g.heel * s, z - g.heel + g.heel * c - g.ankle * s), up)
+        }
+        let c = std.f32.cos(down)
+        let s = std.f32.sin(down)
+        return (v3(0.0, g.tip + (g.ankle - g.tip) * c + g.ball * s, z + g.ball - g.ball * c + (g.ankle - g.tip) * s), -down)
+    }
+    let u = (t - STANDS) / (1.0 - STANDS)
+    let (from, _a) = foot_at(g, STANDS - 0.0001)
+    let (to, _b) = foot_at(g, 0.0)
+    // in the world it starts and ends at rest; the body goes on meanwhile
+    let w = smoothstep(u) * 0.45 + u * u * u * (u * (u * 6.0 - 15.0) + 10.0) * 0.55
+    let z = from.z + (to.z - from.z + g.stride * (1.0 - STANDS)) * w - g.stride * (1.0 - STANDS) * u
+    let y = lerp(from.y, to.y, smoothstep(u / 0.85)) + g.leg * 0.045 * std.f32.sin(PI * clamp01(u * 1.25)) * (1.0 - u * 0.5)
+    let pitch = lerp(-0.86 * g.rolls, 0.30 * g.rolls, smoothstep(u / 0.80))
+    (v3(0.0, y, z), pitch)
+}
+
+/// The legs and hips of a walk, laid over a pose that stands. `round` goes from 0 to 1 in two steps, 0 with the left heel on the floor.
+pub fn walks(c: Character, g: Stroll, round: f32, mut pose: PoseFrame) {
+    let a = round * TAU
+    let over = std.f32.sin(a)
+    let up = v3(0.0, 1.0, 0.0)
+    // the hips go with the leg in front, hang a little over to the one that swings and lie over the one that stands
+    let turn = q_axis_angle(up, -0.13 * std.f32.cos(a))
+    let hang = q_axis_angle(v3(0.0, 0.0, 1.0), 0.050 * over)
+    let hips = q_mul(q_mul(turn, hang), q_axis_angle(v3(1.0, 0.0, 0.0), 0.03))
+    let chest = turned_at(c.skel, pose, B_SPINE)
+    pose.rots[B_HIPS] = q_norm(hips)
+    pose.rots[B_SPINE] = q_norm(q_mul(q_inv(hips), chest))
+    // highest over the standing leg, lowest with both feet down
+    let high = g.leg * (0.948 - 0.017 * std.f32.cos(2.0 * a - 0.55)) + g.ankle
+    pose.hips = v3(0.20 * g.hip * over, high + g.drop, 0.012 * g.leg * std.f32.cos(2.0 * a + 0.8))
+    legs_go(c, g, round, false, mut pose)
+}
+
+/// Both legs where their feet go.
+priv fn legs_go(c: Character, g: Stroll, round: f32, fast: bool, mut pose: PoseFrame) {
+    let up = v3(0.0, 1.0, 0.0)
+    let sides: [(u64, u64, u64, u64, f32); 2] = [(B_UPPERLEG_L, B_LOWERLEG_L, B_FOOT_L, B_TOES_L, 1.0f32), (B_UPPERLEG_R, B_LOWERLEG_R, B_FOOT_R, B_TOES_R, -1.0f32)]
+    for i in 0u64..2u64 {
+        let (upper, lower, foot, toes, side) = sides[i]
+        let t = round + (if i == 0u64 { 0.0 } else { 0.5 })
+        let (at, pitch) = if fast { running_foot(g, t - std.f32.floor(t)) } else { foot_at(g, t - std.f32.floor(t)) }
+        // under the body, not beside it
+        let there = v3(side * lerp(g.foot, g.hip * 0.55, if fast { 0.75 } else { 0.45 }), at.y, at.z)
+        pose.rots[upper] = c.skel.bones[upper].rest_r
+        pose.rots[lower] = c.skel.bones[lower].rest_r
+        let out = q_axis_angle(up, side * 0.10)
+        let sole = q_mul(q_mul(out, q_axis_angle(v3(1.0, 0.0, 0.0), -pitch)), g.flat[i])
+        // the knee goes ahead of the line from hip to foot
+        bend_to(c.skel, Leg { hip: upper, knee: lower, foot, phase: 0.0, front: false, bend: v3(0.0, 0.0, 1.0) }, there, mut pose)
+        pose.rots[foot] = q_norm(q_mul(q_inv(turned_at(c.skel, pose, lower)), sole))
+        // the toes stay flat as long as they carry
+        let flat = q_mul(q_mul(out, q_axis_angle(v3(1.0, 0.0, 0.0), if pitch < 0.0 { 0.0 } else { -pitch })), g.toes[i])
+        pose.rots[toes] = q_norm(q_mul(q_inv(sole), flat))
+    }
+}
+
+/// A run stands shorter and flies in between.
+const LANDS: f32 = 0.32
+
+pub fn run_pace(g: Stroll) -> (f32, f32) { (g.leg * 2.6, 0.74 * std.f32.sqrt(g.leg / 0.9)) }
+
+/// A foot that runs, at moment `t` of its own round: it lands a little ahead of the hips, pushes off far behind them, kicks up its heel and
+/// comes through under a knee that goes ahead.
+priv fn running_foot(g: Stroll, t: f32) -> (V3, f32) {
+    let stride = g.leg * 2.6
+    let lands = 0.25 * g.leg
+    if t < LANDS {
+        let z = lands - stride * t
+        let down = 0.95 * g.rolls * std.f32.pow(clamp01((t - 0.11) / (LANDS - 0.11)), 1.6)
+        let c = std.f32.cos(down)
+        let s = std.f32.sin(down)
+        return (v3(0.0, g.tip + (g.ankle - g.tip) * c + g.ball * s, z + g.ball - g.ball * c + (g.ankle - g.tip) * s), -down)
+    }
+    let (off, _p) = running_foot(g, LANDS - 0.0001)
+    let l = g.leg
+    let at: [f32; 6] = [0.0f32, 0.26, 0.50, 0.74, 0.89, 1.0]
+    let zs: [f32; 6] = [off.z, -0.46 * l, -0.02 * l, 0.40 * l, 0.43 * l, lands]
+    let ys: [f32; 6] = [off.y, g.ankle + 0.62 * l, g.ankle + 0.52 * l, g.ankle + 0.25 * l, g.ankle + 0.10 * l, g.ankle]
+    let turns: [f32; 6] = [-0.95 * g.rolls, -1.55 * lerp(0.30, 1.0, g.rolls), -0.95 * lerp(0.30, 1.0, g.rolls), -0.10 * g.rolls, 0.10 * g.rolls, 0.0]
+    let u = (t - LANDS) / (1.0 - LANDS)
+    // it leaves the floor as fast as the floor goes by, and comes down at that speed again
+    let by = -stride * (1.0 - LANDS)
+    (v3(0.0, through(at, ys, 0.0, 0.0, u), through(at, zs, by, by, u)), through(at, turns, 0.0, 0.0, u))
+}
+
+/// A smooth line through points, with the slope it begins and ends with.
+priv fn through(at: [f32; 6], v: [f32; 6], first: f32, last: f32, u: f32) -> f32 {
+    let i = 0u64
+    while i < 4u64 && u > at[i + 1u64] { i += 1 }
+    let long = at[i + 1u64] - at[i]
+    let a = if i == 0u64 { first } else { (v[i + 1u64] - v[i - 1u64]) / (at[i + 1u64] - at[i - 1u64]) }
+    let b = if i == 4u64 { last } else { (v[i + 2u64] - v[i]) / (at[i + 2u64] - at[i]) }
+    let t = clamp01((u - at[i]) / long)
+    let t2 = t * t
+    let t3 = t2 * t
+    v[i] * (2.0 * t3 - 3.0 * t2 + 1.0) + a * long * (t3 - 2.0 * t2 + t) + v[i + 1u64] * (3.0 * t2 - 2.0 * t3) + b * long * (t3 - t2)
+}
+
+/// The legs and hips of a run under the upper half that is there already.
+pub fn runs(c: Character, g: Stroll, round: f32, mut pose: PoseFrame) {
+    let a = round * TAU
+    let up = v3(0.0, 1.0, 0.0)
+    let rest = PoseFrame { rots: [q.rest_r for q in c.skel.bones], hips: c.skel.bones[B_HIPS].rest_t, scales: [] }
+    let straight = q_mul(q_axis_angle(v3(1.0, 0.0, 0.0), 0.16), turned_at(c.skel, rest, B_SPINE))
+    let chest = turned_at(c.skel, pose, B_SPINE)
+    let hips = q_mul(q_mul(q_axis_angle(up, -0.18 * std.f32.cos(a)), q_axis_angle(v3(0.0, 0.0, 1.0), 0.05 * std.f32.sin(a + 0.5))), q_axis_angle(v3(1.0, 0.0, 0.0), 0.12))
+    pose.rots[B_HIPS] = q_norm(hips)
+    // not bent double: that was for short legs
+    pose.rots[B_SPINE] = q_norm(q_mul(q_inv(hips), q_nlerp(chest, q_align(chest, straight), 0.80)))
+    // lowest in the middle of a step, highest in the air
+    let high = g.leg * (0.970 - 0.042 * std.f32.cos(2.0 * TAU * (round - LANDS * 0.5))) + g.ankle
+    pose.hips = v3(0.10 * g.hip * std.f32.sin(a + 0.5), high + g.drop, 0.0)
+    legs_go(c, g, round, true, mut pose)
+}
+
+/// Standing at ease: both legs all but straight, one a little ahead, and a back that leans only half as far as it did.
+pub fn stands_easy(c: Character, g: Stroll, breath: f32, mut pose: PoseFrame) {
+    let rest = PoseFrame { rots: [q.rest_r for q in c.skel.bones], hips: c.skel.bones[B_HIPS].rest_t, scales: [] }
+    let chest = turned_at(c.skel, pose, B_SPINE)
+    let straight = turned_at(c.skel, rest, B_SPINE)
+    let hips = q_axis_angle(v3(0.0, 1.0, 0.0), -0.10)
+    pose.rots[B_HIPS] = hips
+    pose.rots[B_SPINE] = q_norm(q_mul(q_inv(hips), q_nlerp(straight, q_align(straight, chest), 0.5)))
+    pose.hips = v3(0.10 * g.hip, g.leg * (0.972 + 0.004 * std.f32.sin(breath * TAU)) + g.ankle + g.drop, 0.0)
+    for (upper, lower, foot, toes, i, side) in [(B_UPPERLEG_L, B_LOWERLEG_L, B_FOOT_L, B_TOES_L, 0u64, 1.0f32), (B_UPPERLEG_R, B_LOWERLEG_R, B_FOOT_R, B_TOES_R, 1u64, -1.0f32)] {
+        pose.rots[upper] = c.skel.bones[upper].rest_r
+        pose.rots[lower] = c.skel.bones[lower].rest_r
+        bend_to(c.skel, Leg { hip: upper, knee: lower, foot, phase: 0.0, front: false, bend: v3(0.0, 0.0, 1.0) }, v3(side * lerp(g.foot, g.hip, 0.5) * 1.05, g.ankle, side * 0.07 * g.leg), mut pose)
+        let sole = q_mul(q_axis_angle(v3(0.0, 1.0, 0.0), side * 0.20 - 0.04), g.flat[i])
+        pose.rots[foot] = q_norm(q_mul(q_inv(turned_at(c.skel, pose, lower)), sole))
+        pose.rots[toes] = c.skel.bones[toes].rest_r
+    }
+}
+
+/// An arm that holds nothing hangs down beside the body, `k` of it.
+pub fn hangs(c: Character, left: bool, k: f32, mut pose: PoseFrame) {
+    let (upper, lower, hand, side) = if left { (B_UPPERARM_L, B_LOWERARM_L, B_HAND_L, 1.0f32) } else { (B_UPPERARM_R, B_LOWERARM_R, B_HAND_R, -1.0f32) }
+    let spec = if c.being is .Person { spec, .. } { spec.look.mesh_style } else { "" }
+    // armour and thick arms keep it further out
+    let out: f32 = if spec == "plate" { 0.34 } else { 0.24 }
+    // out of the pose it was built in, so that the elbow bends the way elbows bend and nothing is wrung
+    let rest = PoseFrame { rots: [q.rest_r for q in c.skel.bones], hips: c.skel.bones[B_HIPS].rest_t, scales: [] }
+    for (bone, end, way) in [(upper, lower, v3(side * out, -1.0, -0.06)), (lower, hand, v3(side * out * 0.35, -1.0, 0.26))] {
+        let built = v3_sub(c.skel.bind_world[end].c3, c.skel.bind_world[bone].c3)
+        if v3_len(built) < 1.0e-4 { continue }
+        let goal = q_mul(q_arc(built, way), turned_at(c.skel, rest, bone))
+        let own = q_norm(q_mul(q_inv(turned_at(c.skel, pose, c.skel.bones[bone].parent.to_u64())), goal))
+        pose.rots[bone] = q_nlerp(pose.rots[bone], q_align(pose.rots[bone], own), k)
+    }
+    for j in [if left { B_WRIST_L } else { B_WRIST_R }, hand] { pose.rots[j] = q_nlerp(pose.rots[j], q_align(pose.rots[j], c.skel.bones[j].rest_r), k) }
+}
+
+/// An arm that carries something: the elbow beside the body and the thing close by, `hug` of the way to held tight against the chest, as one
+/// does with something under the arm when it gets fast. What is in the hand keeps the way it is held, seen from the chest; `k` of all this.
+pub fn tucks(c: Character, left: bool, hug: f32, k: f32, mut pose: PoseFrame) {
+    if k <= 0.0 { return }
+    let (upper, lower, wrist, hand, side) = if left { (B_UPPERARM_L, B_LOWERARM_L, B_WRIST_L, B_HAND_L, 1.0f32) } else { (B_UPPERARM_R, B_LOWERARM_R, B_WRIST_R, B_HAND_R, -1.0f32) }
+    let held = turned_at(c.skel, pose, hand)
+    let chest = turned_at(c.skel, pose, B_CHEST)
+    let plate = if c.being is .Person { spec, .. } { spec.look.mesh_style == "plate" } else { false }
+    let out: f32 = if plate { 0.40 } else { 0.28 }
+    for (bone, end, way) in [(upper, lower, v3(side * out, -1.0, lerp(-0.10, -0.22, hug))), (lower, wrist, v3_lerp(v3(-side * 0.16, -0.10, 1.0), v3(-side * 0.78, 0.42, 0.80), hug))] {
+        let w = world_of(c.skel, pose)
+        let now = v3_sub(w[end].c3, w[bone].c3)
+        if v3_len(now) < 1.0e-4 { continue }
+        let by = q_nlerp(q_id(), q_align(q_id(), q_arc(now, q_rot(q_nlerp(q_id(), q_align(q_id(), chest), 0.5), way))), k)
+        let over = turned_at(c.skel, pose, c.skel.bones[bone].parent.to_u64())
+        pose.rots[bone] = q_norm(q_mul(q_mul(q_mul(q_inv(over), by), over), pose.rots[bone]))
+    }
+    pose.rots[hand] = q_norm(q_mul(q_inv(turned_at(c.skel, pose, wrist)), held))
+}
+
+/// How straight out in front of it somebody holds an arm, from 0 to 1.
+pub fn held_out(c: Character, left: bool, pose: PoseFrame) -> f32 {
+    let w = world_of(c.skel, pose)
+    let d = v3_norm(v3_sub(w[if left { B_WRIST_L } else { B_WRIST_R }].c3, w[if left { B_UPPERARM_L } else { B_UPPERARM_R }].c3))
+    smoothstep((d.z - 0.66) / 0.20)
+}
+
+/// Whether an arm has something to carry: more hangs on it than a hand is long.
+pub fn arm_is_full(c: Character, left: bool) -> bool {
+    let .Person { spec, .. } = c.being else { return true }
+    if !left { return spec.look.weapon_r != "none" || spec.own_r }
+    if spec.look.weapon_l != "none" || spec.own_l { return true }
+    let b = c.skel.bind_world
+    let root = b[B_LOWERARM_L].c3
+    let long = v3_len(v3_sub(b[B_HAND_L].c3, root))
+    for v in c.mesh.verts { if v.loose == 0u16 && v.w0 > 0.5 && v.j0.to_u64() >= B_LOWERARM_L && v.j0.to_u64() <= B_HANDSLOT_L && v3_len(v3_sub(v.pos, root)) > 2.1 * long { return true } }
+    // the other hand may be on the same shaft
+    if two_handed(spec.look.weapon_r) {
+        let w = world_of(c.skel, pose_of(c, "idle", 0.0))
+        let tip = m4_pt(w[B_HANDSLOT_R], v3(0.0, c.skel.total_h, 0.0))
+        let d = v3_norm(v3_sub(tip, w[B_HANDSLOT_R].c3))
+        let to = v3_sub(w[B_HANDSLOT_L].c3, w[B_HANDSLOT_R].c3)
+        return v3_len(v3_sub(to, v3_mul(d, v3_dot(to, d)))) < 0.07 * c.skel.total_h
+    }
+    false
+}
+
+test "gait: people walk on straight legs, with one foot on the floor and never through it" {
+    provide { std.tasks.PoolTasks } {
+        for recipe in ["{}", "{\"body\": {\"leg_length\": 2.4, \"head_scale\": 0.43, \"height\": 2.2}}", "{\"body\": {\"leg_length\": 1.6, \"head_scale\": 0.6}}"] {
+            let c = make_character(recipe)?
+            let .Some(g) = gait_of(c) else { fail bad("no legs") }
+            let straight: f32 = 0.0
+            for k in 0i32..40i32 {
+                let t = k.to_f32() / 40.0
+                let pose = pose_of(c, "idle", 0.0)
+                walks(c, g, t, mut pose)
+                let w = world_of(c.skel, pose)
+                let low = lowest_point(c.mesh, skin_of(c.skel, pose).view_of())
+                assert low > -0.045 * c.skel.total_h && low < 0.03 * c.skel.total_h
+                // the standing leg, in the middle of its time
+                let long = v3_len(v3_sub(w[B_FOOT_L].c3, w[B_UPPERLEG_L].c3)) / (g.leg / 0.985)
+                if t > 0.10 && t < 0.45 { assert long > 0.91 }
+                straight = std.f32.max(straight, long)
+                // and the other one bends to get past it
+                if k == 30i32 { assert long < 0.97 }
+            }
+            assert straight <= 1.0
+        }
+    }
+}
+
+test "gait: a run leaves the floor, and no knee comes near it" {
+    provide { std.tasks.PoolTasks } {
+        for recipe in ["{}", "{\"body\": {\"leg_length\": 2.4, \"head_scale\": 0.43, \"height\": 2.2}}"] {
+            let c = make_character(recipe)?
+            let .Some(g) = gait_of(c) else { fail bad("no legs") }
+            let flies = 0i32
+            for k in 0i32..40i32 {
+                let pose = pose_of(c, "run", 0.0)
+                runs(c, g, k.to_f32() / 40.0, mut pose)
+                let w = world_of(c.skel, pose)
+                for knee in [B_LOWERLEG_L, B_LOWERLEG_R] { assert w[knee].c3.y > g.ankle + 0.30 * g.leg }
+                let low = lowest_point(c.mesh, skin_of(c.skel, pose).view_of())
+                assert low > -0.05 * c.skel.total_h
+                if low > 0.005 * c.skel.total_h { flies += 1i32 }
+            }
+            assert flies > 2i32
+        }
+    }
+}

@@ -1,0 +1,5 @@
+{"spec": 1, "kind": "thing", "name": "pillar", "height": 5.2, "style": {"grain": 0.5, "wear": 0.7}, "parts": [
+ {"shape": "box", "at": [0, 0.18, 0], "size": [0.62, 0.18, 0.62], "color": "#3A2A2C", "stuff": "stone"},
+ {"shape": "lathe", "points": [[0, 0.36], [0.50, 0.36], [0.50, 0.50], [0.40, 0.62], [0.37, 1.6], [0.35, 3.1], [0.33, 3.9], [0.20, 4.15], [0, 4.0]], "sides": 14, "smooth": false, "color": "#4A3436", "stuff": "stone"},
+ {"shape": "lathe", "points": [[0, 1.9], [0.41, 1.9], [0.41, 2.05], [0, 2.05]], "sides": 14, "color": "#5A1018", "stuff": "metal"},
+ {"shape": "ball", "at": [0.75, 0.16, 0.5], "size": [0.28, 0.18, 0.24], "sides": 6, "smooth": false, "color": "#3A2A2C", "stuff": "stone"}]}

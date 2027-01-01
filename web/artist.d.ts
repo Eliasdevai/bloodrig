@@ -11,11 +11,20 @@ export interface Figure {
   reach(from: number, to: number): { across: number; up: number; floor: number }
   draw(moment: { from?: number; to?: number; mix?: number }, look: Look, rect: Rect, how?: { quick?: boolean | 'fine'; anew?: boolean; pulse?: readonly number[]; over?: boolean }): void
   sheet(look: Look, widest?: number): { wide: number; high: number; frames: (Box & { x: number; y: number })[] }
+  pose(bones: Float32Array, moment?: number): void
+  outline(moment?: number): number[][][]
+  /** through a lens, as film.js does: where its points are, what it covers, its light, and then the picture */
+  moves(moment: { from?: number; to?: number; mix?: number }, fresh?: boolean): void
+  covers(lens: Float32Array): void
+  lights(lamp: number[], behind: number[], anew?: boolean): void
+  shows(view: Record<string, unknown>, strong?: number[][], mirrored?: boolean): void
   drop(): void
 }
 export interface Artist { gl: WebGL2RenderingContext; load(data: FigureData): Figure; clear(): void }
 export interface Programs { tiles?: Uint8Array }
 export function warmUp(canvas: HTMLCanvasElement | OffscreenCanvas, from?: string): Promise<Programs | undefined>
+/** the programs for film.js, for `createArtist(canvas, { ...warm, ...lenses(gl) })` */
+export function lenses(gl: WebGL2RenderingContext): Programs
 /** the surfaces as 256 by 2560 pixels, for surfaces.webp */
 export function surfaces(): Uint8Array
 export function createArtist(canvas: HTMLCanvasElement | OffscreenCanvas, programs?: Programs): Artist | null

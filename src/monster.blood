@@ -220,6 +220,7 @@ priv fn finished(move c0: Character) -> Character needs { std.tasks.Tasks } fail
     tame_down(mut c)
     // first how it stands, then how everything comes out of that, then who makes room for whom on the way
     c.dodges = dodges_of(c, ["idle"])
+    c.natural = natural_of(c)
     let still = pose_without(c, "idle", 0.0)
     c.still = .Some(still)
     for d in dodges_of(c, [n.clone() for n in clips_of(c) if n != "idle"].view_of()) { c.dodges.push(Dodge { clip: d.clip.clone(), left: d.left.clone(), right: d.right.clone(), both: d.both, rest: d.rest }) }

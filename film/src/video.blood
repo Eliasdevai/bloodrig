@@ -1,0 +1,493 @@
+/// Pictures as video. The graphics chip has a part that does nothing else; here it is told what to do, and what it gives back becomes H.264.
+namespace film
+
+extern service Va {
+    fn open(path: std.ffi.CStr, how: i32) -> i32 = "open";
+    fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy";
+    fn fetch(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy";
+    fn fetch4(@ptr mut to: [u64], from: u64, n: u64) -> u64 = "memcpy";
+    fn display(fd: i32) -> u64 = "vaGetDisplayDRM";
+    fn start(d: u64, @ptr mut major: [i32], @ptr mut minor: [i32]) -> i32 = "vaInitialize";
+    fn config(d: u64, profile: i32, entry: i32, @ptr mut attribs: [u32], n: i32, @ptr mut out: [u32]) -> i32 = "vaCreateConfig";
+    fn surfaces(d: u64, format: u32, w: u32, h: u32, @ptr mut out: [u32], n: u32, attribs: u64, many: u32) -> i32 = "vaCreateSurfaces";
+    fn context(d: u64, config: u32, w: i32, h: i32, flag: i32, @ptr mut surfaces: [u32], n: i32, @ptr mut out: [u32]) -> i32 = "vaCreateContext";
+    fn buffer(d: u64, ctx: u32, kind: i32, size: u32, n: u32, @ptr data: [u8], @ptr mut out: [u32]) -> i32 = "vaCreateBuffer";
+    fn room(d: u64, ctx: u32, kind: i32, size: u32, n: u32, data: u64, @ptr mut out: [u32]) -> i32 = "vaCreateBuffer";
+    fn drop_buffer(d: u64, b: u32) -> i32 = "vaDestroyBuffer";
+    fn map(d: u64, b: u32, @ptr mut out: [u64]) -> i32 = "vaMapBuffer";
+    fn unmap(d: u64, b: u32) -> i32 = "vaUnmapBuffer";
+    fn begin(d: u64, ctx: u32, surface: u32) -> i32 = "vaBeginPicture";
+    fn render(d: u64, ctx: u32, @ptr mut list: [u32], n: i32) -> i32 = "vaRenderPicture";
+    fn finish(d: u64, ctx: u32) -> i32 = "vaEndPicture";
+    fn sync(d: u64, surface: u32) -> i32 = "vaSyncSurface";
+    fn image(d: u64, @ptr mut format: [u8], w: i32, h: i32, @ptr mut out: [u8]) -> i32 = "vaCreateImage";
+    fn put_image(d: u64, surface: u32, image: u32, x: i32, y: i32, w: u32, h: u32, tx: i32, ty: i32, tw: u32, th: u32) -> i32 = "vaPutImage";
+}
+
+const LINE: u64 = 6
+/// After so many pictures one stands on its own again.
+const GROUP: u32 = 120
+
+pub struct Video {
+    d: u64, ctx: u32
+    w: u64, h: u64
+    /// pictures on their way in, and as the next one will see them
+    fresh: [u32; 6]
+    seen: [u32; 6]
+    coded: [u32; 6]
+    image: u32, pixels: u32, pitch: [u64; 2], offset: [u64; 2]
+    sent: u64 = 0
+    got: u64 = 0
+    since: u32 = 0u32
+    quality: i32
+    head: Vec<u8>
+    sps: Vec<u8>
+    pps: Vec<u8>
+    /// what came out, one picture after the other, each with its length in front
+    pub data: std.bytes.Bytes
+    pub sizes: Vec<u32>
+    /// which pictures stand on their own
+    pub whole: Vec<u32>
+}
+
+priv fn Bits.ue(mut b: Bits, v: u32) {
+    let n = 0u32
+    while (v + 1u32) >> (n + 1u32) > 0u32 { n += 1u32 }
+    b.put(0u32, n)
+    b.put(v + 1u32, n + 1u32)
+}
+priv fn Bits.se(mut b: Bits, v: i32) { b.ue(if v > 0i32 { (v * 2i32 - 1i32).to_u32() } else { (-v * 2i32).to_u32() }) }
+/// The one that ends what is written by hand.
+priv fn Bits.stops(mut b: Bits) {
+    b.put(1u32, 1u32)
+    b.ends()
+}
+
+/// Three zeros may not stand there by chance: a 3 goes in between.
+priv fn guarded(v: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let zeros = 0u32
+    for x in v {
+        if zeros >= 2u32 && x <= 3u8 {
+            out.push(3u8)
+            zeros = 0u32
+        }
+        out.push(x)
+        zeros = if x == 0u8 { zeros + 1u32 } else { 0u32 }
+    }
+    out
+}
+
+priv fn put32(mut v: Vec<u8>, at: u64, x: u32) { for i in 0u64..4u64 { v[at + i] = ((x >> (i.to_u32() * 8u32)) & 255u32).to_u8() } }
+priv fn put16(mut v: Vec<u8>, at: u64, x: u32) { for i in 0u64..2u64 { v[at + i] = ((x >> (i.to_u32() * 8u32)) & 255u32).to_u8() } }
+priv fn get32(v: Vec<u8>, at: u64) -> u32 { v[at].to_u32() + (v[at + 1u64].to_u32() << 8u32) + (v[at + 2u64].to_u32() << 16u32) + (v[at + 3u64].to_u32() << 24u32) }
+
+/// `quality`: 0 is without loss, 51 the worst; 18 to 22 is what one sees no difference in.
+pub fn Video.new(w: u64, h: u64, quality: i32) -> Option<Video> needs { Va } {
+    let fd = Va.open(c"/dev/dri/renderD128", 2i32)
+    if fd < 0i32 { return .None }
+    let d = Va.display(fd)
+    let a: [i32; 1] = [0i32]
+    let b: [i32; 1] = [0i32]
+    if d == 0u64 || Va.start(d, mut a, mut b) != 0i32 { return .None }
+    let config: [u32; 1] = [0u32]
+    // colours at a quarter, a fixed quality, and the headers are written here; newer chips have one entry, older ones the other
+    let wish: [u32; 6] = [0u32, 1u32, 5u32, 16u32, 10u32, 13u32]
+    if Va.config(d, 7i32, 8i32, mut wish, 3i32, mut config) != 0i32 && Va.config(d, 7i32, 6i32, mut wish, 3i32, mut config) != 0i32 { return .None }
+    let all: [u32; 12] = [0u32; 12]
+    if Va.surfaces(d, 1u32, w.to_u32(), h.to_u32(), mut all, 12u32, 0u64, 0u32) != 0i32 { return .None }
+    let ctx: [u32; 1] = [0u32]
+    if Va.context(d, config[0], w.to_i32(), h.to_i32(), 1i32, mut all, 12i32, mut ctx) != 0i32 { return .None }
+    let coded: [u32; 6] = [0u32; 6]
+    for i in 0u64..LINE {
+        let o: [u32; 1] = [0u32]
+        if Va.room(d, ctx[0], 21i32, (w * h * 3u64 / 2u64).to_u32(), 1u32, 0u64, mut o) != 0i32 { return .None }
+        coded[i] = o[0]
+    }
+    let format = Vec.filled<u8>(48u64, 0u8)
+    put32(mut format, 0u64, 0x3231564Eu32)
+    put32(mut format, 4u64, 1u32)
+    put32(mut format, 8u64, 12u32)
+    let image = Vec.filled<u8>(120u64, 0u8)
+    if Va.image(d, mut format, w.to_i32(), h.to_i32(), mut image) != 0i32 { return .None }
+    let (sps, pps) = headers(w.to_u32(), h.to_u32(), quality)
+    let head: Vec<u8> = []
+    for part in [sps.view_of(), pps.view_of()] {
+        for x in [0u8, 0u8, 0u8, 1u8] { head.push(x) }
+        for x in part { head.push(x) }
+    }
+    .Some(Video { d, ctx: ctx[0], w, h, fresh: [all[0], all[1], all[2], all[3], all[4], all[5]], seen: [all[6], all[7], all[8], all[9], all[10], all[11]], coded, image: get32(image, 0u64), pixels: get32(image, 52u64), pitch: [get32(image, 68u64).to_u64(), get32(image, 72u64).to_u64()], offset: [get32(image, 80u64).to_u64(), get32(image, 84u64).to_u64()], quality, head, sps, pps, data: std.bytes.Bytes.new(), sizes: [], whole: [] })
+}
+
+/// What a player must be able to do: 4.2 is a full HD at 60 a second, 5.1 twice that and more.
+priv fn level(w: u32, h: u32) -> u32 { if w * h <= 2228224u32 { 42u32 } else { 51u32 } }
+
+/// What a player has to know before the first picture.
+priv fn headers(w: u32, h: u32, quality: i32) -> (Vec<u8>, Vec<u8>) {
+    let s = Bits.new()
+    // high profile
+    for (v, n) in [(0x67u32, 8u32), (100u32, 8u32), (0u32, 8u32), (level(w, h), 8u32)] { s.put(v, n) }
+    s.ue(0u32)
+    s.ue(1u32)
+    s.ue(0u32)
+    s.ue(0u32)
+    s.put(0u32, 2u32)
+    // pictures are counted to 256, and shown in the order they come
+    s.ue(4u32)
+    s.ue(2u32)
+    s.ue(1u32)
+    s.put(0u32, 1u32)
+    s.ue((w + 15u32) / 16u32 - 1u32)
+    s.ue((h + 15u32) / 16u32 - 1u32)
+    s.put(1u32, 1u32)
+    s.put(1u32, 1u32)
+    let over = ((h + 15u32) / 16u32 * 16u32 - h) / 2u32
+    s.put(if over > 0u32 { 1u32 } else { 0u32 }, 1u32)
+    if over > 0u32 { for v in [0u32, 0u32, 0u32, over] { s.ue(v) } }
+    // colours as television has them
+    s.put(1u32, 1u32)
+    s.put(0u32, 2u32)
+    s.put(1u32, 1u32)
+    s.put(5u32, 3u32)
+    s.put(0u32, 1u32)
+    s.put(1u32, 1u32)
+    for _i in 0i32..3i32 { s.put(1u32, 8u32) }
+    s.put(0u32, 1u32)
+    s.put(1u32, 1u32)
+    s.put(1u32, 32u32)
+    s.put(FPS.to_u32() * 2u32, 32u32)
+    s.put(1u32, 1u32)
+    s.put(0u32, 3u32)
+    s.put(1u32, 1u32)
+    s.put(1u32, 1u32)
+    for v in [0u32, 0u32, 15u32, 15u32, 0u32, 1u32] { s.ue(v) }
+    s.stops()
+    let p = Bits.new()
+    p.put(0x68u32, 8u32)
+    p.ue(0u32)
+    p.ue(0u32)
+    p.put(1u32, 1u32)
+    p.put(0u32, 1u32)
+    p.ue(0u32)
+    p.ue(0u32)
+    p.ue(0u32)
+    p.put(0u32, 3u32)
+    p.se(quality - 26i32)
+    p.se(0i32)
+    p.se(0i32)
+    p.put(1u32, 1u32)
+    p.put(0u32, 2u32)
+    p.put(1u32, 1u32)
+    p.put(0u32, 1u32)
+    p.se(0i32)
+    p.stops()
+    (guarded(s.out.view_of()), guarded(p.out.view_of()))
+}
+
+priv fn Video.tells(v: Video, kind: i32, data: Vec<u8>, mut list: Vec<u32>) needs { Va } {
+    let o: [u32; 1] = [0u32]
+    assert Va.buffer(v.d, v.ctx, kind, data.len().to_u32(), 1u32, data.view_of(), mut o) == 0i32
+    list.push(o[0])
+}
+
+priv fn Video.writes(v: Video, kind: u32, bits: u64, data: Vec<u8>, mut list: Vec<u32>) needs { Va } {
+    let p = Vec.filled<u8>(28u64, 0u8)
+    put32(mut p, 0u64, kind)
+    put32(mut p, 4u64, bits.to_u32())
+    p[8] = 1u8
+    v.tells(25i32, p, mut list)
+    v.tells(26i32, data, mut list)
+}
+
+/// One picture, somewhere in memory: first how light, then both colours by turns.
+pub fn Video.takes(mut v: Video, from: u64) needs { Va } {
+    if v.sent - v.got >= LINE - 1u64 { v.gets() }
+    let i = v.sent % LINE
+    let alone = v.since == 0u32
+    let to: [u64; 1] = [0u64]
+    assert Va.map(v.d, v.pixels, mut to) == 0i32
+    for (part, rows, at) in [(0u64, v.h, from), (1u64, v.h / 2u64, from + v.w * v.h)] {
+        if v.pitch[part] == v.w { let _ = Va.copy(to[0] + v.offset[part], at, v.w * rows) } else { for y in 0u64..rows { let _ = Va.copy(to[0] + v.offset[part] + y * v.pitch[part], at + y * v.w, v.w) } }
+    }
+    let _ = Va.unmap(v.d, v.pixels)
+    assert Va.put_image(v.d, v.fresh[i], v.image, 0i32, 0i32, v.w.to_u32(), v.h.to_u32(), 0i32, 0i32, v.w.to_u32(), v.h.to_u32()) == 0i32
+    let list: Vec<u32> = []
+    let mw = ((v.w + 15u64) / 16u64).to_u32()
+    let mh = ((v.h + 15u64) / 16u64).to_u32()
+    if alone {
+        let s = Vec.filled<u8>(1132u64, 0u8)
+        s[1] = level(v.w.to_u32(), v.h.to_u32()).to_u8()
+        put32(mut s, 4u64, GROUP)
+        put32(mut s, 8u64, GROUP)
+        put32(mut s, 12u64, 1u32)
+        put32(mut s, 20u64, 1u32)
+        put16(mut s, 24u64, mw)
+        put16(mut s, 26u64, mh)
+        // 4:2:0, whole pictures, 8 by 8 straight on, numbers of 8 bits, order as they come
+        put32(mut s, 28u64, 1u32 | (1u32 << 2u32) | (1u32 << 5u32) | (4u32 << 6u32) | (2u32 << 10u32))
+        put32(mut s, 1108u64, 1u32)
+        put32(mut s, 1112u64, FPS.to_u32() * 2u32)
+        v.tells(22i32, s, mut list)
+    }
+    let p = Vec.filled<u8>(648u64, 0u8)
+    picture(mut p, 0u64, v.seen[i], v.since, 8u32)
+    for k in 0u64..16u64 { picture(mut p, 36u64 + k * 36u64, 0xFFFFFFFFu32, 0u32, 1u32) }
+    if !alone { picture(mut p, 36u64, v.seen[(i + LINE - 1u64) % LINE], v.since - 1u32, 8u32) }
+    put32(mut p, 612u64, v.coded[i])
+    put16(mut p, 620u64, v.since)
+    p[622] = v.quality.to_u8()
+    put32(mut p, 628u64, (if alone { 1u32 } else { 0u32 }) | (1u32 << 1u32) | (1u32 << 3u32) | (1u32 << 8u32) | (1u32 << 9u32))
+    v.tells(23i32, p, mut list)
+    if alone { v.writes(1u32, v.head.len() * 8u64, v.head.clone(), mut list) }
+    // the head of the picture
+    let h = Bits.new()
+    h.put(if alone { 0x65u32 } else { 0x61u32 }, 8u32)
+    h.ue(0u32)
+    h.ue(if alone { 7u32 } else { 5u32 })
+    h.ue(0u32)
+    h.put(v.since, 8u32)
+    if alone {
+        h.ue((v.sent / GROUP.to_u64() % 2u64).to_u32())
+        h.put(0u32, 2u32)
+    } else {
+        h.put(0u32, 3u32)
+        h.ue(0u32)
+    }
+    h.se(0i32)
+    h.ue(0u32)
+    h.se(0i32)
+    h.se(0i32)
+    let bits = h.count
+    h.ends()
+    let safe = guarded(h.out.view_of())
+    let q: Vec<u8> = [0u8, 0u8, 0u8, 1u8]
+    for x in safe { q.push(x) }
+    v.writes(3u32, 32u64 + bits + (safe.len() - h.out.len()) * 8u64, q, mut list)
+    let s = Vec.filled<u8>(3140u64, 0u8)
+    put32(mut s, 4u64, mw * mh)
+    put32(mut s, 8u64, 0xFFFFFFFFu32)
+    s[12] = if alone { 7u8 } else { 5u8 }
+    put16(mut s, 14u64, (v.sent / GROUP.to_u64() % 2u64).to_u32())
+    for k in 0u64..64u64 { picture(mut s, 36u64 + k * 36u64, 0xFFFFFFFFu32, 0u32, 1u32) }
+    if !alone { picture(mut s, 36u64, v.seen[(i + LINE - 1u64) % LINE], v.since - 1u32, 8u32) }
+    v.tells(24i32, s, mut list)
+    assert Va.begin(v.d, v.ctx, v.fresh[i]) == 0i32
+    let many = list.len().to_i32()
+    assert Va.render(v.d, v.ctx, mut list, many) == 0i32
+    assert Va.finish(v.d, v.ctx) == 0i32
+    for b in list { let _ = Va.drop_buffer(v.d, b) }
+    if alone { v.whole.push(v.sent.to_u32()) }
+    v.sent += 1
+    v.since = if v.since == GROUP - 1u32 { 0u32 } else { v.since + 1u32 }
+}
+
+/// 32 numbers at most are between two pictures; order is twice the number.
+priv fn picture(mut p: Vec<u8>, at: u64, surface: u32, n: u32, flags: u32) {
+    put32(mut p, at, surface)
+    put32(mut p, at + 4u64, n)
+    put32(mut p, at + 8u64, flags)
+    put32(mut p, at + 12u64, n * 2u32)
+    put32(mut p, at + 16u64, n * 2u32)
+}
+
+/// The oldest one that is under way, as soon as it is done.
+priv fn Video.gets(mut v: Video) needs { Va } {
+    let i = v.got % LINE
+    assert Va.sync(v.d, v.fresh[i]) == 0i32
+    let seg: [u64; 1] = [0u64]
+    assert Va.map(v.d, v.coded[i], mut seg) == 0i32
+    let all: Vec<u8> = []
+    while seg[0] != 0u64 {
+        let head: [u64; 4] = [0u64; 4]
+        let _ = Va.fetch4(mut head, seg[0], 32u64)
+        let n = head[0] & 0xFFFFFFFFu64
+        let some = Vec.filled<u8>(n, 0u8)
+        let _ = Va.fetch(mut some, head[2], n)
+        if all.is_empty() { all = some } else { for x in some { all.push(x) } }
+        seg[0] = head[3]
+    }
+    let _ = Va.unmap(v.d, v.coded[i])
+    // the parts of it, without those that stand in the head of the file
+    let size = 0u32
+    let k = 0u64
+    let n = all.len()
+    while k + 3u64 < n {
+        // begins after 0 0 1
+        if !(all[k] == 0u8 && all[k + 1u64] == 0u8 && all[k + 2u64] == 1u8) {
+            k += 1
+            continue
+        }
+        let from = k + 3u64
+        let to = from
+        while to < n && !(to + 2u64 < n && all[to] == 0u8 && all[to + 1u64] == 0u8 && all[to + 2u64] <= 1u8) { to += 1 }
+        let kind = all[from] & 31u8
+        if kind != 7u8 && kind != 8u8 && kind != 9u8 {
+            v.data.push_u32_be((to - from).to_u32())
+            v.data.push_bytes(all.view_of()[from..to])
+            size += (to - from).to_u32() + 4u32
+        }
+        k = to
+    }
+    v.sizes.push(size)
+    v.got += 1
+}
+
+pub fn Video.ends(mut v: Video) needs { Va } { while v.got < v.sent { v.gets() } }
+
+// ---- the file ----
+
+priv fn boxed(name: str, body: std.bytes.Bytes) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(body.len() + 8u64)
+    b.push_u32_be((body.len() + 8u64).to_u32())
+    b.push_str(name)
+    b.push_bytes(body.view_of())
+    b
+}
+priv fn numbers(list: [u32]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for x in list { b.push_u32_be(x) }
+    b
+}
+priv fn joined(list: [std.bytes.Bytes]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for x in list { b.push_bytes(x.view_of()) }
+    b
+}
+/// The same way round for all: a square of ones.
+const STRAIGHT: [u32; 9] = [65536u32, 0u32, 0u32, 0u32, 65536u32, 0u32, 0u32, 0u32, 1073741824u32]
+
+/// Where the pieces of a track lie: `per` of them in each block.
+priv fn table(kind: std.bytes.Bytes, sizes: [u32], per: u32, every: u32, at: [u32], whole: Option<Vec<u32>>) -> std.bytes.Bytes {
+    let n = sizes.len().to_u32()
+    let blocks = at.len().to_u32()
+    let rest = n - (blocks - 1u32) * per
+    let c: Vec<u32> = if rest == per || blocks == 1u32 { [0u32, 1u32, 1u32, rest, 1u32] } else { [0u32, 2u32, 1u32, per, 1u32, blocks, rest, 1u32] }
+    let z: Vec<u32> = [0u32, 0u32, n]
+    for s in sizes { z.push(s) }
+    let o: Vec<u32> = [0u32, blocks]
+    for a in at { o.push(a) }
+    let all = [boxed("stsd", joined([numbers([0u32, 1u32]), kind.clone()])), boxed("stts", numbers([0u32, 1u32, n, every])), boxed("stsc", numbers(c.view_of())), boxed("stsz", numbers(z.view_of())), boxed("stco", numbers(o.view_of()))]
+    let out = joined(all)
+    if whole is .Some(w) {
+        let k: Vec<u32> = [0u32, w.len().to_u32()]
+        for x in w { k.push(x + 1u32) }
+        out.push_bytes(boxed("stss", numbers(k.view_of())).view_of())
+    }
+    boxed("stbl", out)
+}
+
+priv fn track(id: u32, sound: bool, rate: u32, long: u32, ms: u32, w: u32, h: u32, lead: u32, stbl: std.bytes.Bytes) -> std.bytes.Bytes {
+    let t: Vec<u32> = [3u32, 0u32, 0u32, id, 0u32, ms, 0u32, 0u32, 0u32, if sound { 0x01000000u32 } else { 0u32 }]
+    for x in STRAIGHT { t.push(x) }
+    t.push(w << 16u32)
+    t.push(h << 16u32)
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(numbers([0u32, 0u32]).view_of())
+    d.push_str(if sound { "soun" } else { "vide" })
+    d.push_bytes(numbers([0u32, 0u32, 0u32]).view_of())
+    d.push_str("bloodrig")
+    d.push_byte(0u8)
+    let here = boxed("dinf", boxed("dref", joined([numbers([0u32, 1u32]), boxed("url ", numbers([1u32]))])))
+    let kind = if sound { boxed("smhd", numbers([0u32, 0u32])) } else { boxed("vmhd", numbers([1u32, 0u32, 0u32])) }
+    boxed("trak", joined([boxed("tkhd", numbers(t.view_of())), boxed("edts", boxed("elst", numbers([0u32, 1u32, ms, lead, 65536u32]))), boxed("mdia", joined([boxed("mdhd", numbers([0u32, 0u32, 0u32, rate, long, 0x55C40000u32])), boxed("hdlr", d), boxed("minf", joined([kind, here, stbl.clone()]))]))]))
+}
+
+/// Pictures and sound in one file, by turns, with everything a player has to know at the front.
+pub fn mp4(v: Video, sound: Vec<Vec<u8>>, samples: u64) -> std.bytes.Bytes {
+    let n = v.sizes.len()
+    let ms = (samples / 48u64).to_u32()
+    // half a second of pictures, half a second of sound
+    let vp: u64 = FPS.to_u64() / 2u64
+    let ap: u64 = 24
+    let vb = (n + vp - 1u64) / vp
+    let ab = (sound.len() + ap - 1u64) / ap
+    let asizes = [p.len().to_u32() for p in sound]
+    let avc = std.bytes.Bytes.new()
+    avc.push_bytes(numbers([0u32]).view_of())
+    avc.push_u16_be(0u16)
+    avc.push_u16_be(1u16)
+    avc.push_bytes(numbers([0u32, 0u32, 0u32, 0u32]).view_of())
+    avc.push_u16_be(v.w.to_u16())
+    avc.push_u16_be(v.h.to_u16())
+    avc.push_bytes(numbers([0x480000u32, 0x480000u32, 0u32]).view_of())
+    avc.push_u16_be(1u16)
+    avc.push_bytes(numbers([0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]).view_of())
+    avc.push_u16_be(24u16)
+    avc.push_u16_be(65535u16)
+    let c = std.bytes.Bytes.new()
+    for x in [1u8, v.sps[1], v.sps[2], v.sps[3], 255u8, 225u8] { c.push_byte(x) }
+    c.push_u16_be(v.sps.len().to_u16())
+    c.push_bytes(v.sps.view_of())
+    c.push_byte(1u8)
+    c.push_u16_be(v.pps.len().to_u16())
+    c.push_bytes(v.pps.view_of())
+    for x in [253u8, 248u8, 248u8, 0u8] { c.push_byte(x) }
+    avc.push_bytes(boxed("avcC", c).view_of())
+    let col = std.bytes.Bytes.new()
+    col.push_str("nclx")
+    for x in [1u16, 1u16, 1u16] { col.push_u16_be(x) }
+    col.push_byte(0u8)
+    avc.push_bytes(boxed("colr", col).view_of())
+    let mp4a = std.bytes.Bytes.new()
+    mp4a.push_bytes(numbers([0u32, 1u32, 0u32, 0u32, 0x00020010u32, 0u32, 48000u32 << 16u32]).view_of())
+    let e = std.bytes.Bytes.new()
+    e.push_bytes(numbers([0u32]).view_of())
+    // AAC LC, 48,000 a second, two sides
+    for x in [3u8, 25u8, 0u8, 2u8, 0u8, 4u8, 17u8, 64u8, 21u8, 0u8, 6u8, 0u8, 0u8, 5u8, 0u8, 0u8, 0u8, 4u8, 0u8, 0u8, 5u8, 2u8, 17u8, 144u8, 6u8, 1u8, 2u8] { e.push_byte(x) }
+    mp4a.push_bytes(boxed("esds", e).view_of())
+    let ftyp = std.bytes.Bytes.new()
+    ftyp.push_str("isom")
+    ftyp.push_u32_be(512u32)
+    ftyp.push_str("isomiso2avc1mp41")
+    let front = boxed("ftyp", ftyp)
+    let pictures = boxed("avc1", avc)
+    let voices = boxed("mp4a", mp4a)
+    let at_v = Vec.filled<u32>(vb, 0u32)
+    let at_a = Vec.filled<u32>(ab, 0u32)
+    // once to know how long the front is, and once with the right places in it
+    let out = std.bytes.Bytes.new()
+    for round in 0i32..2i32 {
+        let rate = numbers([0u32, 0u32, 0u32, 1000u32, ms, 65536u32, 0x01000000u32, 0u32, 0u32])
+        let m: Vec<u32> = []
+        for x in STRAIGHT { m.push(x) }
+        for _i in 0i32..6i32 { m.push(0u32) }
+        m.push(3u32)
+        let all = boxed("moov", joined([boxed("mvhd", joined([rate, numbers(m.view_of())])), track(1u32, false, FPS.to_u32() * 1000u32, n.to_u32() * 1000u32, ms, v.w.to_u32(), v.h.to_u32(), 0u32, table(pictures, v.sizes.view_of(), vp.to_u32(), 1000u32, at_v.view_of(), .Some(v.whole.clone()))), track(2u32, true, 48000u32, sound.len().to_u32() * 1024u32, ms, 0u32, 0u32, 1024u32, table(voices, asizes.view_of(), ap.to_u32(), 1024u32, at_a.view_of(), .None))]))
+        let at = front.len() + all.len() + 8u64
+        if round == 1i32 {
+            out.push_bytes(front.view_of())
+            out.push_bytes(all.view_of())
+            let sum: u64 = 8
+            for s in v.sizes { sum += s.to_u64() }
+            for s in asizes { sum += s.to_u64() }
+            out.push_u32_be(sum.to_u32())
+            out.push_str("mdat")
+        }
+        let done: u64 = 0
+        for b in 0u64..std.num.max(vb, ab) {
+            if b < vb {
+                at_v[b] = at.to_u32()
+                let size: u64 = 0
+                for i in b * vp..std.num.min(n, (b + 1u64) * vp) { size += v.sizes[i].to_u64() }
+                if round == 1i32 { out.push_bytes(v.data.view_of()[done..done + size]) }
+                done += size
+                at += size
+            }
+            if b < ab {
+                at_a[b] = at.to_u32()
+                for i in b * ap..std.num.min(sound.len(), (b + 1u64) * ap) {
+                    if round == 1i32 { out.push_bytes(sound[i].view_of()) }
+                    at += sound[i].len()
+                }
+            }
+        }
+    }
+    out
+}
+
+test "video: no three zeros by chance, and headers a player understands" {
+    let g = guarded([0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8])
+    assert g.len() == 9u64 && g[2] == 3u8 && g[6] == 3u8
+    let (s, p) = headers(1920u32, 816u32, 20i32)
+    assert s[0] == 0x67u8 && s[1] == 100u8 && p[0] == 0x68u8
+}

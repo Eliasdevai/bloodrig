@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0 — 2027-01-02
+
+- One way of moving for everything that is exported, drawn or filmed: people walk on straight legs over heel and toes, their run leaves the floor, empty arms hang, and
+  what they carry goes along with the body (`src/gait.blood`, `src/natural.blood`). Arms and what they hold stay out of the clothes (`src/aware.blood`).
+- Half bones at every joint for figures in a film: an elbow stays round (`src/fine.blood`).
+- `bloodrig facts`: when and where the blows of a model land and how far its steps go, for whoever plays the clips of a `.glb`.
+- `film/`: a film program. It draws with the graphics chip, composes the music and writes the `.mp4` itself (H.264 by the chip, AAC and the file in Blood). Staged fights
+  (`src/duel.blood`), bodies that are solid (`src/contact.blood`), crowds, fire, text that melts. Linux with an Intel or AMD chip; the story is still written in code.
+- Building is a little slower than before: an orc takes 0.25 s instead of 0.21, fifty of them 8.9 s instead of 6.5.
+
 ## 0.11.0 — 2026-12-31
 
 - `look.mesh_style` `plain`: a bare body of its hide alone, for treefolk, golems, statues, robots.

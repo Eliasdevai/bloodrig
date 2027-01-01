@@ -295,6 +295,38 @@ const QUICKF = MAINF.replace(/rim = kr > 0\. \? sees\(rimMap[^;]*;/, 'rim = kr >
   // in movement four looks at the shadow do
   .replace('if (sum >= 4.) return 1.;', 'return sum * .25;')
 
+// the same figure through a lens (film.js): every point has its own way to the eye and remembers where it was a picture ago; light of fires
+// near by and shadows of others come along, and somebody can rise out of blood
+const LENSV = QUICKV.replace('uniform vec3 vRight, vUp, vBack; uniform vec4 view;', 'layout(location=6) in vec3 past; uniform mat4 lens, lensWas; out vec4 isAt, wasAt;')
+  .replace(/gl_Position = vec4\(dot\(pos, vRight\)[^;]*;/, 'gl_Position = isAt = lens * vec4(pos, 1); wasAt = lensWas * vec4(past, 1);').replace('  vec3 d = pos - mid;\n', '')
+const LENSF = QUICKF.replace('layout(location=1) out vec4 glow;', 'layout(location=1) out vec4 speed; in vec4 isAt, wasAt; vec4 glow;').replace('rimD, vRight, vUp, vBack, key', 'rimD, uRight, uUp, uEye, key').replace('float soft;', `float soft; vec3 vRight, vUp, vBack;
+uniform vec4 fires[6]; uniform vec3 fireColor, fog; uniform float haze, glowing, cut; uniform vec2 born; uniform vec4 stains[8]; uniform mat4 others; uniform sampler2DShadow thrown;`)
+  .replace('sun = ks > 0. ? sees(sunMap, q, sunR, sunU, sunD) : 0.,', 'sun = ks > 0. ? sees(sunMap, q, sunR, sunU, sunD) * texture(thrown, (others * vec4(q + nn * .03, 1)).xyz) : 0.,')
+  .replace('  color.rgb += own;', `  for (int i = 0; i < 6; i++) {
+    if (fires[i].w <= 0.) continue;
+    vec3 d = fires[i].xyz - p; float far = dot(d, d); vec3 l = d / sqrt(far);
+    float k = fires[i].w / (far + .35), lit = max(0., dot(nn, l)) * (.35 + .65 * open) + .10 * open;
+    color.rgb += fireColor * k * (albedo * lit + two.x * 1.6 * sq(max(0., dot(nn, normalize(l + vBack))), 4) * open);
+  }
+  if (born.y > 0.) { float coat = born.y * smoothstep(-.10, .25, spots(home * 7. * scale) - .5 + (home.y - born.x) * 1.6 * scale + born.y * .9); color.rgb = mix(color.rgb, vec3(.34, .003, .014) * (a * key * 1.3 + b * back + fill * open * 1.4) + (key * sq(hs, 5) * sun + back * sq(1. - facing, 2) * .35) * vec3(1., .5, .5), coat); own *= 1. - coat; glow.rgb *= 1. - coat; }
+  // blood that stuck to it: thick and wet in the middle, torn at the edge
+  float wet = -9.; for (int i = 0; i < 8; i++) if (stains[i].w > 0.) wet = max(wet, 1. - length(home - stains[i].xyz) / stains[i].w);
+  if (wet > -.6) { float s = smoothstep(.02, .14, wet * .75 + (spots(home * 11. * scale + 3.7) - .5) * .9 - .06); if (s > 0.) { vec3 red = mix(vec3(.30, .004, .012), vec3(.11, .001, .005), smoothstep(.1, .7, wet)); color.rgb = mix(color.rgb, red * (a * key * 1.2 + b * back * .6 + fill * open * 1.3) + (key * sq(hs, 5) * sun * .9 + back * sq(1. - facing, 2) * .25) * vec3(1., .6, .6), s * .94); own *= 1. - s; glow.rgb *= 1. - s; } }
+  color.rgb += own;`)
+  // chances out of a table, and the chip itself mixes what lies between
+  .replace(/float spot\(vec3 q\) \{[^]*?\n\}/, 'uniform highp sampler3D chances;\nfloat spot(vec3 q) { vec3 f = floor(q), u = q - f; u = u * u * (3. - 2. * u); return textureLod(chances, (f + u + .5) / 64., 0.).r; }')
+  .replace('void main() {', 'void seen() {').replace(/$/, `
+void main() {
+  if (p.y < cut) discard;
+  if (born.y > 0.) { float e = born.x - home.y + (spots(home * 9. * scale) - .5) * .30 / scale; if (e < 0.) discard; }
+  vec3 way = uEye - p; float far = length(way);
+  vBack = way / far; vRight = normalize(cross(uUp, vBack)); vUp = cross(vBack, vRight);
+  seen();
+  color = vec4(mix(fog, color.rgb + glow.rgb * glowing, exp(-far * haze)), isAt.w);
+  speed = vec4(isAt.xy / isAt.w - wasAt.xy / wasAt.w, 0, 1);
+}`)
+const SHAPEV = `${HEAD}invariant gl_Position; layout(location=0) in vec3 pos; uniform mat4 lens; void main() { gl_Position = lens * vec4(pos, 1); }`
+
 const FLAT = `${HEAD}void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1., 0, 1); }`
 // four samples to a pixel, and lines where the surface behind lies much deeper
 const DOWN = `${HEAD}
@@ -371,20 +403,27 @@ void main() {
 }`
 
 const OPTIONS = { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' }
-function compile(gl) {
-  const program = (vs, fs, caught) => {
-    const p = gl.createProgram()
-    for (const [kind, code] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-      const s = gl.createShader(kind)
-      gl.shaderSource(s, code)
-      gl.compileShader(s)
-      gl.attachShader(p, s)
-    }
-    if (caught) gl.transformFeedbackVaryings(p, caught, gl.INTERLEAVED_ATTRIBS)
-    gl.linkProgram(p)
-    return p
+const maker = (gl) => (vs, fs, caught) => {
+  const p = gl.createProgram()
+  for (const [kind, code] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(kind)
+    gl.shaderSource(s, code)
+    gl.compileShader(s)
+    gl.attachShader(p, s)
   }
+  if (caught) gl.transformFeedbackVaryings(p, caught, gl.INTERLEAVED_ATTRIBS)
+  gl.linkProgram(p)
+  return p
+}
+function compile(gl) {
+  const program = maker(gl)
   return { pose: program(POSE, NONE, ['pos', 'norm']), sky: program(SKYV, NONE), sun: program(SUNV, NONE), main: program(MAINV, MAINF), lit: program(MAINV, NONE, ['open']), first: program(QUICKV, NONE), quick: program(QUICKV, QUICKF), fine: program(QUICKV, QUICKF.replace('return sum * .25;', 'if (sum >= 4.) return 1.;')), down: program(FLAT, DOWN), near: program(FLAT, NEAR), blur: program(FLAT, BLUR), last: program(FLAT, LAST) }
+}
+/** What a film needs besides, for `createArtist(canvas, { ...warm, ...lenses(gl) })`. */
+export function lenses(gl) {
+  const make = maker(gl)
+  // without a way to leave a point out, the chip knows before it paints what is hidden
+  return { lens: make(LENSV, LENSF.replace('  if (p.y < cut) discard;\n', '').replace(/  if \(born\.y > 0\.\) \{[^\n]*\n/g, '')), rises: make(LENSV, LENSF), shape: make(SHAPEV, NONE) }
 }
 /** Lets the graphics chip make its programs beside the page, so that nothing on it stands still. Give the answer to createArtist.
  *  `from`: the address of surfaces.webp, which saves the third of a second that it takes to calculate them. */
@@ -427,12 +466,24 @@ export function createArtist(canvas, warm) {
       if (!u) continue
       const [at, type] = u
       if (type === gl.FLOAT) gl.uniform1f(at, v)
+      else if (type === gl.FLOAT_VEC2) gl.uniform2fv(at, v)
       else if (type === gl.FLOAT_VEC3) gl.uniform3fv(at, v)
       else if (type === gl.FLOAT_VEC4) gl.uniform4fv(at, v)
+      else if (type === gl.FLOAT_MAT4) gl.uniformMatrix4fv(at, false, v)
       else if (type === gl.INT_VEC2) gl.uniform2iv(at, v)
       else if (type === gl.INT || type === gl.BOOL) gl.uniform1i(at, v)
-      else { gl.activeTexture(gl.TEXTURE0 + v[0]); gl.bindTexture(type === gl.SAMPLER_2D_ARRAY ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D, v[1]); gl.uniform1i(at, v[0]) }
+      else { gl.activeTexture(gl.TEXTURE0 + v[0]); gl.bindTexture(type === gl.SAMPLER_2D_ARRAY ? gl.TEXTURE_2D_ARRAY : type === gl.SAMPLER_3D ? gl.TEXTURE_3D : gl.TEXTURE_2D, v[1]); gl.uniform1i(at, v[0]) }
     }
+  }
+  let chances = null
+  const table = () => {
+    const t = gl.createTexture(), d = new Uint8Array(64 ** 3)
+    for (let i = 0, h = 7; i < d.length; i++) { h = Math.imul(h ^ (h >>> 15), 1103515245) + 12345 + i | 0; d[i] = (h ^ (h >>> 13)) >>> 16 & 255 }
+    gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_3D, t); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, 64, 64, 64, 0, gl.RED, gl.UNSIGNED_BYTE, d); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
+    for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, k, gl.LINEAR)
+    for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.REPEAT)
+    return t
   }
   const texture = (inner, wide, high, format, type, data = null, filter = gl.NEAREST) => {
     const t = gl.createTexture()
@@ -517,6 +568,17 @@ export function createArtist(canvas, warm) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   }
 
+  function caughtIn(b, draw) {
+    gl.enable(gl.RASTERIZER_DISCARD)
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, caught)
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, b)
+    gl.beginTransformFeedback(gl.POINTS)
+    draw()
+    gl.endTransformFeedback()
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null)
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null)
+    gl.disable(gl.RASTERIZER_DISCARD)
+  }
   const buffer = (kind, data, how) => { const b = gl.createBuffer(); gl.bindBuffer(kind, b); gl.bufferData(kind, data, how); return b }
 
   function load({ points, tris, bones, index }) {
@@ -548,6 +610,22 @@ export function createArtist(canvas, warm) {
     // what is written to on the chip may not be held anywhere else
     gl.bindBuffer(gl.ARRAY_BUFFER, null)
     let found = false
+    // for films: this picture and the one before, by turns
+    let pair = null, turn = 0
+    const pairs = () => {
+      const both = [posed, buffer(gl.ARRAY_BUFFER, count * 24, gl.DYNAMIC_COPY)], ways = both.map((b, i) => {
+        const v = gl.createVertexArray()
+        gl.bindVertexArray(v)
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, corners)
+        gl.bindBuffer(gl.ARRAY_BUFFER, b); attrib(0, 3, 24, 0); attrib(1, 3, 24, 12)
+        gl.bindBuffer(gl.ARRAY_BUFFER, rest); attrib(2, 3, 64, 0); attrib(3, 2, 64, 24); attrib(5, 3, 64, 12)
+        gl.bindBuffer(gl.ARRAY_BUFFER, lit); attrib(4, 1, 4, 0)
+        gl.bindBuffer(gl.ARRAY_BUFFER, both[1 - i]); attrib(6, 3, 24, 0)
+        gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, null)
+        return v
+      })
+      return { both, ways, first: true }
+    }
 
     const n = index.bones, moments = bones.length / 12 / n
     const boneMap = texture(gl.RGBA32F, n * 3, moments, gl.RGBA, gl.FLOAT, bones)
@@ -572,6 +650,8 @@ export function createArtist(canvas, warm) {
       }
     }
     const outer = [...new Set(who)].filter((i) => i >= 0)
+    const nth = new Map(outer.map((i, k) => [i, k]))
+    const parts = Array.from({ length: n }, (_, j) => [...new Set(who.subarray(j * WAYS.length, (j + 1) * WAYS.length))].filter((i) => i >= 0).map((i) => nth.get(i))).filter((p) => p.length > 2)
     const hulls = []
     function hull(m) {
       return hulls[m] ??= outer.map((i) => {
@@ -597,6 +677,16 @@ export function createArtist(canvas, warm) {
         const left = floor(l - edge), top = floor(t - edge)
         return { left, top, wide: ceil(r + edge) - left, high: ceil(b + edge) - top, edge }
       },
+      /** Other bones for moment `m`, 12 numbers each: for a figure that is played (`live` of bloodrig.js). */
+      pose(now, m = 0) {
+        bones.set(now, m * n * 12)
+        hulls[m] = spans[m] = undefined
+        gl.activeTexture(gl.TEXTURE7)
+        gl.bindTexture(gl.TEXTURE_2D, boneMap)
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, m, n * 3, 1, gl.RGBA, gl.FLOAT, now)
+      },
+      /** The outermost points of a moment, bone by bone, in metres: for its shadow on the floor. */
+      outline(m = 0) { const all = hull(m); return parts.map((p) => p.map((i) => all[i])) },
       /** From any side: how far these moments reach across, up, and on the floor, in metres. */
       reach(from, to) {
         const out = { across: 0, up: 0, floor: 0 }
@@ -742,6 +832,72 @@ export function createArtist(canvas, warm) {
         set({ src: [0, room.small], near: [1, room.near], halo: [2, room.haloB], line: st.line, ink, levels: st.levels, glows, size: [w, h], corner: [x, low], grid })
         if (over) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA) }
         gl.drawArrays(gl.TRIANGLES, 0, 3)
+      },
+      // ---- through a lens, in four steps: where its points are, what it covers for others, its own light, and then the picture
+      moves({ from = 0, to = from, mix = 0 }, fresh = false) {
+        pair ??= pairs()
+        figure.at = [from, to]
+        const times = pair.first || fresh ? 2 : 1
+        pair.first = false
+        gl.disable(gl.BLEND)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+        use('pose')
+        set({ bones: [0, boneMap], moment: [from, to], mixed: mix })
+        for (let i = 0; i < times; i++) { turn = 1 - turn; gl.bindVertexArray(still); caughtIn(pair.both[turn], () => gl.drawArrays(gl.POINTS, 0, count)) }
+      },
+      covers(lens) {
+        use('shape')
+        set({ lens })
+        gl.bindVertexArray(pair.ways[turn])
+        gl.drawElements(gl.TRIANGLES, turned, gl.UNSIGNED_INT, 0)
+      },
+      /** `lamp`: from where the light comes, seen from the figure. `anew`: look again how much sky every point sees; now and then is enough. */
+      lights(lamp, behind, anew = true) {
+        const [lo0, hi0] = span(figure.at[0]), [lo1, hi1] = span(figure.at[1])
+        const lo = [0, 1, 2].map((i) => min(lo0[i], lo1[i])), hi = [0, 1, 2].map((i) => max(hi0[i], hi1[i]))
+        const mid = mul(add(lo, hi), 0.5), size = add(hi, mul(lo, -1)), half_ = sqrt(dot(size, size)) / 2 + 0.01, sun = axesTo(norm(lamp)), rim = axesTo(norm(behind))
+        gl.bindVertexArray(pair.ways[turn])
+        gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND)
+        gl.clearDepth(1)
+        if (anew || !figure.lit) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, skyTo)
+          gl.viewport(0, 0, SKY * 7, SKY * 4)
+          gl.clear(gl.DEPTH_BUFFER_BIT)
+          use('sky')
+          set({ ...skyLists, mid, half_ })
+          for (const side of [0, 1]) { gl.cullFace(side ? gl.FRONT : gl.BACK); set({ side }); gl.drawElementsInstanced(gl.TRIANGLES, turned, gl.UNSIGNED_INT, 0, SKIES) }
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+          use('lit')
+          set({ ...skyLists, sky: [0, skyMap], mid, half_ })
+          // what is written to may not be bound to be read: the way without that buffer
+          gl.bindVertexArray(moving)
+          gl.bindBuffer(gl.ARRAY_BUFFER, pair.both[turn]); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12); gl.bindBuffer(gl.ARRAY_BUFFER, null)
+          caughtIn(lit, () => gl.drawArrays(gl.POINTS, 0, count))
+          gl.bindVertexArray(pair.ways[turn])
+        }
+        gl.cullFace(gl.BACK)
+        gl.viewport(0, 0, SUN, SUN)
+        use('sun')
+        gl.bindFramebuffer(gl.FRAMEBUFFER, sunTo)
+        gl.clear(gl.DEPTH_BUFFER_BIT)
+        set({ right: sun.right, up: sun.up, dir: sun.back, mid, half_ })
+        gl.drawElements(gl.TRIANGLES, turned, gl.UNSIGNED_INT, 0)
+        figure.lit = { mid, half_, sun, rim }
+      },
+      /** Into what is bound. `view`: lens, lensWas, uEye, uUp, others, thrown, fires, fireColor, fog, haze, glowing, cut, born; `strong`: how much of each light. */
+      shows(view, [key, back, fill] = [[1, 1, 1], [1, 1, 1], [1, 1, 1]], mirrored = false) {
+        const { mid, half_, sun, rim } = figure.lit, times = (a, b) => a.map((x, i) => x * b[i])
+        gl.bindVertexArray(pair.ways[turn])
+        gl.cullFace(mirrored ? gl.FRONT : gl.BACK)
+        use(mirrored || view.born?.[1] > 0 ? 'rises' : 'lens')
+        set({
+          chances: [6, chances ??= table()],          palette: [1, palette], sunMap: [2, sunMap], surface: [4, surface], mid, half_,
+          sunR: sun.right, sunU: sun.up, sunD: sun.back, rimR: rim.right, rimU: rim.up, rimD: rim.back, key: times(st.key, key), back: times(st.back, back), fill: times(st.fill, fill),
+          sRim: st.rim, sMetal: st.metal, sGloss: st.gloss, sGrain: st.grain, sWear: st.wear, sGradient: st.gradient, sSaturation: st.saturation, sContrast: st.contrast,
+          sBands: st.bands, sGlow: st.glow, plain: st.plain, graded: st.graded, pulse: [0, 0, 0, 0], hollow: [...(st.hollow ?? [0, 0, 0]), st.cavity ?? 0], cavityGlow: st.cavity_glow ?? 0, patches: st.patches ?? 0, scale: (1.75 / max(.05, index.height)) ** .7, rough: st.rough ?? 1, born: [0, 0], ...view,
+        })
+        gl.drawElements(gl.TRIANGLES, turned, gl.UNSIGNED_INT, 0)
+        gl.cullFace(gl.BACK)
       },
       /** Every moment on the canvas, packed in rows. `frames`: x, y, wide, high on it, and left, top seen from the feet. */
       sheet(look, widest = 4096) {

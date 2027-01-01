@@ -172,6 +172,7 @@ pub fn bake_all_clips(c: Character) -> Vec<BakedClip> needs { std.tasks.Tasks } 
 /// Keys of a clip at 30 per second.
 pub fn clip_frames(c: Character, name: str) -> u64 {
     if move_named(c, name) is .Some(m) { return (m.seconds * ANIM_FPS + 0.5).to_u64() + 1u64 }
+    if natural_seconds(c, name) is .Some(s) { return std.num.max(8u64, (s * ANIM_FPS + 0.5).to_u64()) + 1u64 }
     match c.being {
         .Person { spec, .. } => CLIP_FRAMES[clip_source(name, spec.look)]
         .Monster(_) => (creature_seconds(name) * ANIM_FPS + 0.5).to_u64() + 1u64
@@ -186,6 +187,21 @@ pub fn pose_of(c: Character, clip: str, u: f32) -> PoseFrame {
 
 /// The same with all that is loose still.
 pub fn pose_without(c: Character, clip: str, u: f32) -> PoseFrame {
+    if c.natural is .Some(n) { if move_named(c, clip).is_none() && is_in(clip, "walk|run") {
+        // these are made anew on the way somebody stands; of the ready-made run only the arms stay
+        let idle = pose_ready(c, "idle", 0.0)
+        let at = u + n.ahead
+        let pose = if clip == "run" { held_pose(c, clip, at - std.f32.floor(at)) } else { held_pose(c, clip, u) }
+        naturally(c, n, clip, u, idle, mut pose)
+        return pose
+    } }
+    let pose = pose_ready(c, clip, u)
+    if c.natural is .Some(n) { if move_named(c, clip).is_none() { naturally(c, n, clip, u, pose.clone(), mut pose) } }
+    pose
+}
+
+/// As the ready-made clip has it, with room made for what is in the hands.
+priv fn pose_ready(c: Character, clip: str, u: f32) -> PoseFrame {
     let pose = if move_named(c, clip) is .Some(m) { eval_move(c, m, u) } else { held_pose(c, clip, u) }
     if c.still is .Some(s) { from_and_to(c, s, clip, u, mut pose) }
     if c.dodges.len() > 0u64 { step_aside(c, clip, u, mut pose) }
@@ -267,6 +283,8 @@ pub fn faultless(c: Character) -> bool needs { std.tasks.Tasks } {
 }
 
 priv fn clip_leaps(c: Character, clip: str) -> bool {
+    // who runs is in the air between two steps
+    if clip == "run" && c.natural.is_some() && move_named(c, clip).is_none() { return true }
     if move_named(c, clip) is .Some(_) { return true }
     if clip == "cheer" { return true }
     if c.being is .Monster(p) { return p.gait == .Hop && is_in(clip, "walk|run|attack") || aloft(p, clip) }

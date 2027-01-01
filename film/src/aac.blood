@@ -1,0 +1,285 @@
+/// Sound as AAC, the way every player knows it. Each band of tones gets as much noise as the tones in it hide.
+namespace film
+
+/// Bits one after the other, the first one on top.
+pub struct Bits { pub out: Vec<u8>, now: u32 = 0, n: u32 = 0, pub count: u64 = 0 }
+pub fn Bits.new() -> Bits { Bits { out: [] } }
+pub fn Bits.put(mut b: Bits, v: u32, n: u32) {
+    let i = n
+    while i > 0u32 {
+        i -= 1u32
+        b.now = b.now * 2u32 + ((v >> i) & 1u32)
+        b.n += 1u32
+        if b.n == 8u32 {
+            b.out.push(b.now.to_u8())
+            b.now = 0u32
+            b.n = 0u32
+        }
+    }
+    b.count += n.to_u64()
+}
+/// Filled up to a whole byte with zeros.
+pub fn Bits.ends(mut b: Bits) { while b.n > 0u32 { b.put(0u32, 1u32) } }
+
+/// Waves to tones: 2048 points to 1024.
+struct Tones { cos: Vec<f32>, sin: Vec<f32>, window: Vec<f32>, pre: Vec<(f32, f32)>, post: Vec<(f32, f32)>, turned: Vec<u32> }
+
+priv fn Tones.new() -> Tones {
+    let n: f64 = 2048.0
+    let pi: f64 = 3.141592653589793
+    let cos: Vec<f32> = []
+    let sin: Vec<f32> = []
+    for i in 0u64..1024u64 {
+        cos.push(std.f64.cos(2.0 * pi * i.to_f64() / n).to_f32())
+        sin.push(-std.f64.sin(2.0 * pi * i.to_f64() / n).to_f32())
+    }
+    let window = [std.f64.sin(pi / n * (i.to_f64() + 0.5)).to_f32() for i in 0u64..2048u64]
+    let pre = [(std.f64.cos(pi * i.to_f64() / n).to_f32(), -std.f64.sin(pi * i.to_f64() / n).to_f32()) for i in 0u64..2048u64]
+    let post = [(std.f64.cos(2.0 * pi / n * 512.5 * (k.to_f64() + 0.5)).to_f32(), -std.f64.sin(2.0 * pi / n * 512.5 * (k.to_f64() + 0.5)).to_f32()) for k in 0u64..1024u64]
+    let turned: Vec<u32> = []
+    for i in 0u32..2048u32 {
+        let r = 0u32
+        for b in 0u32..11u32 { if (i >> b) & 1u32 == 1u32 { r += 1u32 << (10u32 - b) } }
+        turned.push(r)
+    }
+    Tones { cos, sin, window, pre, post, turned }
+}
+
+priv fn Tones.of(t: Tones, pcm: [f32], from: i64) -> Vec<f32> {
+    let re = Vec.filled<f32>(2048u64, 0.0)
+    let im = Vec.filled<f32>(2048u64, 0.0)
+    for i in 0u64..2048u64 {
+        let at = from + i.to_i64()
+        if at < 0i64 || at >= pcm.len().to_i64() { continue }
+        let v = pcm[at.to_u64()] * t.window[i]
+        let o = t.turned[i].to_u64()
+        re[o] = v * t.pre[i].0
+        im[o] = v * t.pre[i].1
+    }
+    let half = 1u64
+    while half < 2048u64 {
+        let step = 1024u64 / half
+        let base = 0u64
+        while base < 2048u64 {
+            for k in 0u64..half {
+                let c = t.cos[k * step]
+                let s = t.sin[k * step]
+                let a = base + k
+                let b = a + half
+                let x = re[b] * c - im[b] * s
+                let y = re[b] * s + im[b] * c
+                re[b] = re[a] - x
+                im[b] = im[a] - y
+                re[a] += x
+                im[a] += y
+            }
+            base += half * 2u64
+        }
+        half = half * 2u64
+    }
+    [2.0 * (re[k] * t.post[k].0 - im[k] * t.post[k].1) for k in 0u64..1024u64]
+}
+
+const BANDS: u64 = 49
+
+/// One side of one moment: how coarse each band is, what is left of it, and the book it is written with.
+struct Side_ { steps: Vec<i32>, q: Vec<i32>, books: Vec<u32> }
+
+/// Writes a band with a book, or only counts the bits of it.
+priv fn spelled(q: [i32], n: u32, on: bool, mut o: Bits) -> u64 {
+    let first = AAC_STARTS[(n - 1u32).to_u64()].to_u64()
+    let sum: u64 = 0
+    let i = 0u64
+    let wide = if n <= 4u32 { 4u64 } else { 2u64 }
+    while i < q.len() {
+        let at: i32 = 0
+        for k in 0u64..wide {
+            let v = q[i + k]
+            let w = std.num.min(16i32, if v < 0i32 { -v } else { v })
+            at = match n {
+                1u32 | 2u32 => at * 3i32 + v + 1i32
+                3u32 | 4u32 => at * 3i32 + w
+                5u32 | 6u32 => at * 9i32 + v + 4i32
+                7u32 | 8u32 => at * 8i32 + w
+                9u32 | 10u32 => at * 13i32 + w
+                _ => at * 17i32 + w
+            }
+        }
+        let c = AAC_BOOKS[first + at.to_u64()]
+        sum += (c & 31u32).to_u64()
+        if on { o.put(c >> 5u32, c & 31u32) }
+        if n == 3u32 || n == 4u32 || n >= 7u32 { for k in 0u64..wide { if q[i + k] != 0i32 {
+            sum += 1
+            if on { o.put(if q[i + k] < 0i32 { 1u32 } else { 0u32 }, 1u32) }
+        } } }
+        if n == 11u32 { for k in 0u64..wide {
+            let w = (if q[i + k] < 0i32 { -q[i + k] } else { q[i + k] }).to_u32()
+            if w < 16u32 { continue }
+            let big = 4u32
+            while w >> (big + 1u32) > 0u32 { big += 1u32 }
+            sum += (big - 4u32 + 1u32 + big).to_u64()
+            if on {
+                for _j in 4u32..big { o.put(1u32, 1u32) }
+                o.put(0u32, 1u32)
+                o.put(w - (1u32 << big), big)
+            }
+        } }
+        i += wide
+    }
+    sum
+}
+
+priv fn heard_as(x: [f32], loud: f32) -> Side_ {
+    // how loud each band is, and what its neighbours hide of it
+    let power = Vec.filled<f32>(BANDS, 0.0)
+    for b in 0u64..BANDS {
+        for k in AAC_BANDS[b].to_u64()..AAC_BANDS[b + 1u64].to_u64() { power[b] += x[k] * x[k] }
+        power[b] = power[b] / (AAC_BANDS[b + 1u64] - AAC_BANDS[b]).to_f32()
+    }
+    let out = Side_ { steps: Vec.filled<i32>(BANDS, 0i32), q: Vec.filled<i32>(1024u64, 0i32), books: Vec.filled<u32>(BANDS, 0u32) }
+    for b in 0u64..BANDS {
+        let lo = AAC_BANDS[b].to_u64()
+        let hi = AAC_BANDS[b + 1u64].to_u64()
+        let hz = (lo + hi).to_f32() * 0.5 * 23.4375
+        if hz > 19500.0 { continue }
+        let hides = power[b]
+        if b > 0u64 { hides = std.f32.max(hides, power[b - 1u64] * 0.05) }
+        if b > 1u64 { hides = std.f32.max(hides, power[b - 2u64] * 0.008) }
+        if b + 1u64 < BANDS { hides = std.f32.max(hides, power[b + 1u64] * 0.004) }
+        // low tones need to be cleaner than hiss; below this nobody hears anything
+        let khz = std.f32.max(0.05, hz * 0.001)
+        let quiet = 3.64 * std.f32.pow(khz, -0.8) - 6.5 * std.f32.exp(-0.6 * (khz - 3.3) * (khz - 3.3)) + 0.001 * khz * khz * khz * khz
+        let clean = 41.0 - 25.0 * std.f32.sqrt(bloodrig.clamp01((hz - 250.0) / 9500.0)) - loud
+        let noise = std.f32.max(hides * std.f32.pow(10.0, -clean * 0.1), 900.0 * std.f32.pow(10.0, std.f32.min(60.0, quiet) * 0.1))
+        if power[b] <= noise * 0.5 { continue }
+        let root: f32 = 0.0
+        let top: f32 = 0.0
+        for k in lo..hi {
+            let a = std.f32.abs(x[k])
+            root += std.f32.sqrt(a)
+            top = std.f32.max(top, a)
+        }
+        root = root / (hi - lo).to_f32()
+        // noise of a step that grows with what it measures
+        let step = std.f32.pow(noise * 6.75 / std.f32.max(1.0e-6, root), 0.6666667)
+        let sf = std.f32.floor(100.0 + 4.0 * std.f32.log2(std.f32.max(1.0e-9, step))).to_i32()
+        // what is written may not be larger than 8191
+        let least = std.f32.ceil(100.0 + 4.0 * std.f32.log2(std.f32.max(1.0e-9, top) / std.f32.pow(8000.0, 1.3333334))).to_i32()
+        sf = std.num.max(1i32, std.num.min(254i32, std.num.max(sf, least)))
+        let by = std.f32.pow(2.0, -0.1875 * (sf - 100i32).to_f32())
+        let most = 0i32
+        for k in lo..hi {
+            let a = std.f32.abs(x[k])
+            let v = (std.f32.sqrt(a * std.f32.sqrt(a)) * by + 0.4054).to_i32()
+            most = std.num.max(most, v)
+            out.q[k] = if x[k] < 0.0 { -v } else { v }
+        }
+        if most == 0i32 { continue }
+        out.steps[b] = sf
+        let tries: Vec<u32> = if most == 1i32 { [1u32, 2u32, 3u32, 5u32] } else if most == 2i32 { [3u32, 4u32, 5u32, 6u32] } else if most <= 4i32 { [5u32, 6u32, 7u32, 8u32] } else if most <= 7i32 { [7u32, 8u32, 9u32] } else if most <= 12i32 { [9u32, 10u32] } else { [11u32] }
+        let idle = Bits.new()
+        let best = 1000000u64
+        for n in tries {
+            let c = spelled(out.q.view_of()[lo..hi], n, false, mut idle)
+            if c < best {
+                best = c
+                out.books[b] = n
+            }
+        }
+    }
+    // from one band to the next it can only go so far
+    let last: i32 = -1
+    for b in 0u64..BANDS { if out.books[b] > 0u32 {
+        if last >= 0i32 && (out.steps[b] - last > 60i32 || last - out.steps[b] > 60i32) { out.books[b] = 0u32 } else { last = out.steps[b] }
+    } }
+    out
+}
+
+priv fn writes(s: Side_, move b0: Bits) -> Bits {
+    let b = b0
+    let first = 100i32
+    for k in 0u64..BANDS { if s.books[k] > 0u32 {
+        first = s.steps[k]
+        break
+    } }
+    b.put(first.to_u32(), 8u32)
+    // which bands share a book
+    let i = 0u64
+    while i < BANDS {
+        let j = i + 1u64
+        while j < BANDS && s.books[j] == s.books[i] { j += 1 }
+        b.put(s.books[i], 4u32)
+        let n = (j - i).to_u32()
+        while n >= 31u32 {
+            b.put(31u32, 5u32)
+            n -= 31u32
+        }
+        b.put(n, 5u32)
+        i = j
+    }
+    let last = first
+    for k in 0u64..BANDS { if s.books[k] > 0u32 {
+        let c = AAC_STEPS[(s.steps[k] - last + 60i32).to_u64()]
+        b.put(c >> 5u32, c & 31u32)
+        last = s.steps[k]
+    } }
+    // no pulses, no shaping in time, no gain
+    b.put(0u32, 3u32)
+    for k in 0u64..BANDS { if s.books[k] > 0u32 { let _ = spelled(s.q.view_of()[AAC_BANDS[k].to_u64()..AAC_BANDS[k + 1u64].to_u64()], s.books[k], true, mut b) } }
+    b
+}
+
+/// Left and right at 48,000 a second, from -1 to 1. One packet for 1024 of them; the first packet only leads in.
+pub fn aac(l: [f32], r: [f32]) -> Vec<Vec<u8>> needs { std.tasks.Tasks } {
+    let t = Tones.new()
+    let n = (l.len() + 1023u64) / 1024u64 + 1u64
+    let nths = [i for i in 0u64..n]
+    std.tasks.par_map(nths.view_of(), { i =>
+        let from = i.to_i64() * 1024i64 - 1024i64
+        let x = [v * 32768.0 for v in t.of(l, from)]
+        let y = [v * 32768.0 for v in t.of(r, from)]
+        let loud: f32 = 0.0
+        let b = Bits.new()
+        while true {
+            b = Bits.new()
+            // two sides that share their shape: a long window, a sine
+            b.put(1u32, 3u32)
+            b.put(0u32, 4u32)
+            b.put(1u32, 1u32)
+            b.put(0u32, 1u32)
+            b.put(0u32, 2u32)
+            b.put(0u32, 1u32)
+            b.put(BANDS.to_u32(), 6u32)
+            b.put(0u32, 1u32)
+            b.put(0u32, 2u32)
+            b = writes(heard_as(x.view_of(), loud), move b)
+            b = writes(heard_as(y.view_of(), loud), move b)
+            b.put(7u32, 3u32)
+            b.ends()
+            // a packet may hold 12,288 bits
+            if b.count < 11800u64 || loud > 40.0 { break }
+            loud += 1.5
+        }
+        b.out.clone()
+    })
+}
+
+test "aac: a tone becomes small packets, silence next to nothing" {
+    provide { std.tasks.PoolTasks } {
+        let tone = [std.f32.sin(i.to_f32() * 0.0576) * 0.5 for i in 0u64..9600u64]
+        let all = aac(tone.view_of(), tone.view_of())
+        assert all.len() == 11u64
+        for p in all { assert p.len() < 1536u64 && p[0] >> 5u8 == 1u8 }
+        assert all[4].len() > 40u64
+        let still = Vec.filled<f32>(4096u64, 0.0)
+        for p in aac(still.view_of(), still.view_of()) { assert p.len() < 16u64 }
+    }
+}
+
+test "aac: bits come out in the order they went in" {
+    let b = Bits.new()
+    b.put(5u32, 3u32)
+    b.put(1u32, 9u32)
+    b.ends()
+    assert b.out.len() == 2u64 && b.out[0] == 160u8 && b.out[1] == 16u8 && b.count == 16u64
+}

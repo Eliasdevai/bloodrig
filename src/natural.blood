@@ -1,0 +1,263 @@
+/// How people stand, walk, run and carry, laid over the ready-made clips, which were made for toys with short legs and a weapon in each
+/// hand. Every pose goes through here: what is exported, drawn or played. So there is one way of moving and not two.
+namespace bloodrig
+
+/// What somebody must know of himself to move like that; measured once, when he is made.
+pub struct Natural {
+    pub gait: Stroll
+    /// whether the left and the right arm have something to carry
+    pub full: [bool; 2]
+    /// and whether it is something one can hold closer: not a staff on the floor, not a bow, not a shaft in both hands
+    pub carried: [bool; 2]
+    /// what the left hand has is longer than a book
+    pub large: bool
+    pub aware: Aware
+    /// the foot of a staff or a long shaft that stands on the floor, seen from the right hand
+    pub pole: Option<V3>
+    /// when in the ready-made run the left leg is furthest ahead
+    pub ahead: f32
+}
+
+pub fn natural_of(c: Character) -> Option<Natural> {
+    let .Some(gait) = gait_of(c) else { return .None }
+    let carried = carried_by(c)
+    .Some(Natural { gait, full: [arm_is_full(c, true), arm_is_full(c, false)], carried, large: shield_of(c), aware: aware_of(c, carried), pole: pole_of(c), ahead: pace_of(c, bake_clip("run", c)).ahead })
+}
+
+/// What reaches the floor beside somebody who stands is there to lean on.
+priv fn pole_of(c: Character) -> Option<V3> {
+    let world = world_of(c.skel, pose_of(c, "idle", 0.0))
+    let m = m4_mul(world[B_HANDSLOT_R], c.skel.inv_bind[B_HANDSLOT_R])
+    let low = v3(0.0, 1.0e9, 0.0)
+    for v in c.mesh.verts { if v.loose == 0u16 && v.j0.to_u64() == B_HANDSLOT_R {
+        let p = m4_pt(m, v.pos)
+        if p.y < low.y { low = p }
+    } }
+    // upright, and with its foot down
+    let up = v3_sub(world[B_HANDSLOT_R].c3, low)
+    if low.y > 0.06 * c.skel.total_h || up.y < 0.85 * v3_len(up) { return .None }
+    .Some(m4_pt(m4_inv_rigid(world[B_HANDSLOT_R]), low))
+}
+
+/// The foot of a staff comes down on the floor, `lifts` above it while it is taken along.
+priv fn plants(c: Character, foot: V3, lifts: f32, mut pose: PoseFrame) {
+    let world = world_of(c.skel, pose)
+    let held = turned_at(c.skel, pose, B_HAND_R)
+    let low = m4_pt(world[B_HANDSLOT_R], foot)
+    let arm = Leg { hip: B_UPPERARM_R, knee: B_LOWERARM_R, foot: B_WRIST_R, phase: 0.0, front: false, bend: v3(-0.7, -0.3, -0.7) }
+    bend_to(c.skel, arm, v3_add(world[B_WRIST_R].c3, v3(0.0, lifts - low.y, 0.0)), mut pose)
+    pose.rots[B_HAND_R] = q_norm(q_mul(q_inv(turned_at(c.skel, pose, B_WRIST_R)), held))
+}
+
+/// Seconds of a clip that is made here.
+pub fn natural_seconds(c: Character, clip: str) -> Option<f32> {
+    let .Some(n) = c.natural else { return .None }
+    if move_named(c, clip).is_some() { return .None }
+    if clip == "walk" { return .Some(n.gait.seconds) }
+    if clip == "run" {
+        let (_stride, seconds) = run_pace(n.gait)
+        return .Some(seconds)
+    }
+    .None
+}
+
+/// At ease: straight legs, an empty hand down, what is carried near.
+pub fn eases(c: Character, n: Natural, breath: f32, mut pose: PoseFrame) {
+    stands_easy(c, n.gait, breath, mut pose)
+    for i in 0u64..2u64 {
+        let left = i == 0u64
+        if !n.full[i] { hangs(c, left, 0.92, mut pose) } else if n.carried[i] {
+            // what is no shield is held closer
+            let close = if left && !n.large { 0.45f32 } else { 0.0 }
+            tucks(c, left, close, if close > 0.0 { 0.9 } else { 0.9 * held_out(c, left, pose) }, mut pose)
+        }
+    }
+}
+
+/// A clip as somebody moves who has weight. `pose` is the ready-made one, `idle` how he stands.
+pub fn naturally(c: Character, n: Natural, clip: str, u: f32, idle: PoseFrame, mut pose: PoseFrame) {
+    let .Person { spec, .. } = c.being else { return }
+    let round = u - std.f32.floor(u)
+    if clip == "idle" { eases(c, n, u, mut pose) } else if clip == "walk" {
+        let eyes = pose.scales.clone()
+        pose = idle.clone()
+        pose.scales = eyes
+        eases(c, n, 0.0, mut pose)
+        // one thing in both hands hangs lower than it is held in a fight
+        if n.full[0] && n.full[1] && !n.carried[1] && !n.large { lowers(c, 0.20 * held_out(c, false, pose), mut pose) }
+        walks(c, n.gait, round, mut pose)
+        strolls(c, n, round, spec.look, mut pose)
+    } else if clip == "run" {
+        sways(c, round, idle, 1.0, spec.look.weapon_r != "none", mut pose)
+        runs(c, n.gait, round, mut pose)
+        // a hand full of something does not pump: it holds that against the body, and shakes with every step
+        if n.carried[0] && !n.large {
+            tucks(c, true, 1.0, 1.0, mut pose)
+            jogs(c, round, true, 0.10, 0.09, mut pose)
+        }
+    }
+    if clip == "die" { return }
+    let both = n.full[0] && n.full[1] && !n.carried[0]
+    let quiet = is_in(clip, "idle|walk|run")
+    if !both && (quiet || !n.full[0]) { clears(n.aware, c, true, if quiet { 1.0 } else { 0.30 }, mut pose) }
+    if !both && quiet && (!n.full[1] || n.carried[1]) { clears(n.aware, c, false, 1.0, mut pose) }
+    if quiet {
+        let low = lowest_point(c.mesh, skin_of(c.skel, pose).view_of())
+        if low < 0.0 || clip != "run" { pose.hips.y -= low }
+        // a staff goes along with the other leg, and stands while that stands
+        if n.pole is .Some(foot) { if clip != "run" { plants(c, foot, if clip == "walk" { 0.035 * c.skel.total_h * std.f32.max(0.0, std.f32.sin((round - 0.62) * TAU)) } else { 0.0 }, mut pose) } }
+    }
+}
+
+/// A shield or a blade stays away from the body; what is no longer than a book is held against it.
+priv fn shield_of(c: Character) -> bool {
+    let hand = c.skel.bind_world[B_HAND_L].c3
+    for v in c.mesh.verts { if v.loose == 0u16 && v.w0 > 0.5 && v.j0.to_u64() >= B_WRIST_L && v.j0.to_u64() <= B_HANDSLOT_L && v3_len(v3_sub(v.pos, hand)) > 0.27 * c.skel.total_h { return true } }
+    false
+}
+
+/// Both arms down together, round the line through the shoulders, so that the hands stay where they are on the shaft.
+priv fn lowers(c: Character, by: f32, mut pose: PoseFrame) {
+    let chest = turned_at(c.skel, pose, B_CHEST)
+    let line = q_mul(q_inv(chest), q_mul(q_axis_angle(v3(1.0, 0.0, 0.0), by), chest))
+    for j in [B_UPPERARM_L, B_UPPERARM_R] { pose.rots[j] = q_norm(q_mul(line, pose.rots[j])) }
+}
+
+priv fn carried_by(c: Character) -> [bool; 2] {
+    let .Person { spec, .. } = c.being else { return [false, false] }
+    let r = spec.look.weapon_r
+    let left = arm_is_full(c, true)
+    let both = two_handed(r) && left && spec.look.weapon_l == "none" && !spec.own_l
+    [left && !both, arm_is_full(c, false) && !both && is_in(spec.look.hold, "usual|ready") && !is_in(r, "staff|spear|bow") && pole_of(c).is_none()]
+}
+
+/// The upper half of a walk: the chest turns against the hips, the arms swing against the legs as far as what they hold lets them, and the
+/// head stays with where it looks.
+priv fn strolls(c: Character, n: Natural, round: f32, look: LookSpec, mut pose: PoseFrame) {
+    let a = round * TAU
+    let across = v3(1.0, 0.0, 0.0)
+    let up = v3(0.0, 1.0, 0.0)
+    // a little later than the hips, and it gives with every foot that lands
+    let late = std.f32.cos(a - 0.35)
+    let nod = std.f32.cos(2.0 * a - 1.0)
+    let chest = q_mul(q_mul(q_axis_angle(up, 0.11 * late), q_axis_angle(across, 0.035 + 0.018 * nod)), q_axis_angle(v3(0.0, 0.0, 1.0), -0.025 * std.f32.sin(a - 0.2)))
+    let under = turned_at(c.skel, pose, B_HIPS)
+    pose.rots[B_SPINE] = q_norm(q_mul(q_mul(q_mul(q_inv(under), chest), under), pose.rots[B_SPINE]))
+    let neck = turned_at(c.skel, pose, B_CHEST)
+    pose.rots[B_HEAD] = q_norm(q_mul(q_mul(q_mul(q_inv(neck), q_nlerp(q_id(), q_align(q_id(), q_inv(chest)), 0.85)), neck), pose.rots[B_HEAD]))
+    // both hands on one thing only go along with the chest; a shield or a staff swings little; an empty hand swings freely
+    let both = two_handed(look.weapon_r) && n.full[0]
+    let left: f32 = if both { 0.0 } else if n.full[0] { 0.13 } else { 0.40 }
+    let right: f32 = if both { 0.0 } else if !n.full[1] { 0.40 } else if two_handed(look.weapon_r) { 0.09 } else if is_in(look.weapon_r, "staff|spear") { 0.07 } else { 0.20 }
+    let down = turned_at(c.skel, pose, B_CHEST)
+    for (bone, low, far, way) in [(B_UPPERARM_L, B_LOWERARM_L, left, -1.0f32), (B_UPPERARM_R, B_LOWERARM_R, right, 1.0f32)] {
+        // the left arm is ahead when the right leg is; the forearm follows a little later and folds on the way ahead
+        let swing = q_axis_angle(across, -far * (way * std.f32.cos(a - 0.15) + 0.02))
+        pose.rots[bone] = q_norm(q_mul(q_mul(q_mul(q_inv(down), swing), down), pose.rots[bone]))
+        let over = turned_at(c.skel, pose, bone)
+        let fold = q_axis_angle(across, -far * 0.34 * (1.0 + way * std.f32.cos(a - 0.65)))
+        pose.rots[low] = q_norm(q_mul(q_mul(q_mul(q_inv(over), fold), over), pose.rots[low]))
+    }
+    for i in 0u64..2u64 { if n.carried[i] { jogs(c, round, i == 0u64, 0.0, if i == 0u64 { 0.10 } else { 0.055 }, mut pose) } }
+    if n.full[0] && n.full[1] && !n.carried[1] { lowers(c, 0.055 * nod, mut pose) }
+}
+
+/// A load gives with every step: down as the foot lands, and a little to and fro with the shoulders.
+priv fn jogs(c: Character, round: f32, left: bool, sways: f32, gives: f32, mut pose: PoseFrame) {
+    let a = round * TAU
+    let (bone, low) = if left { (B_UPPERARM_L, B_LOWERARM_L) } else { (B_UPPERARM_R, B_LOWERARM_R) }
+    for (j, by) in [(bone, sways * std.f32.cos(a - 0.4) * (if left { 1.0 } else { -1.0 })), (low, gives * std.f32.cos(2.0 * a - 1.3))] {
+        let over = turned_at(c.skel, pose, c.skel.bones[j].parent.to_u64())
+        pose.rots[j] = q_norm(q_mul(q_mul(q_mul(q_inv(over), q_axis_angle(v3(1.0, 0.0, 0.0), by)), over), pose.rots[j]))
+    }
+}
+
+/// What a clip of a run needs besides legs: hips that go along with the leg in front and hang over the one that carries, a chest that turns against
+/// them, a head that stays with where it looks, and the arm without a weapon on guard instead of up in the air.
+priv fn sways(c: Character, round: f32, calm: PoseFrame, w: f32, armed: bool, mut pose: PoseFrame) {
+    let a = round * TAU
+    let fore = std.f32.cos(a)
+    let over = std.f32.sin(a)
+    let up = v3(0.0, 1.0, 0.0)
+    let ahead = v3(0.0, 0.0, 1.0)
+    let across = v3(1.0, 0.0, 0.0)
+    let hips = q_mul(q_axis_angle(up, -lerp(0.15, 0.20, w) * fore), q_axis_angle(ahead, lerp(0.06, 0.05, w) * over))
+    // the chest gives way a little later than the hips, and nods with every step
+    let late = std.f32.cos(a - 0.5)
+    let nod = std.f32.cos(2.0 * a - 0.9)
+    let chest = q_mul(q_axis_angle(up, lerp(0.15, 0.22, w) * late), q_axis_angle(across, lerp(0.05, 0.14, w) + 0.030 * nod))
+    let chest = q_mul(chest, q_axis_angle(ahead, -0.05 * over))
+    let free: f32 = if armed { 0.62 } else { 0.30 }
+    for i in B_UPPERARM_L..B_UPPERARM_R { pose.rots[i] = q_nlerp(pose.rots[i], q_align(pose.rots[i], calm.rots[i]), free * (1.0 - 0.5 * w)) }
+    // a weapon has weight: the arm gives with every step
+    pose.rots[B_UPPERARM_R] = q_mul(q_axis_angle(across, 0.07 * late + 0.045 * nod), pose.rots[B_UPPERARM_R])
+    pose.rots[B_LOWERARM_R] = q_mul(pose.rots[B_LOWERARM_R], q_axis_angle(across, 0.05 * std.f32.cos(2.0 * a - 1.6)))
+    pose.rots[B_HIPS] = q_norm(q_mul(hips, pose.rots[B_HIPS]))
+    pose.rots[B_SPINE] = q_norm(q_mul(q_mul(q_inv(hips), chest), pose.rots[B_SPINE]))
+    pose.rots[B_HEAD] = q_norm(q_mul(q_inv(chest), pose.rots[B_HEAD]))
+    pose.hips.x += 0.016 * c.skel.total_h * over
+}
+
+priv fn legs_of(c: Character) -> Vec<Leg> {
+    match c.being {
+        .Person { spec, extra } => if spec.look.lower == "legs" {
+            [Leg { hip: B_UPPERLEG_L, knee: B_LOWERLEG_L, foot: B_FOOT_L, phase: 0.0, front: false, bend: v3(0.0, 0.0, 1.0) }, Leg { hip: B_UPPERLEG_R, knee: B_LOWERLEG_R, foot: B_FOOT_R, phase: 0.5, front: false, bend: v3(0.0, 0.0, 1.0) }]
+        } else { extra.legs.clone() }
+        .Monster(p) => p.legs.clone()
+    }
+}
+
+/// Hip and knee so that the foot is there, the knee on the side where it was, and the foot turned as it was.
+priv fn bend_to(skel: Skeleton, l: Leg, there: V3, mut pose: PoseFrame) {
+    let world = world_of(skel, pose)
+    let h = world[l.hip].c3
+    let k = world[l.knee].c3
+    let f = world[l.foot].c3
+    let a = v3_len(v3_sub(k, h))
+    let b = v3_len(v3_sub(f, k))
+    let way = v3_sub(there, h)
+    // a leg is never pulled quite straight, and slows down on the way there: a knee that gives way jumps
+    let most = std.f32.min((a + b) * 0.998, std.f32.max(v3_len(v3_sub(f, h)), (a + b) * 0.975))
+    let soft = most * 0.94
+    let far = v3_len(way)
+    if far > soft && far > v3_len(v3_sub(f, h)) {
+        let from = std.f32.max(soft, std.f32.min(most, v3_len(v3_sub(f, h))))
+        far = if most - from < 1.0e-5 { most } else { from + (most - from) * (1.0 - std.f32.exp(-(far - from) / (most - from))) }
+    }
+    let d = std.f32.max(std.f32.abs(a - b) * 1.02 + 1.0e-4, std.f32.min(most, far))
+    if v3_len(v3_sub(there, f)) < 1.0e-5 { return }
+    let u = v3_mul(way, 1.0 / std.f32.max(1.0e-5, v3_len(way)))
+    // the knee stands out from the leg as it did, with the whole leg swung to where the foot goes
+    let was = v3_norm(v3_sub(f, h))
+    let side = q_rot(q_arc(was, u), v3_sub(v3_sub(k, h), v3_mul(was, v3_dot(v3_sub(k, h), was))))
+    // a leg that is almost straight hardly says which way its knee goes: then it goes where knees go
+    let unsure = std.f32.max(0.0, 0.30 - v3_len(side) / a) * a
+    let knees = q_rot(turned_at(skel, pose, skel.bones[l.hip].parent.to_u64()), l.bend)
+    side = v3_add(side, v3_mul(v3_sub(knees, v3_mul(u, v3_dot(knees, u))), unsure))
+    if v3_len(side) < 1.0e-4 { return }
+    let cos = std.f32.max(-1.0, std.f32.min(1.0, (a * a + d * d - b * b) / (2.0 * a * d)))
+    let knee = v3_add(v3_mul(u, a * cos), v3_mul(v3_norm(side), a * std.f32.sqrt(1.0 - cos * cos)))
+    let first = q_arc(v3_norm(v3_sub(k, h)), v3_norm(knee))
+    let second = q_arc(v3_norm(q_rot(first, v3_sub(f, k))), v3_norm(v3_sub(v3_mul(u, d), knee)))
+    let over = turned_at(skel, pose, skel.bones[l.hip].parent.to_u64())
+    let hip = q_mul(over, pose.rots[l.hip])
+    let shin = q_mul(hip, pose.rots[l.knee])
+    let foot = q_mul(shin, pose.rots[l.foot])
+    let new_hip = q_mul(first, hip)
+    let new_shin = q_mul(second, q_mul(first, shin))
+    pose.rots[l.hip] = q_norm(q_mul(q_inv(over), new_hip))
+    pose.rots[l.knee] = q_norm(q_mul(q_inv(new_hip), new_shin))
+    pose.rots[l.foot] = q_norm(q_mul(q_inv(new_shin), foot))
+}
+
+priv fn turned_at(skel: Skeleton, pose: PoseFrame, bone: u64) -> Quat {
+    let q = pose.rots[bone]
+    let i = skel.bones[bone].parent
+    while i >= 0 {
+        q = q_mul(pose.rots[i.to_u64()], q)
+        i = skel.bones[i.to_u64()].parent
+    }
+    q_norm(q)
+}
+
+priv fn frac(x: f32) -> f32 { x - std.f32.floor(x) }

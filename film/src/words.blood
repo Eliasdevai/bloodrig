@@ -1,0 +1,278 @@
+/// Pages of text that stand in the world, and the blood they turn into.
+namespace film
+
+/// The letters of one typeface in a row: how wide one is, how high, and where it stands.
+pub struct Letters { px: Vec<u8>, wide: u64 = 5952, high: u64 = 136, step: f32 = 62.015, foot: f32 = 98.0 }
+pub fn Letters.new() -> Letters needs { std.sys.Fs } fails { std.sys.IoError } { Letters { px: unpacked("film/data/letters.gz", 809472u64)? } }
+
+priv fn Letters.at(l: Letters, x: f32, y: f32) -> f32 {
+    if x < 0.0 || y < 0.0 { return 0.0 }
+    let a = x.to_u64()
+    let b = y.to_u64()
+    if a + 1u64 >= l.wide || b + 1u64 >= l.high { return 0.0 }
+    let u = x - a.to_f32()
+    let v = y - b.to_f32()
+    let o = b * l.wide + a
+    bloodrig.lerp(bloodrig.lerp(l.px[o].to_f32(), l.px[o + 1u64].to_f32(), u), bloodrig.lerp(l.px[o + l.wide].to_f32(), l.px[o + l.wide + 1u64].to_f32(), u), v) / 255.0
+}
+
+/// An edit: when, what goes, what comes, how long it takes.
+pub struct Edit { pub at: f32, pub old: str, pub new: str, pub long: f32 }
+
+pub struct Page {
+    w: u64, h: u64
+    px: Vec<u8>
+    tex: u32, vao: u32, buf: u32
+    count: i32
+    text: str
+    /// when it is typed, until when, and when it lets go; `slow`: from the first drop to the last
+    from: f32, to: f32, melt: f32, slow: f32, gone: f32
+    edits: Vec<Edit>
+    at: bloodrig.V3, right: bloodrig.V3, up: bloodrig.V3, goal: bloodrig.V3
+    size: f32, strong: f32, letter: f32
+    middle: bool, soft: bool, title: bool, plate: bool
+    shown: str
+    poured: bool
+    pub keys: Vec<f32>
+}
+
+/// What a page is this moment, for the chip.
+@derive(Copy)
+pub struct Sheet { at: bloodrig.V3, right: bloodrig.V3, up: bloodrig.V3, goal: bloodrig.V3, strong: f32, melt: f32, size: f32, stays: bool, tex: u32, vao: u32, count: i32, used: f32 }
+
+/// `mid`: where its middle is; `wide`: how wide in the world; `turn`: which way it faces; `letter`: how high a letter is, in pixels of `w` by `h`.
+pub struct Written { text: str, from: f32, to: f32, melt: f32 = 1.0e9, slow: f32 = 0.7, gone: f32 = 1.0e9, mid: bloodrig.V3, wide: f32, turn: f32 = 0.0, letter: f32, w: u64, h: u64, goal: bloodrig.V3, size: f32 = 0.03, strong: f32 = 0.9, middle: bool = false, soft: bool = true, title: bool = false, plate: bool = false, edits: Vec<Edit> }
+
+pub fn Page.new(move q: Written) -> Page needs { Gl } {
+    let high = q.wide * q.h.to_f32() / q.w.to_f32()
+    let c = std.f32.cos(q.turn)
+    let s = std.f32.sin(q.turn)
+    let right = bloodrig.v3(q.wide * c, 0.0, -q.wide * s)
+    let tex = texture(q.w.to_i32(), q.h.to_i32(), 0x8058i32, 0x1908u32, BYTES, 0x2601i32)
+    let vao = one_array()
+    let buf = one_buffer()
+    Gl.bind_buffer(ARRAY, buf)
+    for i in 0u32..2u32 {
+        Gl.enable_attrib(i)
+        Gl.attrib(i, 4i32, FLOATS, 0u8, 32i32, (i * 16u32).to_u64())
+    }
+    Gl.bind_array(0u32)
+    let at = bloodrig.v3_sub(bloodrig.v3_sub(q.mid, bloodrig.v3_mul(right, 0.5)), bloodrig.v3(0.0, high * 0.5, 0.0))
+    Page { w: q.w, h: q.h, px: Vec.filled<u8>(q.w * q.h * 4u64, 0u8), tex, vao, buf, count: 0i32, text: q.text, from: q.from, to: q.to, melt: q.melt, slow: q.slow, gone: q.gone, edits: q.edits, at, right, up: bloodrig.v3(0.0, high, 0.0), goal: q.goal, size: q.size, strong: q.strong, letter: q.letter, middle: q.middle, soft: q.soft, title: q.title, plate: q.plate, shown: "", poured: false, keys: [] }
+}
+
+/// Red what is said, pale what it is called, dark what holds it together.
+priv fn colours(s: str, bright: bool) -> Vec<[f32; 3]> {
+    let out: Vec<[f32; 3]> = []
+    // before something red, red words are nearly white
+    let red = if bright { [1.0f32, 0.66, 0.58] } else { [1.0f32, 0.06, 0.19] }
+    let pale = [1.0f32, 0.87, 0.83]
+    let dark = [0.60f32, 0.04, 0.14]
+    let n = s.len()
+    let i = 0u64
+    let quoted = s.contains("\"")
+    while i < n {
+        let c = s.byte(i)
+        if c == 34u8 {
+            let j = i + 1u64
+            while j < n && s.byte(j) != 34u8 && s.byte(j) != 10u8 { j += 1 }
+            if j < n && s.byte(j) == 34u8 { j += 1 }
+            let k = j
+            while k < n && s.byte(k) == 32u8 { k += 1 }
+            let col = if k < n && s.byte(k) == 58u8 { pale } else { red }
+            while i < j {
+                out.push(col)
+                i += 1
+            }
+            continue
+        }
+        out.push(if c == 123u8 || c == 125u8 || c == 44u8 && quoted { dark } else if c == 36u8 { red } else { pale })
+        i += 1
+    }
+    out
+}
+
+priv fn Page.paints(mut p: Page, l: Letters, s: str, caret: bool) needs { Gl } {
+    for i in 0u64..p.px.len() { p.px[i] = 0u8 }
+    let k = p.letter / 103.0
+    let step = l.step * k
+    let col = colours(s, p.plate)
+    if p.plate {
+        let long = (0.04 + longest(s) * 0.602 * p.letter / p.w.to_f32() + 0.05) * p.w.to_f32()
+        for v in 0u64..p.h { for u in 0u64..std.num.min(p.w, long.to_u64()) {
+            let x = u.to_f32()
+            let y = v.to_f32()
+            let edge = std.f32.min(std.f32.min(x, long - x) / (p.letter * 0.9), std.f32.min(y, p.h.to_f32() - y) / (p.h.to_f32() * 0.34))
+            p.px[(v * p.w + u) * 4u64 + 3u64] = (bloodrig.smoothstep(edge) * 92.0).to_u8()
+        } }
+    }
+    let wide = step * p.text.len().to_f32()
+    let x0 = if p.middle { (p.w.to_f32() - wide) * 0.5 } else { p.w.to_f32() * 0.04 }
+    let x = x0
+    let y = if p.h.to_f32() < p.letter * 2.4 { p.h.to_f32() * 0.5 + p.letter * 0.36 } else { p.letter * 1.3 }
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 10u8 {
+            x = x0
+            y += p.letter * 1.28
+            continue
+        }
+        if c > 32u8 && c < 127u8 {
+            let from = (c - 33u8).to_f32() * l.step
+            let top = y - l.foot * k
+            for v in 0u64..(l.high.to_f32() * k).to_u64() { for u in 0u64..(step + 1.0).to_u64() {
+                let px = x + u.to_f32()
+                let py = top + v.to_f32()
+                if px < 0.0 || py < 0.0 || px >= p.w.to_f32() || py >= p.h.to_f32() || u.to_f32() / k >= l.step { continue }
+                let a = l.at(from + u.to_f32() / k, v.to_f32() / k)
+                if a <= 0.01 { continue }
+                let o = (py.to_u64() * p.w + px.to_u64()) * 4u64
+                for q in 0u64..3u64 { p.px[o + q] = (a * col[i][q] * 255.0).to_u8() }
+                p.px[o + 3u64] = std.num.max(p.px[o + 3u64], (a * 255.0).to_u8())
+            } }
+        }
+        x += step
+    }
+    if caret { for v in 0u64..(p.letter * 1.0).to_u64() { for u in 0u64..(p.letter * 0.54).to_u64() {
+        let px = (x + p.letter * 0.06).to_u64() + u
+        let py = std.f32.max(0.0, y - p.letter * 0.80).to_u64() + v
+        if px >= p.w || py >= p.h { continue }
+        let o = (py * p.w + px) * 4u64
+        for (q, a) in [(0u64, 255u8), (1u64, 16u8), (2u64, 50u8), (3u64, 255u8)] { p.px[o + q] = a }
+    } } }
+    Gl.active(0x84C7u32)
+    Gl.bind_texture(TEX, p.tex)
+    Gl.tex_sub(TEX, 0i32, 0i32, 0i32, p.w.to_i32(), p.h.to_i32(), 0x1908u32, BYTES, p.px.view_of())
+}
+
+/// What is written there becomes drops, each with its own moment to let go.
+priv fn Page.pours(mut p: Page, mut dice: Dice) needs { Gl } {
+    let out: Vec<f32> = []
+    let y = 0u64
+    while y < p.h {
+        let x = 0u64
+        while x < p.w {
+            if p.px[(y * p.w + x) * 4u64 + 3u64] > 110u8 {
+                let col = std.f32.sin(x.to_f32() * 0.013) * 0.5 + std.f32.sin(x.to_f32() * 0.041 + 2.0) * 0.3 + 0.5
+                for v in [x.to_f32() / p.w.to_f32(), 1.0 - y.to_f32() / p.h.to_f32(), 0.0, 0.0, p.slow * (0.55 * std.f32.max(0.0, col) + 0.30 * y.to_f32() / p.h.to_f32() + 0.15 * dice.roll()), dice.roll(), dice.roll(), dice.roll()] { out.push(v) }
+            }
+            x += 3
+        }
+        y += 3
+    }
+    p.count = (out.len() / 8u64).to_i32()
+    Gl.bind_buffer(ARRAY, p.buf)
+    Gl.buffer_f(ARRAY, (out.len() * 4u64).to_i64(), out.view_of(), 0x88E4u32)
+}
+
+/// How many letters the longest line has.
+priv fn longest(s: str) -> f32 {
+    let most = 0u64
+    for l in s.lines() { most = std.num.max(most, l.len()) }
+    most.to_f32()
+}
+
+pub fn Page.now(mut p: Page, l: Letters, t: f32, mut dice: Dice) -> Option<Sheet> needs { Gl } {
+    if p.title {
+        if !p.poured {
+            p.poured = true
+            p.paints(l, p.text, false)
+            p.pours(mut dice)
+        }
+        if t < p.from { return .None }
+        // it runs backwards: out of the pool and up, until it stands
+        let u = bloodrig.clamp01((t - p.from) / (p.to - p.from))
+        return .Some(Sheet { at: p.at, right: p.right, up: p.up, goal: p.goal, strong: 0.0, melt: 2.0 * std.f32.pow(1.0 - u, 1.4), size: p.size, stays: true, tex: p.tex, vao: p.vao, count: p.count, used: 1.0 })
+    }
+    if t < p.from - 0.35 || t > p.gone { return .None }
+    let n = (bloodrig.clamp01((t - p.from) / std.f32.max(0.001, p.to - p.from)) * p.text.len().to_f32() + 0.001).to_u64()
+    let s = p.text[0u64..std.num.min(n, p.text.len())].clone()
+    let caret = t < p.to + 0.1 || std.f32.sin((t - p.to) * 16.0) > 0.0
+    for e in p.edits { if t > e.at {
+        let k = bloodrig.clamp01((t - e.at) / e.long) * (e.old.len() + e.new.len()).to_f32()
+        let m = k.to_u64()
+        let now = if m <= e.old.len() { e.old[0u64..e.old.len() - m].clone() } else { e.new[0u64..std.num.min(e.new.len(), m - e.old.len())].clone() }
+        s = s.replace(e.old, now)
+        caret = true
+    } }
+    if t >= p.melt {
+        if !p.poured {
+            p.poured = true
+            p.paints(l, s, false)
+            p.pours(mut dice)
+        }
+        return .Some(Sheet { at: p.at, right: p.right, up: p.up, goal: p.goal, strong: p.strong * std.f32.max(0.0, 1.0 - (t - p.melt) / 0.22), melt: t - p.melt, size: p.size, stays: false, tex: p.tex, vao: p.vao, count: p.count, used: 1.0 })
+    }
+    let key = "$s$caret"
+    if key != p.shown {
+        if p.shown.len() > 5u64 && s.len() + 4u64 != p.shown.len() && s.len() + 5u64 != p.shown.len() || p.shown.is_empty() { p.keys.push(t) }
+        p.shown = key
+        p.paints(l, s, caret)
+    }
+    .Some(Sheet { at: p.at, right: p.right, up: p.up, goal: p.goal, strong: p.strong * (if p.soft { bloodrig.smoothstep((t - p.from + 0.35) / 0.3) } else { 1.0 }), melt: -1.0, size: p.size, stays: false, tex: p.tex, vao: p.vao, count: 0i32, used: if p.middle { 1.0 } else { std.f32.min(1.0, 0.04 + longest(s) * p.letter * 0.602 / p.w.to_f32()) } })
+}
+
+/// The pages in the picture: letters that stand still, whatever moves behind them.
+priv fn read_out(s: Stage, q: Scene, g: Side, eye: bloodrig.V3, forth: bloodrig.V3) needs { Gl } {
+    for v in q.sheets { if v.strong > 0.0 {
+        on_side(g)
+        Gl.disable(CULL)
+        Gl.depth_mask(0u8)
+        if !g.over {
+            let p = s.p.stills
+            p.on()
+            p.m(c"lens", g.m)
+            p.v(c"at", v.at)
+            p.v(c"right", v.right)
+            p.v(c"up", v.up)
+            p.t(c"page", 8u32, v.tex)
+            let mid = bloodrig.v3_add(v.at, bloodrig.v3_mul(bloodrig.v3_add(v.right, v.up), 0.5))
+            p.f(c"away", bloodrig.v3_dot(bloodrig.v3_sub(mid, eye), forth))
+            Gl.bind_array(s.none)
+            Gl.draw_buffers(2i32, [COLOR0, 0u32])
+            Gl.color_mask(0u8, 0u8, 0u8, 1u8)
+            Gl.draw(STRIP, 0i32, 4i32)
+            Gl.color_mask(1u8, 1u8, 1u8, 1u8)
+            Gl.draw_buffers(2i32, [0u32, COLOR0 + 1u32])
+            Gl.draw(STRIP, 0i32, 4i32)
+            Gl.draw_buffers(2i32, [COLOR0, 0u32])
+        }
+        Gl.enable(BLEND)
+        Gl.blend_func(ONE, LESS_SRC)
+        Gl.color_mask(1u8, 1u8, 1u8, 0u8)
+        let p = s.p.card
+        p.on()
+        p.m(c"lens", g.m)
+        p.v(c"at", v.at)
+        p.v(c"right", v.right)
+        p.v(c"up", v.up)
+        p.t(c"page", 8u32, v.tex)
+        p.f(c"strong", v.strong)
+        Gl.bind_array(s.none)
+        Gl.draw(STRIP, 0i32, 4i32)
+        Gl.color_mask(1u8, 1u8, 1u8, 1u8)
+        Gl.depth_mask(1u8)
+        Gl.disable(BLEND)
+        if !g.over { both(true) }
+    } }
+}
+
+/// Letters on their way down, into the picture of everything wet.
+priv fn pours_out(s: Stage, q: Scene, lens: M4) needs { Gl } {
+    for v in q.sheets { if v.melt >= 0.0 && v.count > 0i32 {
+        let p = s.p.drop
+        p.on()
+        p.m(c"lens", lens)
+        p.v(c"at", v.at)
+        p.v(c"right", v.right)
+        p.v(c"up", v.up)
+        p.v(c"goal", v.goal)
+        p.f(c"t", v.melt)
+        p.f(c"size", v.size)
+        p.f(c"stays", if v.stays { 1.0 } else { 0.0 })
+        p.f(c"high", s.h.to_f32() * 0.5 / std.f32.tan(q.angle * 0.5) * s.w.to_f32() / s.h.to_f32() * 0.5)
+        p.t(c"dist", 8u32, s.now)
+        Gl.bind_array(v.vao)
+        Gl.draw(POINTS, 0i32, v.count)
+    } }
+}

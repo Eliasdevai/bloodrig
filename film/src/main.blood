@@ -1,0 +1,397 @@
+/// A film: one line of text becomes a goblin, the next one a dragon. The graphics chip draws it, and the pictures go out as raw video.
+///   film [1.5,2.6,…]   only the pictures at those moments of their world
+///   film check         goes through all of it without drawing and tells who is inside whom
+namespace film
+
+pub fn main() fails { std.sys.IoError, std.Malformed, bloodrig.SpecError, std.json.Bad } { provide { Gl, Va, std.sys.Host, std.tasks.PoolTasks } { runs()? } }
+
+priv fn in_ms(a: u64, b: u64) -> str { "${((b - a) / 100000u64).to_f64() / 10.0} ms" }
+
+/// How wide a picture is when nobody says otherwise (third word: 2560 for a large screen; the fourth is the quality, 18 very good to 40 very small).
+const WIDE: i32 = 1920
+const MANY: i32 = 300
+const KINDS: u64 = 10
+
+/// The same goblin in ten ways, each with what was lying about.
+priv fn recipe_of(text: str, i: u64) -> str {
+    let arms = ["sword", "dagger", "spear", "battleaxe", "warhammer", "sword", "spear", "battleaxe", "dagger", "sword"]
+    let hats = ["bare", "hood", "horned", "bare", "horned", "hood", "crown", "horned", "bare", "hood"]
+    let cloth = ["#8E1426", "#5A0F1C", "#3A3030", "#A32A1E"]
+    let skin = ["#7FA843", "#8FB84C", "#6A9638", "#9AA83E", "#74A050"]
+    text.replace("\"weapon_r\": \"none\"", "\"weapon_r\": \"${arms[i % 10u64]}\"").replace("\"helmet\": \"bare\"", "\"helmet\": \"${hats[i % 10u64]}\"").replace("#8E1426", cloth[i % 4u64]).replace("#7FA843", skin[i % 5u64])
+}
+
+priv fn runs() needs { Gl, Va, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, bloodrig.SpecError, std.json.Bad } {
+    let args = std.os.args()
+    let stills: Vec<f32> = []
+    let checks = args.len() > 0u64 && args[0] == "check"
+    if args.len() > 0u64 && !checks && args[0] != "all" { for s in args[0].split(",") { stills.push(std.num.parse_f64(s)?.to_f32()) } }
+    let wide = if args.len() > 2u64 { std.num.parse_f64(args[2])?.to_i32() / 128i32 * 128i32 } else { WIDE }
+    let high = wide * 17i32 / 40i32 / 16i32 * 16i32
+    let t0 = std.perf.now_ns()
+    let text = std.sys.Fs.read_text("film/cast/grub_none.json")?
+    let grubs: Vec<bloodrig.Fighter> = []
+    for n in ["grub_none", "grub_dagger", "grub_sword"] { grubs.push(bloodrig.Fighter.new(bloodrig.make_character(std.sys.Fs.read_text("film/cast/$n.json")?)?, grub_beats())?) }
+    let drake = bloodrig.Performer.new(bloodrig.make_character(std.sys.Fs.read_text("film/cast/dragon.json")?)?)
+    let made: Vec<Made> = []
+    if !checks {
+        let nths = [i for i in 0u64..KINDS]
+        let all = std.tasks.par_map(nths.view_of(), { i => try { made_kind(recipe_of(text, i))? } })
+        for r in move all { made.push((move r)?) }
+        let set = ["pillar", "arch", "blade", "tree", "ribs"]
+        for n in set { made.push(made_prop(std.sys.Fs.read_text("film/set/$n.json")?)?) }
+    }
+    let t1 = std.perf.now_ns()
+    if !opens() {
+        std.sys.Stdio.eprintln("there is no graphics chip here")
+        return
+    }
+    let s = Stage.new(wide, high)?
+    let .Some(tape) = Video.new(wide.to_u64(), high.to_u64(), if !stills.is_empty() { 14i32 } else if args.len() > 3u64 { std.num.parse_f64(args[3])?.to_i32() } else { 25i32 }) else {
+        std.sys.Stdio.eprintln("this graphics chip has nothing that makes video")
+        return
+    }
+    let cast: Vec<Drawn> = [Drawn.new(grubs[0].figure())?, Drawn.new(grubs[1].figure())?, Drawn.new(grubs[2].figure())?, Drawn.new(drake.live.fine)?]
+    let kinds: Vec<Kind> = []
+    for i in 0u64..made.len() {
+        kinds.push(if i < KINDS { Kind.new(made[i]) } else { Kind.cut(made[i], [0.003f32, 0.003, 0.003]) })
+        // what is as large as a house has large stones
+        if i >= KINDS { kinds[i].fine = 0.32 }
+    }
+    let ruins = scenery()
+    let letters = Letters.new()?
+    let book = pages()
+    let folk = army(MANY, KINDS)
+    let t2 = std.perf.now_ns()
+    std.sys.Stdio.eprintln("figures ${in_ms(t0, t1)}, chip ${in_ms(t1, t2)}, blades ${grubs[1].long} ${grubs[2].long}")
+    let air = Air.new()
+    let heard: Vec<(f32, u32, f32)> = []
+    let blades: Vec<f32> = []
+    let stains_g = Vec.filled<f32>(32u64, 0.0)
+    let stains_d = Vec.filled<f32>(32u64, 0.0)
+    let wounds = 0u64
+    let w: f32 = 0.0
+    let film: f32 = 0.0
+    let shake: f32 = 0.0
+    let flash: f32 = 0.0
+    let hold: f32 = 0.0
+    let lit: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let was_shove: f32 = 0.0
+    let knocked: f32 = 0.0
+    let frames = 0u64
+    let nth = 0u64
+    let inside_worst: f32 = 0.0
+    let burnt = false
+    let paces: Vec<f32> = []
+    let lens = bloodrig.v3(0.0, 1.35, 5.4)
+    for g in mut grubs { g.bite = 0.09 }
+    while w < OVER {
+        let was = w
+        for _k in 0i32..4i32 {
+            w += (if hold > 0.0 { 0.12 } else { pace_at(w) }) / (FPS * 4.0)
+            hold -= 1.0 / (FPS * 4.0)
+        }
+        let dt = w - was
+        film += 1.0 / FPS
+        let me = if w < DAGGER { 0u64 } else if w < SWORD { 1u64 } else { 2u64 }
+        // ---- who is where: the dragon first, and he makes way for it ----
+        if w > 6.6 && w < 33.2 { drake.goes(dragon_at(w), dt) }
+        let solid = w > 9.0 && w < CUT - 0.24
+        let size = grown(w)
+        for i in 0u64..3u64 {
+            grubs[i].walls = if solid { drake.rods.clone() } else { [] }
+            grubs[i].size = size
+            grubs[i].mood = .Some(mood_at(w))
+            grubs[i].eyes = eyes_at(w, drake.mouth, grubs[me].edge.1, lens)
+        }
+        for k in 1i32..=2 {
+            let t = was + dt * k.to_f32() * 0.5
+            for i in 0u64..3u64 {
+                grubs[i].goes(t, dt * 0.5)
+                // all three are one and the same
+                if i != me { grubs[i].hits.clear() }
+            }
+            for h in grubs[me].hits {
+                // its blade came to the dragon: that is a wound, and both feel it
+                let deep = me == 2u64
+                let out = bloodrig.v3_norm(bloodrig.v3_add(bloodrig.v3_sub(h.at, bloodrig.v3(drake.x, h.at.y - 0.3, drake.z + 1.5)), bloodrig.v3(0.3, 0.6, 0.0)))
+                air.bleeds(h.at, out, if deep { 340i32 } else { 26i32 }, if deep { 3.6 } else { 1.8 }, if deep { 0.020 } else { 0.010 }, 0.06)
+                air.strikes(h.at, out, if deep { 36i32 } else { 14i32 }, 3.0)
+                let r = drake.at_rest(h.at, h.bone)
+                for (k2, v) in [(0u64, r.x), (1u64, r.y), (2u64, r.z), (3u64, if deep { 0.46f32 } else { 0.14 })] { stains_d[wounds % 8u64 * 4u64 + k2] = v }
+                wounds += 1
+                let m = grubs[me].c.skel.bind_world[bloodrig.B_HANDSLOT_R]
+                for j in 0u64..4u64 {
+                    let p = bloodrig.m4_pt(m, bloodrig.v3(0.0, grubs[me].long * (0.98 - 0.16 * j.to_f32()), 0.0))
+                    for (k2, v) in [(0u64, p.x), (1u64, p.y), (2u64, p.z), (3u64, grubs[me].long * (if deep { 0.24 } else { 0.10 }))] { stains_g[(4u64 + j) * 4u64 + k2] = v }
+                }
+                heard.push((film, if deep { 3u32 } else { 4u32 }, std.f32.min(1.0, h.fast / 12.0)))
+                shake = std.f32.max(shake, if deep { 0.040 } else { 0.012 })
+                hold = if deep { 0.085 } else { 0.03 }
+                lit = [h.at.x, h.at.y, h.at.z, if deep { 2.2 } else { 1.0 }]
+            }
+            // hit by the whole animal
+            let push = bloodrig.v3_len(grubs[me].shove)
+            knocked -= dt * 0.5
+            if solid && push - was_shove > 0.05 && knocked <= 0.0 && w > 18.0 {
+                knocked = 0.8
+                let p = bloodrig.v3(grubs[me].x, 0.55, grubs[me].z)
+                air.bleeds(p, bloodrig.v3(-0.3, 0.6, 0.6), 130i32, 2.6, 0.013, 0.08)
+                let c = grubs[me].c.skel.bind_world[bloodrig.B_CHEST].c3
+                for (k2, v) in [(0u64, c.x + 0.10), (1u64, c.y), (2u64, c.z + 0.12), (3u64, 0.15f32)] { stains_g[k2] = v }
+                let h = grubs[me].c.skel.bind_world[bloodrig.B_HEAD].c3
+                for (k2, v) in [(0u64, h.x + 0.20), (1u64, h.y + 0.16), (2u64, h.z + 0.14), (3u64, 0.10f32)] { stains_g[4u64 + k2] = v }
+                heard.push((film, 5u32, 1.0f32))
+                shake = 0.06
+                hold = 0.06
+            }
+            was_shove = push
+        }
+        let (gx, gz) = (grubs[me].x, grubs[me].z)
+        // ---- nobody inside anybody ----
+        if solid {
+            let (deep, mine, its) = bloodrig.inside(grubs[me].rods.view_of(), drake.rods.view_of())
+            let (b_deep, _m, b_its) = bloodrig.inside([bloodrig.Limbrod { a: grubs[me].edge.0, b: grubs[me].edge.1, r: 0.0, bone: 0u64 }], drake.rods.view_of())
+            inside_worst = std.f32.max(inside_worst, std.f32.max(deep, b_deep - 0.09))
+            if checks && deep > 0.05 { std.sys.Stdio.eprintln("${(w * 100.0).to_i32().to_f64() / 100.0}: his bone $mine is ${(deep * 100.0).to_i32()} cm in bone $its of the dragon") }
+            if checks && me > 0u64 && b_deep > 0.15 { std.sys.Stdio.eprintln("${(w * 100.0).to_i32().to_f64() / 100.0}: his blade is ${(b_deep * 100.0).to_i32()} cm in bone $b_its of the dragon") }
+        }
+        if checks && me > 0u64 && w < 33.0 {
+            let own = [q for q in grubs[me].rods if q.bone == bloodrig.B_HEAD || q.bone < bloodrig.B_UPPERARM_L]
+            let (o_deep, o_its, _n) = bloodrig.inside(own.view_of(), [bloodrig.Limbrod { a: grubs[me].edge.0, b: grubs[me].edge.1, r: 0.0, bone: 0u64 }])
+            if o_deep > 0.05 * size { std.sys.Stdio.eprintln("${(w * 100.0).to_i32().to_f64() / 100.0}: his own blade is ${(o_deep * 100.0).to_i32()} cm in his bone $o_its") }
+        }
+        // ---- the pool, blood and fire ----
+        air.goes(dt)
+        if me > 0u64 { air.swept(me, grubs[me].edge) }
+        blades.push(bloodrig.v3_len(bloodrig.v3_sub(grubs[me].edge.1, grubs[me].was.1)) * FPS)
+        if w > 4.6 { for (x, z, v) in grubs[me].steps {
+            heard.push((film, 2u32, std.f32.min(1.0, v)))
+            air.ring(x, z, 0.16 + 0.10 * v)
+            air.crowns(x, z, 0.06, 0.6 + 0.35 * v, (4.0 + 5.0 * v).to_i32(), 0.007)
+        } }
+        if w > 2.75 && w < 4.3 && air.dice.roll() < dt * 26.0 { air.ring(air.dice.roll() - 0.5, (air.dice.roll() - 0.5) * 0.9, 0.16) }
+        if was < 2.35 && w >= 2.35 { heard.push((film, 10u32, 1.0f32)) }
+        if was < 3.25 && w >= 3.25 {
+            air.crowns(0.0, 0.0, 0.28, 2.1, 90i32, 0.016)
+            air.ring(0.0, 0.0, 0.9)
+            heard.push((film, 11u32, 1.0f32))
+        }
+        if was < 7.15 && w >= 7.15 { heard.push((film, 10u32, 1.3f32)) }
+        if w > 7.5 && w < 9.0 && air.dice.roll() < dt * 40.0 { air.ring((air.dice.roll() - 0.5) * 3.4, -8.6 + (air.dice.roll() - 0.5) * 2.6, 0.5) }
+        if was < 7.75 && w >= 7.75 {
+            air.crowns(0.0, -8.6, 1.5, 5.6, 300i32, 0.050)
+            air.ring(0.0, -8.6, 3.0)
+            heard.push((film, 11u32, 3.0f32))
+        }
+        for (t, v) in [(9.30f32, 1.0f32), (18.66, 0.7), (21.0, 0.5), (28.7, 0.8)] { if was < t && w >= t { heard.push((film, 12u32, v)) } }
+        for t in [18.50f32, 21.50] { if was < t && w >= t { heard.push((film, 13u32, 1.0f32)) } }
+        if was < 17.10 && w >= 17.10 { heard.push((film, 14u32, 1.0f32)) }
+        if w > 9.3 && w < 10.1 { shake = std.f32.max(shake, 0.018) }
+        // slides leave a wake
+        for (a, b) in [(13.05f32, 13.70f32), (23.1, 23.9), (9.35, 9.9)] { if w > a && w < b {
+            air.crowns(gx, gz, 0.20, 1.5, 5i32, 0.012)
+            if air.dice.roll() < 0.4 { air.ring(gx, gz, 0.36) }
+        } }
+        for (t, wide) in [(DAGGER, 1.0f32), (SWORD, 1.8)] { if was < t && w >= t {
+            air.bleeds(grubs[me].edge.0, bloodrig.v3(0.0, 0.5, 0.0), (110.0 * wide).to_i32(), 1.7 * wide, 0.011 * wide, 0.1)
+            heard.push((film, 15u32, wide))
+        } }
+        let hot = burning(w)
+        if hot {
+            air.burns(drake.mouth, drake.ahead, 6.0, dt)
+            shake = std.f32.max(shake, 0.010)
+            if !burnt { heard.push((film, 16u32, if w < 20.0 { 2.0f32 } else { 1.2 })) }
+        }
+        burnt = hot
+        if was < 25.90 && w >= 25.90 { heard.push((film, 10u32, 1.6f32)) }
+        for f in folk { if was < f.born && w >= f.born && air.dice.roll() < 0.5 {
+            air.ring(f.x, f.z, 0.5)
+            air.crowns(f.x, f.z, 0.18, 1.6, 9i32, 0.02)
+        } }
+        for (t, kind) in [(26.1f32, 20u32), (27.95, 21u32), (28.75, 22u32), (30.70, 23u32), (31.50, 24u32), (34.3, 25u32), (35.6, 26u32)] { if was < t && w >= t { heard.push((film, kind, 1.0f32)) } }
+        if was < 30.70 && w >= 30.70 {
+            air.crowns(gx, gz, 0.3, 2.6, 90i32, 0.016)
+            air.ring(gx, gz, 1.2)
+        }
+        if was < 31.55 && w >= 31.55 { air.bleeds(bloodrig.v3(gx, 2.2, gz), bloodrig.v3(0.0, 0.1, 0.0), 420i32, 4.4, 0.030, 0.3) }
+        // one cut, and all of it is blood again
+        if was < CUT && w >= CUT {
+            for q in drake.rods {
+                let m = bloodrig.v3_lerp(q.a, q.b, air.dice.roll())
+                air.bleeds(m, bloodrig.v3(0.55, 0.55, -0.15), 54i32, 6.5, 0.060, q.r + 0.2)
+                air.bleeds(m, bloodrig.v3(-0.2, 0.9, -0.5), 30i32, 5.0, 0.050, q.r + 0.2)
+            }
+            heard.push((film, 6u32, 1.0f32))
+            shake = 0.05
+            flash = 0.06
+            lit = [0.0, 3.0, 0.0, 9.0]
+            let m = grubs[2].c.skel.bind_world[bloodrig.B_HANDSLOT_R]
+            for j in 0u64..4u64 {
+                let p = bloodrig.m4_pt(m, bloodrig.v3(0.0, grubs[2].long * (0.95 - 0.20 * j.to_f32()), 0.0))
+                for (k2, v) in [(0u64, p.x), (1u64, p.y), (2u64, p.z), (3u64, grubs[2].long * 0.30)] { stains_g[(4u64 + j) * 4u64 + k2] = v }
+            }
+        }
+        if was < LANDS && w >= LANDS {
+            air.crowns(0.0, 3.1, 1.6, 8.0, 520i32, 0.060)
+            air.ring(0.0, 3.1, 7.0)
+            air.ring(0.0, 3.2, 5.0)
+            heard.push((film, 7u32, 1.0f32))
+            shake = 0.12
+        }
+        // it rains what he was
+        if w > 32.9 && w < 35.0 { air.bleeds(bloodrig.v3((air.dice.roll() - 0.3) * 14.0, 6.5, (air.dice.roll() - 0.5) * 12.0), bloodrig.v3(0.0, -0.4, 0.0), 3i32, 1.0, 0.030, 1.2) }
+        if w > 35.4 && w < 37.2 && air.dice.roll() < dt * 30.0 { air.ring(12.0 + (air.dice.roll() - 0.5) * 1.2, 2.2 + (air.dice.roll() - 0.5) * 4.6, 0.3) }
+        // ---- the eye ----
+        let look = look_at(w)
+        let hand = 0.008
+        let nx = std.f32.sin(film * 1.9) * hand + std.f32.sin(film * 3.7 + 1.0) * hand * 0.5 + std.f32.sin(film * 61.0) * shake
+        let ny = std.f32.sin(film * 2.3 + 2.0) * hand + std.f32.cos(film * 73.0) * shake
+        shake *= std.f32.pow(0.76, 24.0 / FPS)
+        let eye = bloodrig.v3_add(look.eye, bloodrig.v3(nx, ny, nx * 0.5))
+        let aim = bloodrig.v3_add(look.aim, bloodrig.v3(-nx * 0.6, ny * 0.8, ny * 0.4))
+        lens = eye
+        let sheets: Vec<Sheet> = []
+        for p in mut book {
+            let typed = p.keys.len()
+            if p.now(letters, w, mut air.dice) is .Some(v) { sheets.push(v) }
+            if p.keys.len() > typed { heard.push((film, 1u32, 1.0f32)) }
+        }
+        for (i, t) in [(0u32, 4.75f32), (1u32, 5.9), (2u32, 10.62), (3u32, 13.02), (4u32, 14.5), (5u32, 18.46), (6u32, 19.95), (7u32, 22.50), (8u32, 23.4)] { if was < t && w >= t { heard.push((film, 30u32 + i, 1.0f32)) } }
+        if checks {
+            // ---- what somebody who watches would say ----
+            let t = (w * 100.0).to_i32().to_f64() / 100.0
+            if w > 4.6 && !(w > 12.7 && w < 14.2) && !(w > 31.3 && w < 32.8) && frames % 6u64 == 0u64 {
+                for q in grubs[me].rods { if q.bone == bloodrig.B_HEAD {
+                    let (x, y) = on_screen(look.wide, eye, aim, look.roll, bloodrig.v3_lerp(q.a, q.b, 0.5))
+                    if std.f32.abs(x) > 0.94 || std.f32.abs(y) > 0.94 { std.sys.Stdio.eprintln("$t: wrong: his head is out of the picture ($x, $y)") }
+                } }
+            }
+            if frames % 6u64 == 0u64 { for v in sheets { if v.strong > 0.3 && v.melt < 0.0 {
+                for (a, b) in [(0.04f32, 0.35f32), (v.used, 0.35), (0.04, 0.65), (v.used, 0.65)] {
+                    let (x, y) = on_screen(look.wide, eye, aim, look.roll, bloodrig.v3_add(v.at, bloodrig.v3_add(bloodrig.v3_mul(v.right, a), bloodrig.v3_mul(v.up, b))))
+                    if std.f32.abs(x) > 1.0 || std.f32.abs(y) > 1.0 {
+                        std.sys.Stdio.eprintln("$t: wrong: a text is cut off ($x, $y)")
+                        break
+                    }
+                }
+            } } }
+            for _s in grubs[me].steps { if w > 4.6 { paces.push(w) } }
+            // a sprinter takes four or five steps a second, short legs a few more
+            let lately = 0u64
+            for x in paces { if x > w - 1.0 { lately += 1 } }
+            if lately > 6u64 && frames % 6u64 == 0u64 { std.sys.Stdio.eprintln("$t: wrong: $lately steps in a second") }
+        }
+        let takes = stills.is_empty() && !checks
+        if nth < stills.len() && w >= stills[nth] {
+            takes = true
+            nth += 1
+        }
+        if takes {
+            let list: Vec<Actor> = []
+            if w > 3.1 {
+                let rise = bloodrig.clamp01((w - 3.15) / 1.4)
+                let change = std.f32.max(std.f32.max(if w > DAGGER { 1.0 - (w - DAGGER - 0.05) / 0.7 } else { 0.0 }, if w > SWORD { 1.0 - (w - SWORD - 0.05) / 0.7 } else { 0.0 }), if w > 31.45 { 1.0 - (w - 31.9) / 0.5 } else { 0.0 })
+                list.push(Actor { who: me, x: gx, y: 0.0, z: gz, yaw: grubs[me].yaw, size, bones: grubs[me].bones(), fresh: was < 3.1, born: if w < 5.4 { (-0.15 + 1.9 * bloodrig.smoothstep(rise), std.f32.max(0.001, 1.0 - std.f32.max(0.0, w - 4.3))) } else if change > 0.0 { (9.0f32, std.f32.min(1.0, change)) } else { (0.0f32, 0.0f32) }, stains: stains_g.clone() })
+            }
+            let gone = bloodrig.clamp01((w - CUT) / 0.34)
+            if w > 7.5 && gone < 1.0 {
+                let up = bloodrig.clamp01((w - 7.65) / 1.5)
+                list.push(Actor { who: 3u64, x: drake.x, y: drake.y, z: drake.z, yaw: drake.yaw, bones: drake.bones(), fresh: was < 7.5, born: if gone > 0.0 { (bloodrig.lerp(9.0, -0.6, gone), 1.0f32) } else if w < 10.0 { (-0.6 + 10.1 * bloodrig.smoothstep(up), std.f32.max(0.001, 1.0 - std.f32.max(0.0, w - 8.9))) } else { (0.0f32, 0.0f32) }, stains: stains_d.clone() })
+            }
+            if w > 25.9 && w < 41.0 {
+                let sets: Vec<Vec<f32>> = [[] for _i in 0u64..KINDS]
+                for f in folk { if w > f.born { for v in f.now(w, kinds[f.kind].spans.view_of()) { sets[f.kind].push(v) } } }
+                for i in 0u64..KINDS { kinds[i].stand(sets[i], eye) }
+            }
+            if !made.is_empty() {
+                // what stood there before anybody came; it is there as soon as there is light
+                let sets: Vec<Vec<f32>> = [[] for _i in 0u64..5u64]
+                if w > 3.0 { for q in ruins { for v in [q.x, -q.deep, q.z, q.yaw, 0.0, 2.0, q.size, 0.35] { sets[q.kind].push(v) } } }
+                for i in 0u64..5u64 { kinds[KINDS + i].stand(sets[i], eye) }
+            }
+            let dawn = bloodrig.smoothstep((w - 2.6) / 2.0)
+            let far = bloodrig.smoothstep((w - 7.3) / 2.0)
+            let dusk = 1.0 - 0.45 * bloodrig.smoothstep((w - 35.3) / 1.6)
+            let land = bloodrig.smoothstep((w - 3.2) / 3.0) * (0.35 + 0.65 * dusk)
+            let many = bloodrig.smoothstep((w - 25.5) / 1.5)
+            let huge = bloodrig.smoothstep((w - 31.0) / 1.2)
+            let lamps = air.lamps()
+            if lit[3] > 0.02 { lamps.push(lit) }
+            let focus = bloodrig.v3(gx, 0.7 * size, gz)
+            let q = Scene {
+                eye, aim, angle: look.wide, roll: look.roll, sharp: if w > 35.3 { eye.x - 12.0 } else { bloodrig.v3_len(bloodrig.v3_sub(focus, eye)) }, open: look.open, cut: !stills.is_empty(), time: film, actors: list
+                mid: bloodrig.v3(0.0, 0.0, bloodrig.lerp(bloodrig.lerp(gz - 2.5 * far, gz + 1.0, many), 1.5, huge)), room: bloodrig.lerp(bloodrig.lerp(3.0 + 4.0 * far, 11.0, many), 12.0, huge)
+                lamp: bloodrig.v3(-0.45 + 0.9 * bloodrig.smoothstep((w - 13.3) / 1.5), 0.80, 0.55 - 0.4 * bloodrig.smoothstep((w - 13.3) / 1.5)), behind: bloodrig.v3_norm(bloodrig.v3_lerp(bloodrig.v3_norm(bloodrig.v3(aim.x - eye.x, 2.0, aim.z - eye.z)), bloodrig.v3(-0.90, 0.35, -0.37), 0.55))
+                key: bloodrig.v3_mul(bloodrig.v3(1.16, 1.30, 1.56), bloodrig.lerp(0.02, 1.0, dawn) * dusk), back: bloodrig.v3_mul(bloodrig.v3(2.3, 0.42, 0.30), bloodrig.lerp(0.2, 1.0, dawn)), fill: bloodrig.v3_mul(bloodrig.v3(0.22, 0.25, 0.40), bloodrig.lerp(0.15, 1.0, dawn) * dusk)
+                pool_key: bloodrig.v3_mul(bloodrig.v3(3.4, 3.7, 4.6), bloodrig.lerp(0.06, 1.0, dawn) * dusk), pool_fill: bloodrig.v3_mul(bloodrig.v3(0.62, 0.55, 0.75), bloodrig.lerp(0.10, 1.0, dawn) * dusk), fog: bloodrig.v3(0.0055 + 0.0165 * land, 0.0008 + 0.0100 * land, 0.0016 + 0.0200 * land), haze: bloodrig.lerp(0.024, 0.014, huge), here: land, moon: bloodrig.v3(-0.90, 0.205, -0.37), bolt: thunder(film) * land, beams: bloodrig.lerp(0.70, 0.38, bloodrig.smoothstep((w - 31.5) / 2.0)), fire_color: bloodrig.v3(1.0, 0.48, 0.18), tint: bloodrig.v3(1.0, 0.62, 0.50)
+                glow: bloodrig.v3(0.17 * far + 0.012 * dawn, 0.0045 * far, 0.012 * far), glow_at: (0.5f32, 0.48f32), flash: bloodrig.v3(flash, flash * 0.05, flash * 0.08), fade: bloodrig.smoothstep(film / 0.25) * (1.0 - bloodrig.smoothstep((w - OVER + 0.55) / 0.5))
+                rings: air.rings.clone(), churn: if w < 5.0 { [0.0f32, 0.0, 0.95, std.f32.sin(P * bloodrig.clamp01((w - 2.7) / 2.1))] } else if w < 11.0 { [0.0f32, -8.6, 3.8, 1.6 * std.f32.sin(P * bloodrig.clamp01((w - 7.3) / 2.3))] } else if w < 31.0 { [0.0f32, 18.0, 13.0, std.f32.sin(P * bloodrig.clamp01((w - 25.7) / 3.0))] } else if w < 35.0 { [0.0f32, 2.0, 7.0, 1.6 * std.f32.sin(P * bloodrig.clamp01((w - 32.5) / 2.2))] } else { [12.0f32, 2.2, 3.2, 0.9 * std.f32.sin(P * bloodrig.clamp01((w - 35.2) / 2.4))] }
+                fires: lamps, shutter: 0.85, splash: air.drops(), sparks: with_ash(air.lights(), eye, aim, film, land), flames: air.fire(), sheets
+            }
+            s.shoot(mut cast, kinds, q)
+            s.keeps(mut tape)
+        }
+        flash *= std.f32.pow(0.55, 24.0 / FPS)
+        lit[3] = lit[3] * std.f32.pow(0.66, 24.0 / FPS)
+        frames += 1
+    }
+    s.ends(mut tape)
+    tape.ends()
+    if checks { for (t, kind, v) in heard { if kind >= 3u32 && kind <= 7u32 { std.sys.Stdio.eprintln("$t: $kind $v") } } }
+    let t5 = std.perf.now_ns()
+    if !checks {
+        // pictures alone are a film without sound
+        let (l, r) = if stills.is_empty() { scored(heard, blades, film) } else { (Vec.filled<f32>(stills.len() * 2000u64, 0.0), Vec.filled<f32>(stills.len() * 2000u64, 0.0)) }
+        let t6 = std.perf.now_ns()
+        let sound = aac(l.view_of(), r.view_of())
+        let t7 = std.perf.now_ns()
+        let file = mp4(tape, sound, l.len())
+        std.sys.Fs.write(if args.len() > 1u64 { args[1].clone() } else { "/out/film.mp4" }, std.bytes.Bytes.into_vec(move file))?
+        std.sys.Stdio.eprintln("music ${in_ms(t5, t6)}, its AAC ${in_ms(t6, t7)}, the file ${in_ms(t7, std.perf.now_ns())}")
+    }
+    let t4 = std.perf.now_ns()
+    std.sys.Stdio.eprintln("$frames pictures of ${(film * 10.0).to_i32().to_f64() / 10.0} s, ${((t5 - t2) / 1000u64).to_f64() / 1000.0 / frames.to_f64()} ms each, ${(t4 - t0).to_f64() / 1.0e9} s with everything; deepest ${(inside_worst * 100.0).to_i32()} cm; wounds $wounds; errors ${Gl.error()}")
+}
+
+/// Ash and embers that drift through the picture: they belong to the air round the eye, wherever it goes.
+priv fn with_ash(l0: Vec<f32>, eye: bloodrig.V3, aim: bloodrig.V3, film: f32, much: f32) -> Vec<f32> {
+    let list = l0.clone()
+    let d = Dice.new(77u64)
+    let mid = bloodrig.v3_add(eye, bloodrig.v3_mul(bloodrig.v3_norm(bloodrig.v3_sub(aim, eye)), 4.5))
+    for _i in 0i32..170i32 {
+        let (a, b, c, k, s) = (d.roll(), d.roll(), d.roll(), d.roll(), d.roll())
+        let go = bloodrig.v3(0.35 + 0.35 * k, 0.10 + 0.25 * s, -0.20 + 0.3 * k)
+        let q = bloodrig.v3(wrapped(a * 11.0 + go.x * film + 0.22 * std.f32.sin(film * (0.7 + k) + s * 9.0), mid.x, 5.5), wrapped(b * 5.0 + go.y * film, 2.5, 2.5), wrapped(c * 11.0 + go.z * film + 0.22 * std.f32.cos(film * (0.6 + s) + k * 9.0), mid.z, 5.5))
+        let near = bloodrig.v3_len(bloodrig.v3_sub(q, eye))
+        if near < 0.5 { continue }
+        let glows = 0.5 + 0.5 * std.f32.sin(film * (2.0 + 5.0 * k) + s * 20.0)
+        let heat = (if k > 0.7 { 0.55 * glows } else { 0.05 + 0.08 * glows }) * much * bloodrig.smoothstep((near - 0.5) / 0.8)
+        for x in [q.x, q.y, q.z, 0.0035 + 0.0055 * s * s, q.x + go.x * 0.022, q.y + go.y * 0.022, q.z + go.z * 0.022, heat] { list.push(x) }
+    }
+    list
+}
+
+priv fn wrapped(v: f32, mid: f32, half: f32) -> f32 {
+    let u = (v - mid + half) / (2.0 * half)
+    mid - half + (u - std.f32.floor(u)) * 2.0 * half
+}
+
+/// Where in the picture a place is: from -1 to 1 both ways.
+priv fn on_screen(wide: f32, eye: bloodrig.V3, aim: bloodrig.V3, roll: f32, p: bloodrig.V3) -> (f32, f32) {
+    let forth = bloodrig.v3_norm(bloodrig.v3_sub(aim, eye))
+    let right = bloodrig.q_rot(bloodrig.q_axis_angle(forth, roll), bloodrig.v3_norm(bloodrig.v3_cross(forth, bloodrig.v3(0.0, 1.0, 0.0))))
+    let d = bloodrig.v3_sub(p, eye)
+    let far = bloodrig.v3_dot(d, forth)
+    if far < 0.05 { return (9.0, 9.0) }
+    let k = 1.0 / (far * std.f32.tan(wide * 0.5))
+    (bloodrig.v3_dot(d, right) * k, bloodrig.v3_dot(d, bloodrig.v3_cross(right, forth)) * k * 2.353)
+}
+
+test "film: an army moves no faster than its clips" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let m = made_kind(recipe_of(std.sys.Fs.read_text("film/cast/grub_none.json")?, 2u64))?
+        // standing, cheering, running: in seconds
+        assert m.spans[1].seconds > 0.8 && m.spans[2].seconds > 0.38
+    }
+}

@@ -1,0 +1,202 @@
+/// What flies: drops, sparks, the light a blade leaves behind, and the rings on the pool.
+namespace film
+
+@derive(Copy)
+struct Bit { p: bloodrig.V3, v: bloodrig.V3, was: bloodrig.V3, big: f32, left: f32, hot: bool }
+
+@derive(Copy)
+struct Puff { p: bloodrig.V3, v: bloodrig.V3, age: f32, long: f32, big: f32, grows: f32, seed: f32, hot: f32 }
+
+pub struct Air {
+    dice: Dice
+    puffs: Vec<Puff>
+    flow: f32
+    bits: Vec<Bit>
+    pub rings: Vec<[f32; 4]>
+    /// where the blades were: hilt side, tip, how old, whose
+    trail: Vec<(bloodrig.V3, bloodrig.V3, f32, u64)>
+}
+
+pub fn Air.new() -> Air { Air { dice: Dice.new(5u64), puffs: [], flow: 0.0, bits: [], rings: [], trail: [] } }
+
+pub fn Air.ring(mut a: Air, x: f32, z: f32, k: f32) { a.rings.push([x, z, 0.0, k]) }
+
+pub fn Air.goes(mut a: Air, dt: f32) {
+    for f in mut a.puffs {
+        let k = std.f32.exp(-dt * 2.2)
+        f.v = bloodrig.v3(f.v.x * k, f.v.y * k + 2.6 * dt, f.v.z * k)
+        f.p = bloodrig.v3_add(f.p, bloodrig.v3_mul(f.v, dt))
+        f.p.y = std.f32.max(0.04, f.p.y)
+        f.age += dt
+    }
+    a.puffs.retain { f => f.age < f.long }
+    for b in mut a.bits {
+        b.was = b.p
+        b.p = bloodrig.v3_add(b.p, bloodrig.v3_mul(b.v, dt))
+        b.v.y -= (if b.hot { 6.0 } else { 9.8 }) * dt
+        b.left -= dt
+        if b.hot {
+            let k = std.f32.exp(-dt * 1.6)
+            b.v = bloodrig.v3_mul(b.v, k)
+            if b.p.y < 0.01 && b.v.y < 0.0 {
+                b.p.y = 0.01
+                b.v.y = -b.v.y * 0.35
+            }
+        }
+    }
+    let wet: Vec<[f32; 4]> = []
+    for b in a.bits { if !b.hot && b.p.y < 0.0 && b.v.y < 0.0 && b.big > 0.02 { if a.dice.roll() < 0.14 { wet.push([b.p.x, b.p.z, 0.0, 0.08 + b.big * 3.0]) } } }
+    for r in wet { a.rings.push(r) }
+    a.bits.retain { b => b.left > 0.0 && (b.hot || b.p.y > 0.0 || b.v.y > 0.0) }
+    for r in mut a.rings { r[2] += dt }
+    a.rings.retain { r => r[2] < 2.4 }
+    while a.rings.len() > 16u64 {
+        // the faintest one goes
+        let least = 0u64
+        for i in 0u64..a.rings.len() { if a.rings[i][3] * std.f32.exp(-1.5 * a.rings[i][2]) < a.rings[least][3] * std.f32.exp(-1.5 * a.rings[least][2]) { least = i } }
+        let last = a.rings[a.rings.len() - 1u64]
+        a.rings[least] = last
+        a.rings.truncate(a.rings.len() - 1u64)
+    }
+    for t in mut a.trail { t.2 += dt }
+    a.trail.retain { t => t.2 < 0.13 }
+}
+
+priv fn Air.way(mut a: Air) -> bloodrig.V3 {
+    let t = a.dice.roll() * 6.2831853
+    let y = a.dice.roll() * 2.0 - 1.0
+    let r = std.f32.sqrt(1.0 - y * y)
+    bloodrig.v3(std.f32.cos(t) * r, y, std.f32.sin(t) * r)
+}
+
+/// Steel strikes fire: `to` is where most of it goes.
+pub fn Air.strikes(mut a: Air, p: bloodrig.V3, to: bloodrig.V3, n: i32, hard: f32) {
+    for _i in 0i32..n {
+        let w = a.way()
+        let s = hard * (0.3 + 1.1 * a.dice.roll())
+        let v = bloodrig.v3_add(bloodrig.v3_mul(w, s * 0.75), bloodrig.v3_mul(to, s * a.dice.roll()))
+        v.y += 1.0
+        let big = 0.0016 + 0.0035 * a.dice.roll()
+        let left = 0.10 + 0.45 * a.dice.roll()
+        a.bits.push(Bit { p, v, was: p, big, left, hot: true })
+    }
+}
+
+/// Blood: `n` drops from p, towards `to`.
+pub fn Air.bleeds(mut a: Air, p: bloodrig.V3, to: bloodrig.V3, n: i32, hard: f32, big: f32, wide: f32) {
+    for _i in 0i32..n {
+        let w = a.way()
+        let s = hard * (0.25 + 0.95 * a.dice.roll())
+        let v = bloodrig.v3_add(bloodrig.v3_mul(w, s * 0.42), bloodrig.v3_mul(to, s))
+        let q = bloodrig.v3_add(p, bloodrig.v3_mul(a.way(), wide * a.dice.roll()))
+        let r = a.dice.roll()
+        a.bits.push(Bit { p: q, v, was: q, big: big * (0.3 + 1.5 * r * r), left: 3.0, hot: false })
+    }
+}
+
+/// The pool is thrown up round a place.
+pub fn Air.crowns(mut a: Air, x: f32, z: f32, r: f32, v: f32, n: i32, big: f32) {
+    for _i in 0i32..n {
+        let t = a.dice.roll() * 6.2831853
+        let c = std.f32.cos(t)
+        let s = std.f32.sin(t)
+        let up = v * (0.5 + 0.8 * a.dice.roll())
+        let out = v * (0.20 + 0.35 * a.dice.roll())
+        let k = a.dice.roll()
+        let p = bloodrig.v3(x + c * r * (0.6 + 0.4 * k), 0.02, z + s * r * (0.6 + 0.4 * k))
+        a.bits.push(Bit { p, v: bloodrig.v3(c * out, up, s * out), was: p, big: big * (0.4 + 1.3 * a.dice.roll()), left: 3.0, hot: false })
+    }
+}
+
+pub fn Air.swept(mut a: Air, whose: u64, e: (bloodrig.V3, bloodrig.V3)) { a.trail.push((e.0, e.1, 0.0, whose)) }
+
+pub fn Air.drops(a: Air) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for b in a.bits { if !b.hot { for x in [b.p.x, b.p.y, b.p.z, b.big * 3.1, 0.0, 0.0, 0.0, 0.0] { out.push(x) } } }
+    out
+}
+
+/// Sparks as short lines, and the arcs of the blades as thin ones: eight numbers each.
+pub fn Air.lights(a: Air) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for b in a.bits { if b.hot {
+        let q = bloodrig.v3_add(b.p, bloodrig.v3_mul(b.v, 0.022))
+        for x in [b.p.x, b.p.y, b.p.z, b.big, q.x, q.y, q.z, std.f32.min(1.0, b.left * 3.0)] { out.push(x) }
+    } }
+    for i in 1u64..std.num.max(1u64, a.trail.len()) {
+        let now = a.trail[i]
+        // the same blade a picture before
+        let j = i
+        while j > 0u64 {
+            j -= 1
+            if a.trail[j].3 == now.3 { break }
+        }
+        if a.trail[j].3 != now.3 || j == i { continue }
+        let old = a.trail[j]
+        let way = bloodrig.v3_len(bloodrig.v3_sub(now.1, old.1))
+        let quick = bloodrig.smoothstep((way - 0.10) / 0.35) * (1.0 - now.2 / 0.13)
+        if quick <= 0.02 { continue }
+        // one soft sheet, brightest at the tip
+        for k in 0i32..30i32 {
+            let u = 1.0 - k.to_f32() * 0.018
+            let p = bloodrig.v3_lerp(old.0, old.1, u)
+            let q = bloodrig.v3_lerp(now.0, now.1, u)
+            let long = bloodrig.v3_len(bloodrig.v3_sub(now.1, now.0))
+            let heat = quick * quick * 0.0075 * (1.0 - k.to_f32() / 30.0) * std.f32.min(1.0, 0.3 + k.to_f32() * 0.2)
+            for x in [p.x, p.y, p.z, long * 0.075, q.x, q.y, q.z, heat] { out.push(x) }
+        }
+    }
+    out
+}
+
+/// Fire out of a mouth: `way` is where it goes, `h` how large who breathes it is.
+pub fn Air.burns(mut a: Air, p: bloodrig.V3, way: bloodrig.V3, h: f32, dt: f32) {
+    a.flow += dt * 150.0
+    while a.flow > 1.0 {
+        a.flow -= 1.0
+        let v = (4.0 + a.dice.roll() * 2.2) * std.f32.pow(h, 0.75)
+        let w = bloodrig.v3_mul(bloodrig.v3_add(way, bloodrig.v3((a.dice.roll() - 0.5) * 0.13, (a.dice.roll() - 0.5) * 0.13, (a.dice.roll() - 0.5) * 0.13)), v)
+        let back = a.dice.roll() * dt
+        let long = 0.5 + a.dice.roll() * 0.6
+        let big = (0.03 + a.dice.roll() * 0.025) * h
+        let grows = (0.16 + a.dice.roll() * 0.15) * h
+        let seed = a.dice.roll()
+        let hot = a.dice.roll() * 0.2
+        a.puffs.push(Puff { p: bloodrig.v3_add(p, bloodrig.v3_mul(w, back)), v: w, age: 0.0, long, big, grows, seed, hot })
+    }
+}
+
+pub fn Air.fire(a: Air) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for f in a.puffs {
+        let q = f.age / f.long
+        let l = 0.045 / f.grows
+        for x in [f.p.x, f.p.y, f.p.z, f.big + f.grows * std.f32.pow(q, 0.75), f.v.x * l, f.v.y * l, f.v.z * l, 0.0, q, f.seed, f.hot, 0.0] { out.push(x) }
+    }
+    out
+}
+
+/// The light of it: five lamps along the way it goes.
+pub fn Air.lamps(a: Air) -> Vec<[f32; 4]> {
+    let out: Vec<[f32; 4]> = []
+    let n = a.puffs.len()
+    if n < 5u64 { return out }
+    let lo: f32 = 1.0e9
+    let hi: f32 = -1.0e9
+    for f in a.puffs {
+        lo = std.f32.min(lo, f.p.z)
+        hi = std.f32.max(hi, f.p.z)
+    }
+    for k in 0u64..5u64 {
+        let m = bloodrig.v3_zero()
+        let hot: f32 = 0.0
+        let c: f32 = 0.0
+        for f in a.puffs { if ((f.p.z - lo) / std.f32.max(0.01, hi - lo) * 4.999).to_u64() == k {
+            m = bloodrig.v3_add(m, f.p)
+            hot += std.f32.max(0.0, 1.0 - f.age / f.long)
+            c += 1.0
+        } }
+        if c > 0.0 { out.push([m.x / c, m.y / c, m.z / c, hot * 0.15]) }
+    }
+    out
+}

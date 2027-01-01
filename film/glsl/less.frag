@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DShadow;
+in vec2 q; out vec4 o; uniform sampler2D src; uniform vec2 one; uniform float over; void main() { vec3 s = vec3(0); for (int i = 0; i < 4; i++) { vec3 c = min(texture(src, q + (vec2(i & 1, i >> 1) * 2. - 1.) * one).rgb, vec3(40.)); if (over > 0.) { float l = max(c.r, max(c.g, c.b)); c *= smoothstep(over, over * 3., l); } s += c; } o = vec4(s / 4., 1); }

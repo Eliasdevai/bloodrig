@@ -1,0 +1,317 @@
+/// A figure on the graphics chip: its points, its bones for this picture and the one before, and the light that is its own.
+namespace film
+
+@derive(std.Json)
+struct Light { key: Vec<f64>, back: Vec<f64>, fill: Vec<f64>, plain: bool, graded: bool, rim: f64, metal: f64, gloss: f64, grain: f64, wear: f64, gradient: f64, saturation: f64, contrast: f64, bands: f64, glow: f64, rough: f64, patches: f64, cavity: f64, cavity_glow: f64, hollow: Vec<f64> }
+@derive(std.Json)
+struct Index { height: f64, bones: u64, light: Light, palette: Vec<Vec<f64>> }
+
+@derive(Copy)
+pub struct Axes { pub right: bloodrig.V3, pub up: bloodrig.V3, pub back: bloodrig.V3 }
+
+/// Right and up of somebody who looks along `-d`.
+pub fn axes_to(d: bloodrig.V3) -> Axes {
+    let back = bloodrig.v3_norm(d)
+    let right = bloodrig.v3_norm(bloodrig.v3_cross(if std.f32.abs(back.y) > 0.99 { bloodrig.v3(0.0, 0.0, 1.0) } else { bloodrig.v3(0.0, 1.0, 0.0) }, back))
+    Axes { right, up: bloodrig.v3_cross(back, right), back }
+}
+
+pub struct Drawn {
+    light: Light
+    pub height: f32
+    count: i32
+    turned: i32
+    bones: u32
+    nbones: u64
+    palette: u32
+    posed: [u32; 2]
+    lit: u32
+    still: u32
+    moving: u32
+    ways: [u32; 2]
+    turn: u64 = 0
+    first: bool = true
+    /// the outermost points of every bone: they tell how far it reaches
+    outer: Vec<(u64, bloodrig.V3)>
+    mid: bloodrig.V3
+    half_: f32 = 1.0
+    sun: Axes
+    rim: Axes
+    was: M4
+    age: u32 = 0u32
+}
+
+pub fn one_buffer() -> u32 needs { Gl } {
+    let b: [u32; 1] = [0u32]
+    Gl.gen_buffers(1i32, mut b)
+    b[0]
+}
+pub fn one_array() -> u32 needs { Gl } {
+    let b: [u32; 1] = [0u32]
+    Gl.gen_arrays(1i32, mut b)
+    Gl.bind_array(b[0])
+    b[0]
+}
+priv fn points_at(at: u32, n: i32, stride: i32, from: u64) needs { Gl } {
+    Gl.enable_attrib(at)
+    Gl.attrib(at, n, FLOATS, 0u8, stride, from)
+}
+
+pub fn Drawn.new(c: bloodrig.Character) -> Drawn needs { Gl } fails { bloodrig.SpecError, std.json.Bad } {
+    let f = bloodrig.figure_from(c, [])?
+    let index = std.json.decode<Index>(f.index)?
+    let count = (f.points.len() / 64u64).to_i32()
+    let turned = (f.tris.len() / 4u64).to_i32()
+    Gl.bind_array(0u32)
+    let rest = one_buffer()
+    Gl.bind_buffer(ARRAY, rest)
+    Gl.buffer_of(ARRAY, f.points.len().to_i64(), f.points.view_of(), 0x88E4u32)
+    let posed: [u32; 2] = [one_buffer(), one_buffer()]
+    for b in posed {
+        Gl.bind_buffer(ARRAY, b)
+        Gl.buffer_room(ARRAY, count.to_i64() * 24i64, 0u64, 0x88EAu32)
+    }
+    let lit = one_buffer()
+    Gl.bind_buffer(ARRAY, lit)
+    Gl.buffer_room(ARRAY, count.to_i64() * 4i64, 0u64, 0x88EAu32)
+    let still = one_array()
+    Gl.bind_buffer(ARRAY, rest)
+    points_at(0u32, 3i32, 64i32, 0u64)
+    points_at(1u32, 3i32, 64i32, 12u64)
+    points_at(3u32, 4i32, 64i32, 32u64)
+    points_at(4u32, 4i32, 64i32, 48u64)
+    let moving = one_array()
+    let corners = one_buffer()
+    Gl.bind_buffer(CORNERS, corners)
+    Gl.buffer_of(CORNERS, f.tris.len().to_i64(), f.tris.view_of(), 0x88E4u32)
+    Gl.bind_buffer(ARRAY, rest)
+    points_at(2u32, 3i32, 64i32, 0u64)
+    points_at(3u32, 2i32, 64i32, 24u64)
+    points_at(5u32, 3i32, 64i32, 12u64)
+    let ways: [u32; 2] = [0u32, 0u32]
+    for i in 0u64..2u64 {
+        ways[i] = one_array()
+        Gl.bind_buffer(CORNERS, corners)
+        Gl.bind_buffer(ARRAY, posed[i])
+        points_at(0u32, 3i32, 24i32, 0u64)
+        points_at(1u32, 3i32, 24i32, 12u64)
+        Gl.bind_buffer(ARRAY, rest)
+        points_at(2u32, 3i32, 64i32, 0u64)
+        points_at(3u32, 2i32, 64i32, 24u64)
+        points_at(5u32, 3i32, 64i32, 12u64)
+        Gl.bind_buffer(ARRAY, lit)
+        points_at(4u32, 1i32, 4i32, 0u64)
+        Gl.bind_buffer(ARRAY, posed[1u64 - i])
+        points_at(6u32, 3i32, 24i32, 0u64)
+    }
+    Gl.bind_array(0u32)
+    Gl.bind_buffer(ARRAY, 0u32)
+    let n = index.palette.len()
+    let colors = Vec.filled<f32>(n * 16u64, 0.0)
+    for i in 0u64..n {
+        let p = index.palette[i]
+        let row: [f32; 16] = [p[0].to_f32(), p[1].to_f32(), p[2].to_f32(), p[5].to_f32(), p[3].to_f32(), p[4].to_f32(), p[7].to_f32(), 0.0, p[8].to_f32(), p[9].to_f32(), p[10].to_f32(), p[11].to_f32(), p[12].to_f32(), p[13].to_f32(), p[14].to_f32(), p[15].to_f32()]
+        for r in 0u64..4u64 { for k in 0u64..4u64 { colors[(r * n + i) * 4u64 + k] = row[r * 4u64 + k] } }
+    }
+    let palette = texture(n.to_i32(), 4i32, 0x8814i32, 0x1908u32, FLOATS, 0x2600i32)
+    Gl.tex_sub_f(TEX, 0i32, 0i32, 0i32, n.to_i32(), 4i32, 0x1908u32, FLOATS, colors.view_of())
+    let bones = texture(index.bones.to_i32() * 3i32, 1i32, 0x8814i32, 0x1908u32, FLOATS, 0x2600i32)
+    let h = index.height.to_f32()
+    Drawn { light: index.light, height: h, count, turned, bones, nbones: index.bones, palette, posed, lit, still, moving, ways, outer: outermost(c), mid: bloodrig.v3_zero(), sun: axes_to(bloodrig.v3(0.0, 1.0, 0.0)), rim: axes_to(bloodrig.v3(0.0, 1.0, 0.0)), was: M4 { a: [0.0f32; 16] } }
+}
+
+priv fn outermost(c: bloodrig.Character) -> Vec<(u64, bloodrig.V3)> {
+    let n = c.skel.bones.len()
+    let ways = [bloodrig.v3(1.0, 0.0, 0.0), bloodrig.v3(-1.0, 0.0, 0.0), bloodrig.v3(0.0, 1.0, 0.0), bloodrig.v3(0.0, -1.0, 0.0), bloodrig.v3(0.0, 0.0, 1.0), bloodrig.v3(0.0, 0.0, -1.0), bloodrig.v3(1.0, 1.0, 1.0), bloodrig.v3(-1.0, 1.0, 1.0), bloodrig.v3(1.0, 1.0, -1.0), bloodrig.v3(-1.0, 1.0, -1.0)]
+    let m = ways.len()
+    let best = Vec.filled<f32>(n * m, -1.0e9)
+    let who = Vec.filled<i64>(n * m, -1i64)
+    for i in 0u64..c.mesh.verts.len() {
+        let v = c.mesh.verts[i]
+        for w in 0u64..m {
+            let d = bloodrig.v3_dot(v.pos, ways[w])
+            let at = v.j0.to_u64() * m + w
+            if d > best[at] {
+                best[at] = d
+                who[at] = i.to_i64()
+            }
+        }
+    }
+    let out: Vec<(u64, bloodrig.V3)> = []
+    for at in 0u64..n * m { if who[at] >= 0i64 { out.push((at / m, c.mesh.verts[who[at].to_u64()].pos)) } }
+    out
+}
+
+priv fn caught(s: Stage, into: u32, n: i32) needs { Gl } {
+    Gl.enable(0x8C89u32)
+    Gl.bind_feedback(0x8E22u32, s.feedback)
+    Gl.bind_base(0x8C8Eu32, 0u32, into)
+    Gl.begin_feedback(POINTS)
+    Gl.draw(POINTS, 0i32, n)
+    Gl.end_feedback()
+    Gl.bind_base(0x8C8Eu32, 0u32, 0u32)
+    Gl.bind_feedback(0x8E22u32, 0u32)
+    Gl.disable(0x8C89u32)
+}
+
+/// Where its points are now. `now`: twelve numbers a bone.
+pub fn Drawn.moves(mut d: Drawn, s: Stage, now: [f32], fresh: bool) needs { Gl } {
+    Gl.active(0x84C7u32)
+    Gl.bind_texture(TEX, d.bones)
+    Gl.tex_sub_f(TEX, 0i32, 0i32, 0i32, d.nbones.to_i32() * 3i32, 1i32, 0x1908u32, FLOATS, now)
+    let lo = bloodrig.v3(1.0e9, 1.0e9, 1.0e9)
+    let hi = bloodrig.v3(-1.0e9, -1.0e9, -1.0e9)
+    for (b, p) in d.outer {
+        let o = b * 12u64
+        let q = bloodrig.v3(now[o] * p.x + now[o + 1u64] * p.y + now[o + 2u64] * p.z + now[o + 3u64], now[o + 4u64] * p.x + now[o + 5u64] * p.y + now[o + 6u64] * p.z + now[o + 7u64], now[o + 8u64] * p.x + now[o + 9u64] * p.y + now[o + 10u64] * p.z + now[o + 11u64])
+        lo = bloodrig.v3(std.f32.min(lo.x, q.x), std.f32.min(lo.y, q.y), std.f32.min(lo.z, q.z))
+        hi = bloodrig.v3(std.f32.max(hi.x, q.x), std.f32.max(hi.y, q.y), std.f32.max(hi.z, q.z))
+    }
+    d.mid = bloodrig.v3_lerp(lo, hi, 0.5)
+    d.half_ = bloodrig.v3_len(bloodrig.v3_sub(hi, lo)) * 0.5 + 0.01
+    Gl.disable(BLEND)
+    Gl.bind_framebuffer(TO, s.tiles_to)
+    s.p.pose.on()
+    s.p.pose.t(c"bones", 0u32, d.bones)
+    s.p.pose.i2(c"moment", 0i32, 0i32)
+    s.p.pose.f(c"mixed", 0.0)
+    for _k in 0i32..(if d.first || fresh { 2i32 } else { 1i32 }) {
+        d.turn = 1u64 - d.turn
+        Gl.bind_array(d.still)
+        caught(s, d.posed[d.turn], d.count)
+    }
+    d.first = false
+}
+
+pub fn Drawn.covers(d: Drawn, s: Stage, lens: M4) needs { Gl } {
+    s.p.shape.on()
+    s.p.shape.m(c"lens", lens)
+    Gl.bind_array(d.ways[d.turn])
+    Gl.elements(TRIS, d.turned, WHOLES, 0u64)
+}
+
+/// Its own shadows, and now and then how much sky each of its points sees.
+pub fn Drawn.lights(mut d: Drawn, s: Stage, lamp: bloodrig.V3, behind: bloodrig.V3, fresh: bool) needs { Gl } {
+    Gl.enable(DEPTH)
+    Gl.enable(CULL)
+    Gl.depth_mask(1u8)
+    Gl.disable(BLEND)
+    Gl.bind_array(d.ways[d.turn])
+    if fresh || d.age % 6u32 == 0u32 {
+        Gl.bind_framebuffer(TO, s.sky_to)
+        Gl.viewport(0i32, 0i32, 672i32, 384i32)
+        Gl.clear(0x100u32)
+        let p = s.p.sky
+        p.on()
+        skies(s, p, d)
+        for side in 0i32..2i32 {
+            Gl.cull_face(if side == 1i32 { 0x0404u32 } else { 0x0405u32 })
+            p.i(c"side", side)
+            Gl.elements_many(TRIS, d.turned, WHOLES, 0u64, 14i32)
+        }
+        Gl.bind_framebuffer(TO, s.tiles_to)
+        let q = s.p.lit
+        q.on()
+        skies(s, q, d)
+        q.t(c"sky", 0u32, s.sky_map)
+        Gl.bind_array(d.moving)
+        Gl.bind_buffer(ARRAY, d.posed[d.turn])
+        points_at(0u32, 3i32, 24i32, 0u64)
+        points_at(1u32, 3i32, 24i32, 12u64)
+        Gl.bind_buffer(ARRAY, 0u32)
+        caught(s, d.lit, d.count)
+        Gl.bind_array(d.ways[d.turn])
+    }
+    d.age += 1u32
+    d.sun = axes_to(lamp)
+    d.rim = axes_to(behind)
+    Gl.cull_face(0x0405u32)
+    Gl.viewport(0i32, 0i32, 768i32, 768i32)
+    Gl.bind_framebuffer(TO, s.sun_to)
+    Gl.clear(0x100u32)
+    let p = s.p.sun
+    p.on()
+    p.v(c"right", d.sun.right)
+    p.v(c"up", d.sun.up)
+    p.v(c"dir", d.sun.back)
+    p.v(c"mid", d.mid)
+    p.f(c"half_", d.half_)
+    Gl.elements(TRIS, d.turned, WHOLES, 0u64)
+}
+
+priv fn skies(s: Stage, p: Prog, d: Drawn) needs { Gl } {
+    p.v3s(c"right", s.skies[0].view_of())
+    p.v3s(c"up", s.skies[1].view_of())
+    p.v3s(c"dir", s.skies[2].view_of())
+    p.v(c"mid", d.mid)
+    p.f(c"half_", d.half_)
+}
+
+priv fn lights_of(v: Vec<f64>, by: bloodrig.V3) -> bloodrig.V3 { bloodrig.v3(v[0].to_f32() * by.x, v[1].to_f32() * by.y, v[2].to_f32() * by.z) }
+
+/// What belongs to this one picture of it.
+pub struct View { pub lens: M4, pub lens_was: M4, pub eye: bloodrig.V3, pub up: bloodrig.V3, pub others: M4, pub fires: Vec<f32>, pub haze: f32, pub cut: f32, pub born: (f32, f32), pub over: bool, pub stains: Vec<f32> }
+
+pub fn Drawn.shows(d: Drawn, s: Stage, q: Scene, v: View) needs { Gl } {
+    Gl.bind_array(d.ways[d.turn])
+    Gl.cull_face(if v.over { 0x0404u32 } else { 0x0405u32 })
+    // first what is in front, then light for that alone
+    let hides = !v.over && v.born.1 <= 0.0
+    if hides {
+        Gl.color_mask(0u8, 0u8, 0u8, 0u8)
+        d.covers(s, v.lens)
+        Gl.color_mask(1u8, 1u8, 1u8, 1u8)
+        Gl.depth_mask(0u8)
+    }
+    let p = if !hides { s.p.rises } else { s.p.lens }
+    let l = d.light
+    p.on()
+    p.tk(c"chances", 6u32, 0x806Fu32, s.chances)
+    p.t(c"palette", 1u32, d.palette)
+    p.t(c"sunMap", 2u32, s.sun_map)
+    p.tk(c"surface", 4u32, 0x8C1Au32, s.surface)
+    p.t(c"thrown", 5u32, s.cast)
+    p.v(c"mid", d.mid)
+    p.f(c"half_", d.half_)
+    p.v(c"sunR", d.sun.right)
+    p.v(c"sunU", d.sun.up)
+    p.v(c"sunD", d.sun.back)
+    p.v(c"rimD", d.rim.back)
+    p.v(c"key", lights_of(l.key, q.key))
+    p.v(c"back", lights_of(l.back, q.back))
+    p.v(c"fill", lights_of(l.fill, q.fill))
+    p.f(c"sRim", l.rim.to_f32())
+    p.f(c"sMetal", l.metal.to_f32())
+    p.f(c"sGloss", l.gloss.to_f32())
+    p.f(c"sGrain", l.grain.to_f32())
+    p.f(c"sWear", l.wear.to_f32())
+    p.f(c"sGradient", l.gradient.to_f32())
+    p.f(c"sSaturation", l.saturation.to_f32())
+    p.f(c"sContrast", l.contrast.to_f32())
+    p.f(c"sBands", l.bands.to_f32())
+    p.f(c"sGlow", l.glow.to_f32())
+    p.i(c"plain", if l.plain { 1i32 } else { 0i32 })
+    p.i(c"graded", if l.graded { 1i32 } else { 0i32 })
+    p.f4(c"pulse", 0.0, 0.0, 0.0, 0.0)
+    p.f4(c"hollow", l.hollow[0].to_f32(), l.hollow[1].to_f32(), l.hollow[2].to_f32(), l.cavity.to_f32())
+    p.f(c"cavityGlow", l.cavity_glow.to_f32())
+    p.f(c"patches", l.patches.to_f32())
+    p.f(c"scale", std.f32.pow(1.75 / std.f32.max(0.05, d.height), 0.7))
+    p.f(c"rough", l.rough.to_f32())
+    p.m(c"lens", v.lens)
+    p.m(c"lensWas", v.lens_was)
+    p.v(c"uEye", v.eye)
+    p.v(c"uUp", v.up)
+    p.m(c"others", v.others)
+    p.v4s(c"fires", v.fires.view_of())
+    p.v(c"fireColor", q.fire_color)
+    p.v(c"fog", q.fog)
+    p.f(c"haze", v.haze)
+    p.f(c"glowing", q.glowing)
+    p.f(c"cut", v.cut)
+    p.f2(c"born", v.born.0, v.born.1)
+    p.v4s(c"stains", v.stains.view_of())
+    Gl.elements(TRIS, d.turned, WHOLES, 0u64)
+    Gl.depth_mask(1u8)
+    Gl.cull_face(0x0405u32)
+}

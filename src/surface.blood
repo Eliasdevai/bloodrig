@@ -262,6 +262,31 @@ priv fn smaller(mut out: Vec<V3>) {
     }
 }
 
+/// All materials under each other for a graphics chip, from cloth to slime: how high, how light and how shiny each point is, and how much of a crack.
+pub fn material_sheet() -> Vec<u8> needs { std.tasks.Tasks } {
+    let ids = [i.to_u32() for i in 1u64..FEELS.len()]
+    let all = std.tasks.par_map(ids.view_of(), { made =>
+        let px = Vec.with_capacity<u8>((TILE * TILE * 4i32).to_u64())
+        for b in 0i32..BANDS { for p in band_of(made, b) { for x in [p.x, p.y, p.z, 1.0f32] { px.push((clamp01(x) * 255.0).to_u8()) } } }
+        let n = (TILE * TILE).to_u64()
+        let many_ = Vec.filled<u32>(256u64, 0u32)
+        for i in 0u64..n { many_[px[i * 4u64].to_u64()] += 1u32 }
+        let sum: u32 = 0u32
+        let low: f32 = -1.0
+        let high: f32 = -1.0
+        for i in 0u64..256u64 {
+            sum += many_[i]
+            if low < 0.0 && sum >= 3277u32 { low = i.to_f32() }
+            if high < 0.0 && sum >= 11797u32 { high = i.to_f32() }
+        }
+        for i in 0u64..n { px[i * 4u64 + 3u64] = (255.0 * (1.0 - smoothstep((px[i * 4u64].to_f32() - low) / std.f32.max(5.0, high - low)))).to_u8() }
+        px
+    })
+    let out = Vec.with_capacity<u8>(all.len() * (TILE * TILE * 4i32).to_u64())
+    for a in all { for x in a { out.push(x) } }
+    out
+}
+
 priv fn any_crack(m: CharMesh) -> bool {
     if m.all_over.crack_glow >= 0.0 { return true }
     for f in m.finish { if f.crack_glow >= 0.0 { return true } }

@@ -1,0 +1,1048 @@
+/// A figure that somebody plays. Instead of showing one finished movement after another, its pose is made anew for every picture: steps as
+/// long as its own legs make them, a blow from the waist up while the legs go on, weight in every start, turn and stop, each movement out of
+/// the one before, and cloth that swings with what really happens. What strikes is followed through the air, so a blow lands when it touches.
+namespace bloodrig
+
+/// What somebody wants of it, for one picture.
+@derive(Copy)
+pub struct Steer {
+    /// which way, in the world, and how much, from 0 to 1
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub run: bool = false
+}
+
+/// Somebody it goes for: where, how thick and how tall (0 = whatever).
+@derive(Copy)
+pub struct Mark {
+    pub x: f32
+    pub z: f32
+    pub wide: f32 = 0.0
+    pub high: f32 = 0.0
+}
+
+/// What it told since the last picture.
+@derive(Copy, Eq)
+pub enum Told { Step, Swing, Loose, Over }
+
+/// A foot that stands stays where it stands.
+@derive(Copy)
+struct Foot {
+    leg: Leg
+    /// how high its bone is when it stands
+    low: f32
+    held: bool = false
+    at: V3
+    /// how far it still is from where the movement wants it, and how high it is taken over that
+    off: V3
+    lift: f32 = 0.0
+    last: V3
+}
+
+/// How a whole body goes along with a blow: it turns against it first and then with it, round this axis.
+@derive(Copy)
+struct Drive {
+    from: f32
+    to: f32
+    end: f32
+    round: V3
+}
+
+/// Where a breath or a bolt comes out, seen from its bone.
+@derive(Copy)
+struct Muzzle {
+    bone: u64
+    at: V3
+    /// it opens its mouth for it, widest at this moment of `cast`
+    neck: Option<Neck>
+    gape: f32
+}
+
+pub struct Live {
+    pub c: Character
+    clips: Vec<BakedClip>
+    walk: Pace
+    dash: Pace
+    blows: Vec<Blow>
+    pub x: f32
+    pub z: f32
+    pub yaw: f32
+    pub speed: f32
+    /// thrown by a blow
+    push: V3
+    round: f32
+    time: f32
+    turning: f32
+    /// how it leans: ahead and to its left
+    lean: V2
+    /// what it does, how far in seconds of that movement, and how fast
+    act: str
+    at: f32
+    ended: bool
+    /// whom it goes for, and how close to come
+    aim: Option<Mark>
+    hurt: f32
+    // a movement flows out of what was there: how each bone stood off when it began, which fades
+    shown: PoseFrame
+    off: Vec<Quat>
+    off_hips: V3
+    fade: f32
+    flow: Flow
+    steps: Vec<Foot>
+    /// the same figure with half bones, for whoever draws it
+    pub fine: Character
+    halves: Vec<Half>
+    /// the middle of the string of its bow: the last bone of `fine`, and where it lies, seen from the hand with the bow
+    string: Option<V3>
+    pulled: V3
+    /// how far it still has to fall over when it dies: some movements only sink a little
+    topple: f32
+    drives: Vec<Drive>
+    muzzle: Muzzle
+    /// it breathes at somebody: how much longer, and how far its head is turned there
+    breath: f32
+    bent: f32
+    target: V3
+    /// a blow goes through a body: how far it gives way ahead and to its left, and how fast
+    jolt: V2
+    jolts: V2
+    edge: Option<(V3, V3)>
+    swept: Vec<(V3, V3)>
+    pub told: Vec<Told>
+}
+
+pub fn Live.new(move c: Character) -> Live needs { std.tasks.Tasks } {
+    let clips = bake_all_clips(c)
+    let walk = Pace { clip: "walk", seconds: 1.0, stride: c.skel.total_h, ahead: 0.0 }
+    let dash = Pace { clip: "run", seconds: 0.7, stride: c.skel.total_h * 1.5, ahead: 0.0 }
+    let blows: Vec<Blow> = []
+    for b in clips {
+        if b.name == "walk" { walk = pace_of(c, b) } else if b.name == "run" { dash = pace_of(c, b) } else if !loops_in(c, b.name) { blows.push(blow_of(c, b)) }
+    }
+    if c.natural is .Some(q) {
+        let (stride, seconds) = run_pace(q.gait)
+        walk = Pace { clip: "walk", seconds: q.gait.seconds, stride: q.gait.stride, ahead: 0.0 }
+        dash = Pace { clip: "run", seconds, stride, ahead: 0.0 }
+    }
+    let (fine, halves) = with_halves(c)
+    let first = clips[0].frames[0].clone()
+    let flow = Flow.new(c, first)
+    let n = c.skel.bones.len()
+    let steps: Vec<Foot> = []
+    for l in legs_of(c) {
+        let b = c.skel.bones
+        if b[l.knee].parent != l.hip.to_i64() || b[l.foot].parent != l.knee.to_i64() || b[l.hip].parent < 0 { continue }
+        let low: f32 = 1.0e9
+        for q in clips { if is_in(q.name, "idle|walk") { for f in q.frames { low = std.f32.min(low, world_of(c.skel, f)[l.foot].c3.y) } } }
+        steps.push(Foot { leg: l, low, at: v3_zero(), off: v3_zero(), last: v3_zero() })
+    }
+    let topple: f32 = 0.0
+    if c.being is .Monster(p) { for b in clips { if b.name == "die" {
+        if p.hover <= 0.0 && highest(c, b.frames[b.frames.len() - 1u64]) > 0.62 * highest(c, first) { topple = if p.legs.len() > 4u64 { 2.9 } else { 1.45 } }
+    } } }
+    let string: Option<V3> = if c.being is .Person { spec, .. } { if spec.look.weapon_r == "bow" { strings(mut fine) } else { .None } } else { .None }
+    let out = Live {
+        string, pulled: v3_zero(), fine, halves
+        drives: [drive_of(c, b, clips) for b in blows], muzzle: muzzle_of(c, clips), breath: 0.0, bent: 0.0, target: v3_zero(), jolt: v2(0.0, 0.0), jolts: v2(0.0, 0.0)
+        topple, c, clips, walk, dash, blows, x: 0.0, z: 0.0, yaw: 0.0, speed: 0.0, push: v3_zero(), round: 0.0, time: 0.0, turning: 0.0, lean: v2(0.0, 0.0), act: "", at: 0.0, ended: false, aim: .None, hurt: 0.0
+        shown: first, off: Vec.filled<Quat>(n, q_id()), off_hips: v3_zero(), fade: 1.0, flow, steps, edge: .None, swept: [], told: []
+    }
+    rehearses(mut out)
+    out
+}
+
+/// A blow goes from one place to another in an arc round the chest: a body that means it turns round the same axis.
+priv fn drive_of(c: Character, b: Blow, clips: [BakedClip]) -> Drive {
+    let out = Drive { from: b.from, to: b.to, end: b.to + 0.4, round: v3(0.30, 0.55, 0.0) }
+    if c.being is .Monster(_) { return out }
+    for q in clips { if q.name == b.clip {
+        let n = q.frames.len()
+        out.end = (n - 1u64).to_f32() / ANIM_FPS
+        let w0 = world_of(c.skel, q.frames[std.num.min(n - 1u64, std.f32.floor(b.from * ANIM_FPS).to_u64())])
+        let w1 = world_of(c.skel, q.frames[std.num.min(n - 1u64, std.f32.ceil(b.to * ANIM_FPS).to_u64())])
+        let p = v3_sub(m4_pt(w0[b.bone], b.tip), w0[B_CHEST].c3)
+        let r = v3_sub(m4_pt(w1[b.bone], b.tip), w1[B_CHEST].c3)
+        let over = v3_cross(p, r)
+        let wide = v3_len(over) / std.f32.max(1.0e-4, v3_len(p) * v3_len(r))
+        // a thrust has no arc: there the shoulder goes ahead
+        if wide > 0.45 && !b.far {
+            let u = v3_norm(over)
+            // never leaning back into a blow, and never far over sideways
+            out.round = v3(std.f32.max(0.25, u.x), u.y, u.z * 0.45)
+            out.round = v3_norm(out.round)
+        }
+    } }
+    out
+}
+
+/// -1 with everything drawn back, 1 when the blow has gone through, and quietly back to 0. Hips are early, the chest follows: `late`.
+priv fn coil(d: Drive, at: f32, late: f32) -> f32 {
+    let t = at - late
+    let back = std.f32.max(0.05, d.from - 0.03)
+    let through = d.to + 0.02
+    if t <= 0.0 { return 0.0 }
+    if t < back { return -smoothstep(t / back) }
+    if t < through { return -1.0 + 2.0 * smoothstep((t - back) / std.f32.max(0.02, through - back)) }
+    1.0 - smoothstep((t - through) / std.f32.max(0.1, d.end - through))
+}
+
+/// The blow through the whole body. The feet stay, so the knees give.
+priv fn puts_weight(s: Live, d: Drive, mut pose: PoseFrame) {
+    let h = s.c.skel.total_h
+    let early = coil(d, s.at, -0.05)
+    let then = coil(d, s.at, 0.0)
+    let before = world_of(s.c.skel, pose)
+    let hips = q_axis_angle(d.round, 0.24 * std.f32.max(-0.75, early))
+    let chest = q_axis_angle(d.round, 0.52 * std.f32.max(-0.75, then))
+    pose.rots[B_HIPS] = q_norm(q_mul(hips, pose.rots[B_HIPS]))
+    pose.rots[B_SPINE] = q_norm(q_mul(q_mul(q_inv(hips), chest), pose.rots[B_SPINE]))
+    // the eyes stay with whom it strikes
+    let neck = turned_at(s.c.skel, pose, B_CHEST)
+    let calm = q_nlerp(q_id(), q_align(q_id(), q_inv(chest)), 0.75)
+    pose.rots[B_HEAD] = q_norm(q_mul(q_mul(q_mul(q_inv(neck), calm), neck), pose.rots[B_HEAD]))
+    pose.hips = v3_add(pose.hips, v3(0.0, -h * (0.018 + 0.030 * std.f32.max(0.0, early)) * std.f32.min(1.0, std.f32.abs(early) * 1.5), h * 0.065 * early))
+    keeps_feet(s, before, mut pose)
+}
+
+/// Every blow once with the whole body, to know where it really lands: how far ahead, how high and how far to the side.
+priv fn rehearses(mut s: Live) {
+    let person = s.c.being is .Person { .. }
+    let h = s.c.skel.total_h
+    for i in 0u64..s.blows.len() {
+        let b = s.blows[i].clone()
+        if b.far || is_in(b.clip, "hit|die|cheer") { continue }
+        s.act = b.clip.clone()
+        let long = std.f32.max(0.01, seconds_of(s, b.clip))
+        let spots: Vec<(f32, V3)> = []
+        let most: f32 = 0.01
+        for k in 0i32..=16 {
+            s.at = lerp(b.from, b.to + 0.04, k.to_f32() / 16.0)
+            let pose = clip_at(s, b.clip, s.at / long)
+            if person { puts_weight(s, s.drives[i], mut pose) }
+            let p = m4_pt(world_of(s.c.skel, pose)[b.bone], b.tip)
+            most = std.f32.max(most, p.z)
+            spots.push((s.at, p))
+        }
+        let best: f32 = -1.0e9
+        for (t, p) in spots {
+            let score = p.z / most - std.f32.abs(p.y - 0.5 * h) / h * 0.9 - std.f32.abs(p.x) / most * 0.3
+            if score > best {
+                best = score
+                s.blows[i].at = t
+                s.blows[i].reach = std.f32.max(0.05 * h, p.z)
+                s.blows[i].side = p.x
+                s.blows[i].high = p.y
+            }
+        }
+    }
+    s.act = ""
+    s.at = 0.0
+}
+
+/// What it holds does not go into the floor: then the back stays a little straighter.
+priv fn above_floor(s: Live, b: Blow, mut pose: PoseFrame) {
+    for _k in 0i32..2i32 {
+        let world = world_of(s.c.skel, pose)
+        let tip = m4_pt(world[b.bone], b.tip)
+        let root = world[B_SPINE].c3
+        let deep = 0.02 * s.c.skel.total_h - tip.y
+        let far = v3_sub(tip, root)
+        let flat = std.f32.sqrt(far.x * far.x + far.z * far.z)
+        if deep <= 0.0 || flat < 0.2 * s.c.skel.total_h { return }
+        let axis = v3(-far.z / flat, 0.0, far.x / flat)
+        let over = turned_at(s.c.skel, pose, B_HIPS)
+        pose.rots[B_SPINE] = q_norm(q_mul(q_mul(q_mul(q_inv(over), q_axis_angle(axis, std.f32.min(0.6, deep / flat))), over), pose.rots[B_SPINE]))
+    }
+}
+
+priv fn keeps_feet(s: Live, before: [Mat4], mut pose: PoseFrame) { for f in s.steps { bend_to(s.c.skel, f.leg, before[f.leg.foot].c3, mut pose) } }
+
+priv fn muzzle_of(c: Character, clips: [BakedClip]) -> Muzzle {
+    match c.being {
+        .Person { spec, .. } => {
+            let bone = if spec.look.weapon_r == "none" { B_HAND_R } else { B_HANDSLOT_R }
+            Muzzle { bone, at: if spec.look.weapon_r == "bow" { v3_zero() } else { furthest(c, bone) }, neck: .None, gape: 0.0 }
+        }
+        .Monster(p) => {
+            if p.necks.len() == 0u64 { return Muzzle { bone: c.skel.hand, at: v3_zero(), neck: .None, gape: 0.0 } }
+            // the one with a jaw: a long neck may be written down apart from the head on it
+            let n = p.necks[0]
+            for q in p.necks { if q.jaw != q.head && n.jaw == n.head { n = q } }
+            // a neck may carry a skull of its own: the bone that the jaw hangs on
+            let skull = if n.jaw != n.head && c.skel.bones[n.jaw].parent >= 0 { c.skel.bones[n.jaw].parent.to_u64() } else { n.head }
+            // the tip of the snout: what of head and jaws is furthest ahead, near the middle
+            let front = v3(0.0, 0.0, -1.0e9)
+            let middle = c.skel.bind_world[skull].c3.x
+            for v in c.mesh.verts {
+                let j = v.j0.to_u64()
+                if j != n.jaw && j != skull || v.w0 < 0.5 || v.loose > 0u16 || std.f32.abs(v.pos.x - middle) > 0.05 * c.skel.total_h { continue }
+                if v.pos.z > front.z { front = v.pos }
+            }
+            if front.z < -1.0e8 { front = c.skel.bind_world[skull].c3 }
+            let gape: f32 = 0.0
+            let wide: f32 = 0.0
+            for q in clips { if q.name == "cast" { for k in 0u64..q.frames.len() {
+                let a = 1.0 - std.f32.abs(q.frames[k].rots[n.jaw].w)
+                if a > wide {
+                    wide = a
+                    gape = k.to_f32() / ANIM_FPS
+                }
+            } } }
+            Muzzle { bone: skull, at: m4_pt(c.skel.inv_bind[skull], v3(front.x, front.y - 0.012 * c.skel.total_h, front.z)), neck: .Some(Neck { base: if n.base == n.head && c.skel.bones[skull].parent > 1 { c.skel.bones[skull].parent.to_u64() } else { n.base }, head: skull, jaw: n.jaw, phase: n.phase }), gape }
+        }
+    }
+}
+
+priv fn furthest(c: Character, bone: u64) -> V3 {
+    let out = v3_zero()
+    for v in c.mesh.verts { if v.j0.to_u64() == bone && v.loose == 0u16 {
+        let p = m4_pt(c.skel.inv_bind[bone], v.pos)
+        if v3_len(p) > v3_len(out) { out = p }
+    } }
+    out
+}
+
+/// Where its breath or bolt leaves it and which way, in the world.
+pub fn Live.mouth(s: Live) -> (V3, V3) {
+    let m = world_of(s.c.skel, s.shown)[s.muzzle.bone]
+    let p = m4_pt(m, s.muzzle.at)
+    let ahead = if s.muzzle.neck.is_some() { m4_vec(m, m4_vec(s.c.skel.inv_bind[s.muzzle.bone], v3(0.0, 0.0, 1.0))) } else { v3(0.0, 0.0, 1.0) }
+    let a = s.in_world(p)
+    // an arrow points from the hand on the string to the hand on the bow
+    if s.c.being is .Person { spec, .. } { if spec.look.weapon_r == "bow" {
+        let d = v3_sub(a, s.in_world(world_of(s.c.skel, s.shown)[B_HAND_L].c3))
+        return (a, if v3_len(d) > 1.0e-3 { d } else { v3(std.f32.sin(s.yaw), 0.0, std.f32.cos(s.yaw)) })
+    } }
+    (a, v3_norm(v3_sub(s.in_world(v3_add(p, ahead)), a)))
+}
+
+pub fn Live.breathes(s: Live) -> bool { s.breath > 0.0 && s.bent > 0.6 }
+
+/// Breathes at a place for so many seconds, with its mouth open and its head turned there. Only who has a mouth.
+pub fn Live.breathe(mut s: Live, at: V3, seconds: f32) -> bool {
+    if s.muzzle.neck.is_none() || s.act == "die" || s.breath > 0.0 { return false }
+    if !s.does("cast", .Some(Mark { x: at.x, z: at.z })) { return false }
+    s.breath = seconds
+    s.target = at
+    true
+}
+
+/// The head of who breathes, turned so that it comes out towards whom it is for.
+priv fn aims(s: Live, n: Neck, mut pose: PoseFrame) {
+    for (bone, k) in [(n.base, 0.55f32), (n.head, 1.0f32)] {
+        let world = world_of(s.c.skel, pose)
+        let m = world[s.muzzle.bone]
+        let ahead = m4_vec(m, m4_vec(s.c.skel.inv_bind[s.muzzle.bone], v3(0.0, 0.0, 1.0)))
+        let way = v3_sub(from_world(s, s.target), m4_pt(m, s.muzzle.at))
+        if v3_len(way) < 1.0e-3 || s.c.skel.bones[bone].parent < 0 { continue }
+        // it trembles, and goes a little from side to side
+        let sweep = q_axis_angle(v3(0.0, 1.0, 0.0), 0.10 * std.f32.sin(s.time * 5.0) + 0.012 * std.f32.sin(s.time * 47.0))
+        let by = q_nlerp(q_id(), q_align(q_id(), q_arc(v3_norm(ahead), q_rot(sweep, v3_norm(way)))), k * smoothstep(s.bent))
+        let over = turned_at(s.c.skel, pose, s.c.skel.bones[bone].parent.to_u64())
+        pose.rots[bone] = q_norm(q_mul(q_mul(q_mul(q_inv(over), by), over), pose.rots[bone]))
+    }
+}
+
+priv fn highest(c: Character, pose: PoseFrame) -> f32 {
+    let skin = skin_of(c.skel, pose)
+    let high: f32 = 0.0
+    for v in c.mesh.verts { if v.loose == 0u16 { high = std.f32.max(high, m4_pt(skin[v.j0.to_u64()], v.pos).y) } }
+    high - lowest_point(c.mesh, skin.view_of())
+}
+
+priv fn clip_at(s: Live, name: str, u: f32) -> PoseFrame {
+    let i = 0u64
+    for k in 0u64..s.clips.len() { if s.clips[k].name == name { i = k } }
+    let n = s.clips[i].frames.len()
+    let x = clamp01(u) * (n - 1u64).to_f32()
+    let a = std.num.min(x.to_u64(), n - 1u64)
+    let b = std.num.min(a + 1u64, n - 1u64)
+    mixed_pose(s.clips[i].frames[a], s.clips[i].frames[b], x - a.to_f32())
+}
+
+pub fn mixed_pose(a: PoseFrame, b: PoseFrame, t: f32) -> PoseFrame {
+    if t <= 0.0 { return a.clone() }
+    PoseFrame {
+        rots: [q_nlerp(a.rots[i], q_align(a.rots[i], b.rots[i]), t) for i in 0u64..a.rots.len()], hips: v3_lerp(a.hips, b.hips, t)
+        scales: if a.scales.len() == b.scales.len() { [v3_lerp(a.scales[i], b.scales[i], t) for i in 0u64..a.scales.len()] } else if t > 0.5 { b.scales.clone() } else { a.scales.clone() }
+    }
+}
+
+priv fn seconds_of(s: Live, name: str) -> f32 {
+    for b in s.clips { if b.name == name { return (b.frames.len() - 1u64).to_f32() / ANIM_FPS } }
+    0.0
+}
+
+priv fn blow_named(s: Live, name: str) -> Option<Blow> {
+    for b in s.blows { if b.clip == name { return .Some(b.clone()) } }
+    .None
+}
+
+pub fn Live.facts(s: Live) -> str { facts_of(s.c, [s.walk.clone(), s.dash.clone()], s.blows.view_of()) }
+
+pub fn Live.busy(s: Live) -> bool { !s.act.is_empty() }
+
+/// Somewhere else, for whoever keeps it out of walls and other bodies. Its feet follow by themselves.
+pub fn Live.stands_at(mut s: Live, x: f32, z: f32) {
+    s.x = x
+    s.z = z
+}
+
+pub fn Live.looks(mut s: Live, yaw: f32) { s.yaw = yaw }
+
+/// Begins a movement. Somebody it goes for, `aim`, is turned to and stepped up to, if that is not too far.
+pub fn Live.does(mut s: Live, name: str, aim: Option<Mark>) -> bool {
+    if s.act == "die" { return false }
+    // a blow can follow on the last one as soon as that has landed
+    if s.act == name && blow_named(s, name) is .Some(b) { if s.at < b.to { return false } }
+    if seconds_of(s, name) <= 0.0 { return false }
+    s.act = name.clone()
+    s.at = 0.0
+    s.ended = false
+    s.edge = .None
+    s.aim = aim
+    begins(mut s)
+    true
+}
+
+/// Back to life, where it stands.
+pub fn Live.rises(mut s: Live) {
+    s.act = ""
+    s.hurt = 0.0
+    begins(mut s)
+}
+
+/// It was hit from a side, in the world, and how hard, from 0 to 1.
+pub fn Live.struck(mut s: Live, x: f32, z: f32, hard: f32, dead: bool) {
+    let l = std.f32.max(1.0e-4, std.f32.sqrt(x * x + z * z))
+    let k = (1.4 + 2.6 * hard) * std.f32.sqrt(s.c.skel.total_h / 1.75) * 1.4
+    s.push = v3(x / l * k, 0.0, z / l * k)
+    let ax = (x * std.f32.cos(s.yaw) - z * std.f32.sin(s.yaw)) / l
+    let az = (x * std.f32.sin(s.yaw) + z * std.f32.cos(s.yaw)) / l
+    let hits = 3.0 + 6.0 * hard
+    s.jolts = v2(s.jolts.x + az * hits, s.jolts.y - ax * hits)
+    if s.act == "die" { return }
+    // who is in the middle of a blow is only shaken by a small one
+    if dead || hard > 0.5 || s.act.is_empty() || s.act == "hit" {
+        s.act = if dead { "die" } else { "hit" }
+        s.at = 0.0
+        s.ended = false
+        s.aim = .None
+        s.edge = .None
+        begins(mut s)
+    }
+    s.hurt = 1.0
+}
+
+/// From here on another pose is wanted: what is on the screen stays, and flows over.
+priv fn begins(mut s: Live) {
+    let (want, _up) = wanted(s)
+    for i in 0u64..s.off.len() { s.off[i] = q_norm(q_mul(s.shown.rots[i], q_inv(q_align(s.shown.rots[i], want.rots[i])))) }
+    s.off_hips = v3_sub(s.shown.hips, want.hips)
+    s.fade = 0.0
+}
+
+/// A player waits no longer than this for a blow to land; the blow itself is as fast as it was made.
+const PATIENCE: f32 = 0.34
+
+priv fn haste(s: Live) -> f32 {
+    if blow_named(s, s.act) is .Some(b) {
+        if s.string.is_some() && b.far { return if s.at < b.at { b.at / DRAWS } else { std.f32.max(0.1, seconds_of(s, s.act) - b.at) / LOWERS } }
+        if b.far || s.act == "hit" || s.act == "die" { return if s.at < b.at && !is_in(s.act, "hit|die|cheer") { std.f32.max(1.0, b.at / 0.40) } else { 1.0 } }
+        // the way up quickly, the blow as it is, and not too long over the way back
+        let up = std.f32.max(0.0, b.from)
+        let blow = std.f32.max(0.02, b.at - up)
+        // drawn back quickly, a breath of waiting at the top, and then all at once
+        if s.at < up { return std.f32.max(1.0, up / std.f32.max(0.08, PATIENCE - blow)) * (1.45 - 0.95 * s.at / up) }
+        if s.at > b.to { return 1.25 }
+    }
+    1.0
+}
+
+/// The pose without what flows over, and how much of it is a movement of the upper half alone.
+priv fn wanted(s: Live) -> (PoseFrame, f32) {
+    let slow = s.walk.stride / s.walk.seconds
+    let fast = s.dash.stride / s.dash.seconds
+    let idle = clip_at(s, "idle", frac(s.time / std.f32.max(0.1, seconds_of(s, "idle"))))
+    let go = smoothstep(s.speed / (slow * 0.75))
+    let pose = idle.clone()
+    if go > 0.0 {
+        let w = smoothstep((s.speed - slow * 1.05) / std.f32.max(0.01, fast * 0.85 - slow * 1.05))
+        let steps = clip_at(s, "walk", frac(s.round + s.walk.ahead))
+        if w > 0.0 { steps = mixed_pose(steps, clip_at(s, "run", frac(s.round + s.dash.ahead)), w) }
+        pose = mixed_pose(pose, steps, go)
+    }
+    if s.act.is_empty() { return (pose, 0.0) }
+    let long = std.f32.max(0.01, seconds_of(s, s.act))
+    let act = clip_at(s, s.act, s.at / long)
+    if s.string.is_some() { if blow_named(s, s.act) is .Some(b) { if b.far { act = shoots(s, b, long, idle) } } }
+    let archer = if s.c.being is .Person { spec, .. } { spec.look.weapon_r == "bow" } else { true }
+    // who draws a bow stands still for it
+    if !archer && !is_in(s.act, "die|hit|cheer") { for i in 0u64..s.blows.len() { if s.blows[i].clip == s.act { puts_weight(s, s.drives[i], mut act) } } }
+    // while it goes, only from the waist up; whoever is hit or falls does so with everything
+    let legs = if is_in(s.act, "die|hit") { 0.0 } else { go }
+    if legs <= 0.0 { return (act, 0.0) }
+    (waist(s.c, act, pose, legs), legs)
+}
+
+/// How long an arrow is, of the height of who shoots it.
+const ARROW: f32 = 0.42
+
+/// The middle of the string gets a bone of its own, so that a hand can pull it.
+priv fn strings(mut c: Character) -> Option<V3> {
+    let bone = c.skel.bones.len()
+    let mid = v3_zero()
+    let many: f32 = 0.0
+    let inv = c.skel.inv_bind[B_HANDSLOT_R]
+    for i in 0u64..c.mesh.verts.len() {
+        let v = c.mesh.verts[i]
+        if v.j0.to_u64() != B_HANDSLOT_R || std.f32.floor(v.u * PAL_COUNT.to_f32()).to_u32() != PAL_WHITE { continue }
+        let p = m4_pt(inv, v.pos)
+        // between its two ends lies one ring of points
+        if std.f32.abs(p.y) > 0.05 * c.skel.total_h { continue }
+        c.mesh.verts[i].j0 = bone.to_u16()
+        mid = v3_add(mid, p)
+        many += 1.0
+    }
+    if many < 1.0 { return .None }
+    c.skel.bones.push(Bone { name: "string", parent: B_HANDSLOT_R.to_i64(), rest_t: v3_zero(), rest_r: q_id() })
+    c.skel.bind_world.push(c.skel.bind_world[B_HANDSLOT_R])
+    c.skel.inv_bind.push(c.skel.inv_bind[B_HANDSLOT_R])
+    // and an arrow on a bone of its own, made where the world begins, along Z from its notch
+    let l = ARROW * c.skel.total_h
+    let w = 0.008 * c.skel.total_h
+    let j = bone + 1u64
+    c.skel.bones.push(Bone { name: "arrow", parent: -1i64, rest_t: v3_zero(), rest_r: q_id() })
+    c.skel.bind_world.push(m4_id())
+    c.skel.inv_bind.push(m4_id())
+    let p = part()
+    add_tube(mut p, [v3_zero(), v3(0.0, 0.0, 0.5 * l), v3(0.0, 0.0, 0.93 * l)], [w, w, w], 7, 1.0)
+    emit_at(mut c.mesh, p, m4_id(), PAL_WOOD, j, 45.0)
+    p = part()
+    add_tube(mut p, [v3(0.0, 0.0, 0.88 * l), v3(0.0, 0.0, 0.90 * l), v3(0.0, 0.0, l)], [0.3 * w, 2.3 * w, 0.1 * w], 4, 1.0)
+    emit_at(mut c.mesh, p, m4_id(), PAL_METAL, j, 30.0)
+    p = part()
+    for k in 0i32..3i32 {
+        let a = k.to_f32() * TAU / 3.0
+        add_box(mut p, v3(std.f32.cos(a) * 2.2 * w, std.f32.sin(a) * 2.2 * w, 0.11 * l), if k == 0i32 { 1.9 * w } else { 1.1 * w }, if k == 0i32 { 0.25 * w } else { 1.6 * w }, 0.075 * l, 0.1 * w)
+    }
+    emit_at(mut c.mesh, p, m4_id(), PAL_WHITE, j, 30.0)
+    .Some(v3_mul(mid, 1.0 / many))
+}
+
+pub fn Live.arms_sunk(s: Live) -> f32 {
+    let .Some(n) = s.c.natural else { return 0.0 }
+    std.f32.max(if n.full[0] && !n.carried[0] { 0.0 } else { arm_sunk(n.aware, s.c, true, s.shown) }, if n.full[1] && !n.carried[1] { 0.0 } else { arm_sunk(n.aware, s.c, false, s.shown) })
+}
+
+/// How long an archer takes until the arrow leaves, and after that.
+const DRAWS: f32 = 0.62
+const LOWERS: f32 = 0.42
+
+/// An archer: side on, the bow out at arm's length, an arrow from the hip onto the string, back with it, and away. `idle` is how he stands.
+priv fn shoots(s: Live, b: Blow, long: f32, idle: PoseFrame) -> PoseFrame {
+    let t = std.f32.min(1.0, s.at / std.f32.max(0.01, b.at))
+    let r = clamp01((s.at - b.at) / std.f32.max(0.01, long - b.at))
+    let pose = idle.clone()
+    let up = v3(0.0, 1.0, 0.0)
+    let h = s.c.skel.total_h
+    let back = 1.0 - smoothstep((r - 0.35) / 0.65)
+    // he turns his side to whom he shoots at, the feet stay
+    let side = smoothstep(t / 0.40) * back
+    let feet = world_of(s.c.skel, pose)
+    let hips = q_axis_angle(up, 0.45 * side)
+    let chest = q_mul(q_axis_angle(up, 0.95 * side), turned_at(s.c.skel, idle, B_SPINE))
+    let head = turned_at(s.c.skel, idle, B_HEAD)
+    pose.rots[B_HIPS] = q_norm(q_mul(hips, pose.rots[B_HIPS]))
+    pose.rots[B_SPINE] = q_norm(q_mul(q_inv(pose.rots[B_HIPS]), chest))
+    keeps_feet(s, feet, mut pose)
+    pose.rots[B_HEAD] = q_norm(q_mul(q_inv(turned_at(s.c.skel, pose, B_CHEST)), head))
+    // the arm with the bow goes out straight, the bow upright as it was made for this
+    let out = smoothstep((t - 0.06) / 0.42) * back
+    let full = clip_at(s, s.act, b.at / long)
+    let bow = turned_at(s.c.skel, full, B_HAND_R)
+    let now = turned_at(s.c.skel, pose, B_HAND_R)
+    for (bone, end) in [(B_UPPERARM_R, B_LOWERARM_R), (B_LOWERARM_R, B_WRIST_R)] {
+        let w = world_of(s.c.skel, pose)
+        let by = q_nlerp(q_id(), q_align(q_id(), q_arc(v3_sub(w[end].c3, w[bone].c3), v3(0.03, 0.02, 1.0))), out)
+        let over = turned_at(s.c.skel, pose, s.c.skel.bones[bone].parent.to_u64())
+        pose.rots[bone] = q_norm(q_mul(q_mul(q_mul(q_inv(over), by), over), pose.rots[bone]))
+    }
+    pose.rots[B_HAND_R] = q_norm(q_mul(q_inv(turned_at(s.c.skel, pose, B_WRIST_R)), q_nlerp(now, q_align(now, bow), out)))
+    // the other hand: to the hip for an arrow, with it to the string, back along the arrow, and open
+    let w = world_of(s.c.skel, pose)
+    let grip = w[B_HANDSLOT_R].c3
+    let rest = m4_pt(w[B_HANDSLOT_R], s.string ?? v3_zero())
+    let start = w[B_HAND_L].c3
+    let quiver = v3_add(w[B_HIPS].c3, q_rot(hips, v3((if s.c.natural is .Some(n) { n.aware.wide_at(B_HIPS) } else { 0.1 * h }) * 1.05, -0.02 * h, -0.06 * h)))
+    let line = v3_norm(v3_sub(grip, rest))
+    let shoulder = w[B_UPPERARM_L].c3
+    let arm = v3_len(v3_sub(w[B_LOWERARM_L].c3, shoulder)) + v3_len(v3_sub(w[B_WRIST_L].c3, w[B_LOWERARM_L].c3))
+    let drawn = v3_sub(rest, v3_mul(line, std.f32.max(0.10 * h, std.f32.min(0.85 * arm, v3_dot(v3_sub(rest, shoulder), line) - 0.02 * h))))
+    let goal = v3_lerp(start, quiver, smoothstep(t / 0.24))
+    if t > 0.24 { goal = v3_lerp(quiver, rest, smoothstep((t - 0.24) / 0.26)) }
+    if t > 0.50 { goal = v3_lerp(rest, drawn, smoothstep((t - 0.50) / 0.38)) }
+    if r > 0.0 { goal = v3_lerp(v3_sub(drawn, v3_mul(line, 0.07 * h * smoothstep(r / 0.15))), start, smoothstep((r - 0.25) / 0.75)) }
+    bend_to(s.c.skel, Leg { hip: B_UPPERARM_L, knee: B_LOWERARM_L, foot: B_WRIST_L, phase: 0.0, front: false, bend: v3(0.9, 0.15, -0.4) }, v3_sub(goal, v3_mul(line, v3_len(v3_sub(w[B_HAND_L].c3, w[B_WRIST_L].c3)))), mut pose)
+    pose
+}
+
+/// From the hip to the string and back with it there is an arrow in his hand.
+pub fn Live.nocked(s: Live) -> bool {
+    if s.string.is_none() { return false }
+    if blow_named(s, s.act) is .Some(b) { return b.far && s.at > b.at * 0.22 && s.at < b.at }
+    false
+}
+
+/// The upper half of one and the legs of the other, `k` of them. The chest looks where it looked before, whatever the hips do.
+priv fn waist(c: Character, up: PoseFrame, down: PoseFrame, k: f32) -> PoseFrame {
+    let out = up.clone()
+    match c.being {
+        .Person { spec, extra } => {
+            let hips = q_nlerp(up.rots[B_HIPS], q_align(up.rots[B_HIPS], down.rots[B_HIPS]), k)
+            out.rots[B_SPINE] = q_norm(q_mul(q_inv(hips), q_mul(up.rots[B_HIPS], up.rots[B_SPINE])))
+            out.rots[B_HIPS] = hips
+            for i in B_UPPERLEG_L..CORE_BONE_COUNT { out.rots[i] = q_nlerp(up.rots[i], q_align(up.rots[i], down.rots[i]), k) }
+            if spec.look.lower != "legs" { for l in extra.legs { legs_over(c, l, up, down, k, mut out) } }
+            out.hips = v3_lerp(up.hips, down.hips, k)
+        }
+        .Monster(p) => {
+            for l in p.legs { legs_over(c, l, up, down, k, mut out) }
+            out.hips = v3_lerp(up.hips, down.hips, k * 0.85)
+        }
+    }
+    out
+}
+
+priv fn legs_over(_c: Character, l: Leg, up: PoseFrame, down: PoseFrame, k: f32, mut out: PoseFrame) {
+    for i in [l.hip, l.knee, l.foot] { out.rots[i] = q_nlerp(up.rots[i], q_align(up.rots[i], down.rots[i]), k) }
+}
+
+/// The shorter way round, in radians.
+priv fn way_to(from: f32, to: f32) -> f32 {
+    let d = to - from
+    d - std.f32.floor(d / TAU + 0.5) * TAU
+}
+
+/// One picture further.
+pub fn Live.tick(mut s: Live, w: Steer, dt_raw: f32) {
+    let dt = std.f32.max(0.0, std.f32.min(0.05, dt_raw))
+    if dt <= 0.0 { return }
+    s.told.clear()
+    let slow = s.walk.stride / s.walk.seconds
+    let fast = s.dash.stride / s.dash.seconds
+    let much = std.f32.min(1.0, std.f32.sqrt(w.x * w.x + w.z * w.z))
+    let blow = blow_named(s, s.act)
+    let free = s.act.is_empty() || s.act == "cheer"
+    let down = s.act == "die" || s.act == "hit"
+    // ---- which way ----
+    let from = s.yaw
+    let top: f32 = if free { 11.0 } else if down { 0.0 } else { 3.0 }
+    let want = if much > 0.05 { std.f32.atan2(w.x, w.z) } else { s.yaw }
+    let near = 0.0f32
+    if s.aim is .Some(a) {
+        let dx = a.x - s.x
+        let dz = a.z - s.z
+        near = std.f32.sqrt(dx * dx + dz * dz)
+        if blow is .Some(b) { if s.at < b.at {
+            // a claw or a sword from the side: what strikes goes there, not the nose
+            want = std.f32.atan2(dx, dz) - std.f32.max(-0.45, std.f32.min(0.45, std.f32.atan2(b.side, b.reach)))
+            top = 16.0
+        } }
+    }
+    let turn = way_to(s.yaw, want)
+    // a body does not turn at once, and it does not stop turning at once either
+    let wish = std.f32.max(-top, std.f32.min(top, turn * 13.0))
+    s.turning += (wish - s.turning) * (1.0 - std.f32.exp(-dt * 22.0))
+    s.yaw += s.turning * dt
+    // ---- how fast ----
+    let aimed = if w.run { fast } else { slow } * much
+    // whoever has to turn round stops for it
+    aimed = aimed * std.f32.max(0.0, std.f32.cos(std.f32.min(1.5, std.f32.abs(turn) * 0.9)))
+    if !free { aimed = if down { 0.0 } else { std.f32.min(aimed, slow) * 0.85 } }
+    let grip = if aimed > s.speed { fast / 0.34 } else { fast / 0.20 }
+    let was = s.speed
+    s.speed += std.f32.max(-grip * dt, std.f32.min(grip * dt, aimed - s.speed))
+    let sin = std.f32.sin(s.yaw)
+    let cos = std.f32.cos(s.yaw)
+    let gone = s.speed * dt
+    // a step into the blow, as long as it takes to reach
+    if blow is .Some(b) { if s.aim is .Some(a) { if !b.far && s.at < b.at && near < b.reach * 2.4 + a.wide {
+        // and a step back from somebody who stands too close for a long weapon
+        let left = near - a.wide - b.reach * 0.80
+        let close = std.f32.max(-0.5 * b.reach, near - b.reach * 0.72)
+        let all = if left > 0.0 { left } else { std.f32.min(0.0, close) }
+        let part = std.f32.min(1.0, dt / std.f32.max(dt, (b.at - s.at) / haste(s) * 0.8))
+        gone += all * part
+    } } }
+    let px = s.x
+    let pz = s.z
+    s.x += sin * gone + s.push.x * dt
+    s.z += cos * gone + s.push.z * dt
+    s.push = v3_mul(s.push, std.f32.exp(-dt * 7.0))
+    // ---- steps, as long as the way ----
+    let w2 = smoothstep((s.speed - slow * 1.05) / std.f32.max(0.01, fast * 0.85 - slow * 1.05))
+    let long = lerp(s.walk.stride, s.dash.stride, w2)
+    let before = s.round
+    s.round = s.round + gone / std.f32.max(0.01, long)
+    if s.speed > slow * 0.4 && std.f32.floor(before * 2.0) != std.f32.floor(s.round * 2.0) { s.told.push(.Step) }
+    if s.round > 64.0 { s.round -= 64.0 }
+    // it starts on the same foot, from standing
+    if s.speed <= 0.0 { s.round = 0.0 }
+    s.time += dt
+    // ---- what it does ----
+    if !s.act.is_empty() {
+        let was_at = s.at
+        if s.breath > 0.0 && s.act == "cast" && s.at >= s.muzzle.gape {
+            s.breath = std.f32.max(0.0, s.breath - dt)
+            s.bent = std.f32.min(1.0, s.bent + dt * 5.0)
+        } else { s.at += dt * haste(s) * (if s.breath > 0.0 { std.f32.max(1.0, s.muzzle.gape / 0.45) } else if s.bent > 0.0 { 0.45 } else { 1.0 }) }
+        if blow is .Some(b) {
+            if was_at < b.from && s.at >= b.from && !down { s.told.push(.Swing) }
+            if b.far && was_at < b.at && s.at >= b.at { s.told.push(.Loose) }
+        }
+        let end = seconds_of(s, s.act)
+        if s.at >= end {
+            s.at = end
+            if s.act != "die" {
+                s.act = ""
+                s.aim = .None
+                begins(mut s)
+                s.told.push(.Over)
+            } else if !s.ended {
+                s.ended = true
+                s.told.push(.Over)
+            }
+        }
+    }
+    if s.act != "cast" { s.breath = 0.0 }
+    if s.breath <= 0.0 { s.bent = std.f32.max(0.0, s.bent - dt * 4.0) }
+    // ---- its weight ----
+    s.jolts = v2(s.jolts.x - (s.jolt.x * 190.0 + s.jolts.x * 15.0) * dt, s.jolts.y - (s.jolt.y * 190.0 + s.jolts.y * 15.0) * dt)
+    s.jolt = v2(s.jolt.x + s.jolts.x * dt, s.jolt.y + s.jolts.y * dt)
+    let pull = (s.speed - was) / dt / (fast * 3.0)
+    let side = -s.turning * s.speed / (fast * 9.0)
+    let soft = 1.0 - std.f32.exp(-dt * 9.0)
+    s.lean.x += (std.f32.max(-0.16, std.f32.min(0.16, pull * 0.20)) + 0.05 * s.speed / fast - s.lean.x) * soft
+    s.lean.y += (std.f32.max(-0.24, std.f32.min(0.24, side)) - s.lean.y) * soft
+    s.hurt = std.f32.max(0.0, s.hurt - dt * 4.0)
+    // ---- the pose ----
+    let (pose, _legs) = wanted(s)
+    if s.fade < 1.0 {
+        s.fade = std.f32.min(1.0, s.fade + dt / (if s.act == "hit" { 0.10 } else { 0.22 }))
+        // slows down into its place
+        let left = 1.0 - s.fade
+        let k = left * left * left * (1.0 + 3.0 * s.fade + 6.0 * s.fade * s.fade * 0.0)
+        for i in 0u64..pose.rots.len() { pose.rots[i] = q_norm(q_mul(q_nlerp(q_id(), q_align(q_id(), s.off[i]), k), pose.rots[i])) }
+        pose.hips = v3_add(pose.hips, v3_mul(s.off_hips, k))
+    }
+    // down to somebody small: the whole body bends, and who flies comes lower
+    if s.aim is .Some(a) { if blow is .Some(b) { if !b.far && a.high > 0.0 && b.high > 0.62 * a.high && !down {
+        let k = smoothstep(s.at / std.f32.max(0.05, b.from)) * (1.0 - smoothstep((s.at - b.to - 0.08) / 0.35))
+        let over = b.high - 0.55 * a.high
+        let floats = if s.c.being is .Monster(p) { p.hover > 0.0 } else { false }
+        if floats { pose.hips.y -= k * std.f32.min(over * 0.8, 0.30 * s.c.skel.total_h) } else {
+            let feet = world_of(s.c.skel, pose)
+            pose.rots[B_HIPS] = q_norm(q_mul(q_axis_angle(v3(1.0, 0.0, 0.0), k * std.f32.min(0.62, over / b.reach * 0.9)), pose.rots[B_HIPS]))
+            pose.hips.y -= k * std.f32.min(0.10 * s.c.skel.total_h, over * 0.3)
+            keeps_feet(s, feet, mut pose)
+        }
+    } } }
+    if std.f32.abs(s.jolt.x) + std.f32.abs(s.jolt.y) > 1.0e-3 {
+        // the back gives way, the head comes after it
+        let person = s.c.being is .Person { .. }
+        let q = q_mul(q_axis_angle(v3(1.0, 0.0, 0.0), s.jolt.x), q_axis_angle(v3(0.0, 0.0, 1.0), s.jolt.y))
+        let bone = if person { B_SPINE } else { B_HIPS }
+        pose.rots[bone] = q_norm(q_mul(if person { q } else { q_nlerp(q_id(), q_align(q_id(), q), 0.4) }, pose.rots[bone]))
+        if person { pose.rots[B_HEAD] = q_norm(q_mul(q_axis_angle(v3(1.0, 0.0, 0.0), s.jolts.x * 0.035), pose.rots[B_HEAD])) }
+    }
+    if s.bent > 0.0 { if s.muzzle.neck is .Some(n) { aims(s, n, mut pose) } }
+    if s.topple > 0.0 && s.act == "die" {
+        // slowly at first, then all at once, and it settles
+        let t = clamp01(s.at / std.f32.max(0.3, seconds_of(s, "die") * 0.75))
+        let fall = if t < 0.8 { t * t / 0.64 } else { 1.0 - 0.05 * std.f32.sin((t - 0.8) * 5.0 * PI) }
+        pose.rots[B_HIPS] = q_norm(q_mul(q_axis_angle(v3(0.0, 0.0, 1.0), s.topple * fall), pose.rots[B_HIPS]))
+    }
+    let flies = if s.c.being is .Monster(p) { p.hover > 0.0 || p.soars } else { false }
+    if !flies && !is_in(s.act, "cheer") {
+        let low = lowest_point(s.c.mesh, skin_of(s.c.skel, pose).view_of())
+        // who runs is in the air between two steps
+        let air = if s.c.natural.is_some() && low > 0.0 { smoothstep((s.speed - slow * 1.05) / std.f32.max(0.01, fast * 0.85 - slow * 1.05)) } else { 0.0 }
+        pose.hips.y -= low * (1.0 - air)
+    }
+    // no arm goes through the clothes; the one that strikes goes where the blow goes
+    if s.c.natural is .Some(n) { if s.act != "die" {
+        let strikes = !s.act.is_empty() && !down && s.string.is_none()
+        let both = n.full[0] && n.full[1] && !n.carried[0]
+        if !both || s.string.is_some() {
+            clears(n.aware, s.c, true, 1.0, mut pose)
+            if !strikes && (!n.full[1] || n.carried[1]) { clears(n.aware, s.c, false, 1.0, mut pose) }
+        }
+    } }
+    // the string goes with the hand, and springs back without it
+    if s.string is .Some(mid) {
+        let w = world_of(s.c.skel, pose)
+        let held = if blow_named(s, s.act) is .Some(b) { b.far && s.at > b.at * 0.50 && s.at < b.at } else { false }
+        s.pulled = if held { v3_sub(w[B_HAND_L].c3, m4_pt(w[B_HANDSLOT_R], mid)) } else { v3_mul(s.pulled, -0.55) }
+    }
+    if s.c.being is .Person { .. } { if blow is .Some(b) { if !b.far && !down { above_floor(s, b, mut pose) } } }
+    if !flies { hold_feet(mut s, mut pose, dt) }
+    let moved = v3((s.x - px) * cos - (s.z - pz) * sin, 0.0, (s.x - px) * sin + (s.z - pz) * cos)
+    s.flow.swing(s.c, mut pose, moved, way_to(from, s.yaw), dt)
+    s.shown = pose
+    // ---- where the edge went ----
+    s.swept.clear()
+    if blow is .Some(b) { if !b.far && !down && !s.act.is_empty() {
+        let m = world_of(s.c.skel, s.shown)[b.bone]
+        let base = s.in_world(m4_pt(m, b.base))
+        let tip = s.in_world(m4_pt(m, b.tip))
+        if s.edge is .Some(e) { if s.at >= b.from && s.at <= b.to + 0.10 {
+            s.swept.push(e)
+            s.swept.push((base, tip))
+        } }
+        s.edge = .Some((base, tip))
+    } }
+}
+
+/// A place on the figure, in the world.
+pub fn Live.in_world(s: Live, p: V3) -> V3 {
+    let q = leant(s, p)
+    let sin = std.f32.sin(s.yaw)
+    let cos = std.f32.cos(s.yaw)
+    v3(s.x + q.x * cos + q.z * sin, q.y, s.z - q.x * sin + q.z * cos)
+}
+
+/// The other way: seen from its feet.
+priv fn from_world(s: Live, p: V3) -> V3 {
+    let sin = std.f32.sin(s.yaw)
+    let cos = std.f32.cos(s.yaw)
+    let dx = p.x - s.x
+    let dz = p.z - s.z
+    q_rot(q_inv(q_mul(q_axis_angle(v3(1.0, 0.0, 0.0), s.lean.x), q_axis_angle(v3(0.0, 0.0, 1.0), s.lean.y))), v3(dx * cos - dz * sin, p.y, dx * sin + dz * cos))
+}
+
+/// Feet that carry stay where they are in the world; one that came too far from its body takes a step there.
+priv fn hold_feet(mut s: Live, mut pose: PoseFrame, dt: f32) {
+    let h = s.c.skel.total_h
+    let world = world_of(s.c.skel, pose)
+    let falls = s.act == "die"
+    let pushed = v3_len(s.push)
+    for i in 0u64..s.steps.len() {
+        let f = s.steps[i]
+        let body = world[f.leg.foot].c3
+        let want = s.in_world(body)
+        let fast = v3_len(v3((want.x - f.last.x) / dt, 0.0, (want.z - f.last.z) / dt))
+        f.last = want
+        let high = body.y - f.low
+        let calm = 0.60 * s.speed + 0.25 * h
+        let now = v3_add(want, f.off)
+        if f.held {
+            let gap = v3(f.at.x - want.x, 0.0, f.at.z - want.z)
+            f.off = gap
+            if falls || pushed > 0.8 * h || high > 0.045 * h || fast > 1.7 * calm || v3_len(gap) > 0.13 * h { f.held = false }
+        } else if !falls && pushed < 0.6 * h && high < 0.032 * h && fast < calm && v3_len(f.off) < 0.08 * h {
+            f.held = true
+            f.at = now
+        }
+        if !f.held { f.off = v3_mul(f.off, std.f32.exp(-dt * 13.0)) }
+        let up = if f.held || falls { 0.0 } else { std.f32.max(0.0, std.f32.min(0.07 * h, v3_len(f.off) * 0.5 - std.f32.max(0.0, high))) }
+        f.lift += (up - f.lift) * (1.0 - std.f32.exp(-dt * 24.0))
+        s.steps[i] = f
+        let there = v3_add(want, v3(f.off.x, f.lift, f.off.z))
+        bend_to(s.c.skel, f.leg, from_world(s, there), mut pose)
+    }
+}
+
+priv fn leant(s: Live, p: V3) -> V3 { q_rot(q_mul(q_axis_angle(v3(1.0, 0.0, 0.0), s.lean.x), q_axis_angle(v3(0.0, 0.0, 1.0), s.lean.y)), p) }
+
+/// Where the edge touched somebody in this last picture, seen as a post: its foot, how thick and how high. Nothing between the blows.
+pub fn Live.touches(s: Live, x: f32, z: f32, r: f32, high: f32) -> Option<V3> {
+    if s.swept.len() < 2u64 { return .None }
+    let (a0, a1) = s.swept[0]
+    let (b0, b1) = s.swept[1]
+    let thick = r + 0.025 * s.c.skel.total_h
+    // in small steps along the way and along the edge: a blade is fast
+    for k in 1i32..=10 {
+        let t = k.to_f32() / 10.0
+        let p = v3_lerp(a0, b0, t)
+        let q = v3_lerp(a1, b1, t)
+        for i in 0i32..=12 {
+            let e = v3_lerp(p, q, i.to_f32() / 12.0)
+            let dx = e.x - x
+            let dz = e.z - z
+            if e.y >= -0.02 * high && e.y <= high * 1.06 && dx * dx + dz * dz <= thick * thick { return .Some(e) }
+        }
+    }
+    .None
+}
+
+/// A matrix for every bone, as the artist wants them, into `out` from there on; its place and the way it looks come apart from them.
+pub fn Live.bones(s: Live, mut out: [f32], from: u64) {
+    let at = from
+    let t = m4_trs(v3_zero(), q_mul(q_axis_angle(v3(1.0, 0.0, 0.0), s.lean.x), q_axis_angle(v3(0.0, 0.0, 1.0), s.lean.y)), v3(1.0, 1.0, 1.0))
+    let full = with_half_turns(s.c.skel, s.halves.view_of(), s.shown)
+    if s.string.is_some() { for _k in 0i32..2i32 {
+        full.rots.push(q_id())
+        if full.scales.len() > 0u64 { full.scales.push(v3(1.0, 1.0, 1.0)) }
+    } }
+    let skin = skin_of(s.fine.skel, full)
+    if s.string.is_some() {
+        let last = skin.len() - 1u64
+        skin[last - 1u64].c3 = v3_add(skin[last - 1u64].c3, s.pulled)
+        // the arrow from the fingers to the bow; without one it is nothing, in his hand
+        let w = world_of(s.c.skel, s.shown)
+        let from = w[B_HAND_L].c3
+        let way = v3_sub(w[B_HANDSLOT_R].c3, from)
+        let k = if s.nocked() && v3_len(way) > 1.0e-3 { 1.0f32 } else { 0.0 }
+        skin[last] = m4_trs(from, if k > 0.0 { q_arc(v3(0.0, 0.0, 1.0), way) } else { q_id() }, v3(k, k, k))
+    }
+    for q in skin {
+        let m = m4_mul(t, q)
+        for x in [m.c0.x, m.c1.x, m.c2.x, m.c3.x, m.c0.y, m.c1.y, m.c2.y, m.c3.y, m.c0.z, m.c1.z, m.c2.z, m.c3.z] {
+            if at < out.len() { out[at] = x }
+            at += 1
+        }
+    }
+}
+
+test "live: a foot that stands stays where it stands, whatever legs they are, and every foot has its turn" {
+    provide { std.tasks.PoolTasks } {
+        for recipe in ["{}", "{\"preset\": \"orc\"}", "{\"body\": {\"leg_length\": 2.2, \"head_scale\": 0.5}}", "{\"kind\": \"monster\", \"species\": \"wolf\"}", "{\"kind\": \"monster\", \"species\": \"spider\"}"] {
+            for run in [false, true] {
+                let s = Live.new(make_character(recipe)?)
+                let h = s.c.skel.total_h
+                let n = s.steps.len()
+                assert n >= 2u64
+                let stood = Vec.filled<i32>(n, 0i32)
+                let old: Vec<V3> = []
+                let held: Vec<bool> = []
+                // straight on, and then round a bend
+                for k in 0i32..300i32 {
+                    s.tick(Steer { x: if k > 180 { 0.8 } else { 0.0 }, z: 1.0, run }, 1.0 / 60.0)
+                    let w = world_of(s.c.skel, s.shown)
+                    let now = [s.in_world(w[f.leg.foot].c3) for f in s.steps]
+                    for i in 0u64..n {
+                        if k > 60 && held[i] && s.steps[i].held {
+                            stood[i] += 1i32
+                            let dx = now[i].x - old[i].x
+                            let dz = now[i].z - old[i].z
+                            assert std.f32.sqrt(dx * dx + dz * dz) < 0.006 * h
+                        }
+                    }
+                    old = now
+                    held = [f.held for f in s.steps]
+                }
+                for t in stood { assert t > 20i32 && t < 225i32 }
+            }
+        }
+    }
+}
+
+test "live: a blow lands when the blade is there, soon, and also while walking; out of reach it misses" {
+    provide { std.tasks.PoolTasks } {
+        for recipe in ["{\"look\": {\"weapon_r\": \"sword\"}}", "{\"look\": {\"weapon_r\": \"battleaxe\", \"weapon_l\": \"none\"}}", "{\"look\": {\"weapon_r\": \"spear\"}}", "{\"look\": {\"weapon_r\": \"none\", \"weapon_l\": \"none\"}}", "{\"kind\": \"monster\", \"species\": \"bear\"}", "{\"kind\": \"monster\", \"species\": \"crab\"}"] {
+            for moving in [false, true] {
+                let s = Live.new(make_character(recipe)?)
+                let h = s.c.skel.total_h
+                let far = s.blows[0].reach
+                for b in s.blows { if b.clip == "attack" { far = b.reach } }
+                let post = far * 1.5 + 0.3 * h
+                let w = Steer { z: if moving { 0.6 } else { 0.0 } }
+                if moving { for _k in 0i32..20i32 { s.tick(w, 1.0 / 60.0) } }
+                let pz = s.z + post
+                assert s.does("attack", .Some(Mark { x: 0.0, z: pz, wide: 0.25 * h, high: h }))
+                let hit: f32 = 0.0
+                for k in 1i32..90i32 {
+                    s.tick(w, 1.0 / 60.0)
+                    if s.touches(0.0, pz, 0.25 * h, h) is .Some(p) {
+                        hit = k.to_f32() / 60.0
+                        assert std.f32.abs(p.z - pz) <= 0.3 * h
+                        break
+                    }
+                }
+                assert hit > 0.05 && hit < 0.62
+                // and nobody far away is ever hit
+                let s = Live.new(make_character(recipe)?)
+                s.does("attack", .None)
+                for _k in 1i32..90i32 {
+                    s.tick(Steer {}, 1.0 / 60.0)
+                    assert s.touches(0.0, far * 3.0 + h, 0.25 * h, h) is .None
+                }
+            }
+        }
+    }
+}
+
+test "live: a dragon breathes out of its mouth and at whom it is for" {
+    provide { std.tasks.PoolTasks } {
+        let s = Live.new(make_character("{\"kind\": \"monster\", \"species\": \"dragon\"}")?)
+        let h = s.c.skel.total_h
+        let goal = v3(0.5 * h, 0.3 * h, 2.0 * h)
+        assert s.breathe(goal, 1.0) && !s.breathe(goal, 1.0)
+        let long = 0i32
+        for _k in 0i32..240i32 {
+            s.tick(Steer {}, 1.0 / 60.0)
+            if !s.breathes() { continue }
+            long += 1i32
+            let (at, way) = s.mouth()
+            if long > 12i32 { assert v3_dot(way, v3_norm(v3_sub(goal, at))) > 0.95 }
+        }
+        assert long > 40i32 && long < 75i32 && !s.busy()
+        // a person has no such mouth
+        let s = Live.new(make_character("{}")?)
+        assert !s.breathe(goal, 1.0)
+    }
+}
+
+test "live: a hand that holds nothing is never held out in front, standing, walking or running" {
+    provide { std.tasks.PoolTasks } {
+        for recipe in ["{}", "{\"look\": {\"weapon_r\": \"sword\", \"weapon_l\": \"none\"}}", "{\"look\": {\"weapon_r\": \"none\", \"weapon_l\": \"none\"}, \"body\": {\"leg_length\": 2.3, \"arm_length\": 1.5, \"head_scale\": 0.45}}"] {
+            let s = Live.new(make_character(recipe)?)
+            let .Some(n) = natural_of(s.c) else { fail bad("no legs") }
+            for (z, run) in [(0.0f32, false), (1.0f32, false), (1.0f32, true)] {
+                for _k in 0i32..60i32 { s.tick(Steer { z, run }, 1.0 / 60.0) }
+                let ahead: f32 = 0.0
+                for _k in 0i32..120i32 {
+                    s.tick(Steer { z, run }, 1.0 / 60.0)
+                    for i in 0u64..2u64 {
+                        if n.full[i] { continue }
+                        let (up, hand) = if i == 0u64 { (B_UPPERARM_L, B_HAND_L) } else { (B_UPPERARM_R, B_HAND_R) }
+                        let w = world_of(s.c.skel, s.shown)
+                        let d = v3_norm(v3_sub(w[hand].c3, w[up].c3))
+                        ahead += d.z / 120.0
+                        // below the shoulder, always
+                        assert d.y < 0.05
+                    }
+                }
+                assert ahead < 1.0
+            }
+        }
+    }
+}
+
+test "live: nothing jumps, whatever somebody does" {
+    provide { std.tasks.PoolTasks } {
+        for recipe in ["{\"look\": {\"cape\": true, \"mesh_style\": \"robe\"}}", "{\"kind\": \"monster\", \"species\": \"dragon\"}"] {
+            let s = Live.new(make_character(recipe)?)
+            let dice = 7u32
+            let w = Steer {}
+            let before = s.shown.clone()
+            let worst: f32 = 1.0
+            for k in 0i32..900i32 {
+                if k % 23 == 0 {
+                    dice = (dice * 1103u32 + 12345u32) % 65521u32
+                    let a = dice.to_f32() * 0.01
+                    w = Steer { x: std.f32.sin(a), z: std.f32.cos(a), run: dice % 2u32 == 0u32 }
+                    if dice % 3u32 == 0u32 { w = Steer {} }
+                    if dice % 5u32 == 1u32 { s.does("attack", .None) }
+                    if dice % 7u32 == 2u32 { s.struck(1.0, 0.0, 0.8, false) }
+                }
+                s.tick(w, 1.0 / 60.0)
+                for i in 1u64..std.num.min(23u64, s.shown.rots.len()) { worst = std.f32.min(worst, std.f32.abs(q_dot(before.rots[i], s.shown.rots[i]))) }
+                before = s.shown.clone()
+            }
+            // in a sixtieth of a second no joint turns further than a fast blow does
+            assert worst > 0.80
+        }
+    }
+}

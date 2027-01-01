@@ -6,7 +6,7 @@ B=tools/blood.sh
 mkdir -p out/check
 tools/viewer.sh out/check/viewer.txt; cmp -s out/check/viewer.txt src/viewer.blood || { echo "src/viewer.blood is old: run tools/viewer.sh"; exit 1; }
 $B blood check
-$B blood test
+$B blood test --timeout 90
 $B blood build --release -o target/bloodrig
 tools/wasm.sh target/bloodrig.wasm
 cmp target/bloodrig.wasm web/bloodrig.wasm || { echo "web/bloodrig.wasm is old: run tools/wasm.sh"; exit 1; }

@@ -1,0 +1,186 @@
+/// Many at once: figures with fewer points, every moment of a few movements ready in a picture of bones.
+namespace film
+
+@derive(Copy)
+struct Level { vao: u32, spots: u32, long: i32, many: i32 }
+
+pub struct Kind { pub fine: f32, tall: f32, bones: u32, palette: u32, levels: Vec<Level>, rising: bool, pub spans: Vec<Span> }
+@derive(Copy)
+pub struct Span { pub from: f32, pub of: f32, pub seconds: f32 }
+
+/// What can be made ready without the chip.
+pub struct Made { f: bloodrig.Figure, index: Index, c: bloodrig.Character, spans: Vec<Span> }
+
+pub fn made_kind(recipe: str) -> Made needs { std.tasks.Tasks } fails { bloodrig.SpecError } {
+    let c = bloodrig.make_character(recipe)?
+    let shots: Vec<bloodrig.ShotInput> = []
+    let spans: Vec<Span> = []
+    for (name, rate) in [("idle", 10.0f32), ("cheer", 20.0), ("run", 30.0)] {
+        // as long as the movement really takes, and the first moment once more at the end: between two moments the chip goes smoothly
+        let seconds = (bloodrig.clip_frames(c, name) - 1u64).to_f32() / bloodrig.ANIM_FPS
+        let n = std.num.max(2i32, (seconds * rate).to_i32())
+        spans.push(Span { from: shots.len().to_f32(), of: n.to_f32(), seconds })
+        for at in 0i32..n { shots.push(bloodrig.ShotInput { clip: name.clone(), at, of: n }) }
+        shots.push(bloodrig.ShotInput { clip: name.clone(), at: 0i32, of: n })
+    }
+    let f = bloodrig.figure_from(c, shots.view_of())?
+    let index = try { std.json.decode<Index>(f.index)? } catch { e => fail bloodrig.SpecError { message: "$e" } }
+    Made { f, index, c, spans }
+}
+
+/// Something of the scenery: one moment, and it stays as fine as it was made.
+pub fn made_prop(recipe: str) -> Made needs { std.tasks.Tasks } fails { bloodrig.SpecError } {
+    let c = bloodrig.make_character(recipe)?
+    let f = bloodrig.figure_from(c, [bloodrig.ShotInput {}])?
+    let index = try { std.json.decode<Index>(f.index)? } catch { e => fail bloodrig.SpecError { message: "$e" } }
+    Made { f, index, c, spans: [Span { from: 0.0, of: 1.0, seconds: 1.0 }] }
+}
+
+pub fn Kind.new(m: Made) -> Kind needs { Gl } { Kind.cut(m, [0.016f32, 0.040, 0.085]) }
+pub fn Kind.cut(m: Made, cells: [f32]) -> Kind needs { Gl } {
+    let verts = m.c.mesh.verts.view_of()
+    let n = m.index.palette.len()
+    let colors = Vec.filled<f32>(n * 8u64, 0.0)
+    for i in 0u64..n { for (k, at) in [(0u64, 0u64), (1u64, 1u64), (2u64, 2u64), (3u64, 5u64)] { colors[i * 4u64 + k] = m.index.palette[i][at].to_f32() } }
+    for i in 0u64..n { colors[(n + i) * 4u64] = m.index.palette[i][7].to_f32() }
+    let palette = texture(n.to_i32(), 2i32, 0x8814i32, 0x1908u32, FLOATS, 0x2600i32)
+    Gl.tex_sub_f(TEX, 0i32, 0i32, 0i32, n.to_i32(), 2i32, 0x1908u32, FLOATS, colors.view_of())
+    let wide = m.index.bones * 3u64
+    let bones = texture(wide.to_i32(), (m.f.bones.len() / 16u64 / wide).to_i32(), 0x8814i32, 0x1908u32, FLOATS, 0x2600i32)
+    Gl.tex_sub(TEX, 0i32, 0i32, 0i32, wide.to_i32(), (m.f.bones.len() / 16u64 / wide).to_i32(), 0x1908u32, FLOATS, m.f.bones.view_of())
+    let tall = m.index.height.to_f32()
+    let levels: Vec<Level> = []
+    for nth in 0u64..3u64 {
+        let cell = cells[nth]
+        let size = tall * cell
+        let seen = Map.new<u64, u32>()
+        let to: Vec<u32> = []
+        let data: Vec<f32> = []
+        let count = 0u32
+        for v in verts {
+            let swatch = std.f32.floor(v.u * bloodrig.PAL_COUNT.to_f32())
+            let key = ((v.pos.x / size + 2000.0).to_u64() * 4099u64 + (v.pos.y / size + 2000.0).to_u64()) * 4099u64 + (v.pos.z / size + 2000.0).to_u64()
+            key = key * 131u64 + swatch.to_u64()
+            key = key * 4u64 + (if v.norm.x > 0.0 { 1u64 } else { 0u64 }) + (if v.norm.z > 0.0 { 2u64 } else { 0u64 })
+            if seen.lookup(key) is .Some(j) {
+                to.push(j)
+                continue
+            }
+            seen.insert(key, count)
+            to.push(count)
+            count += 1u32
+            let w1 = if v.w1 <= 0.0 { 0.0 } else { v.w1 }
+            let sum = std.f32.max(1.0e-4, v.w0 + w1)
+            let one = nth == 2u64
+            for x in [v.pos.x, v.pos.y, v.pos.z, v.norm.x, v.norm.y, v.norm.z, swatch, v.j0.to_f32(), v.j1.to_f32(), if one || w1 <= 0.0 { 1.0f32 } else { v.w0 / sum }, if one { 0.0f32 } else { w1 / sum }] { data.push(x) }
+        }
+        let corners = std.bytes.Bytes.new()
+        let long = 0i32
+        let t = m.c.mesh.tris.view_of()
+        for i in 0u64..t.len() / 3u64 {
+            let a = to[t[i * 3u64].to_u64()]
+            let b = to[t[i * 3u64 + 1u64].to_u64()]
+            let c = to[t[i * 3u64 + 2u64].to_u64()]
+            if a == b || b == c || a == c { continue }
+            for q in [a, b, c] { corners.push_u32_le(q) }
+            long += 3i32
+        }
+        for _again in 0i32..(if nth == 2u64 { 2i32 } else { 1i32 }) {
+            let vao = one_array()
+            Gl.bind_buffer(ARRAY, one_buffer())
+            Gl.buffer_f(ARRAY, (data.len() * 4u64).to_i64(), data.view_of(), 0x88E4u32)
+            for (at, k, from) in [(0u32, 3i32, 0u64), (1u32, 3i32, 12u64), (2u32, 1i32, 24u64), (3u32, 4i32, 28u64)] {
+                Gl.enable_attrib(at)
+                Gl.attrib(at, k, FLOATS, 0u8, 44i32, from)
+            }
+            let spots = one_buffer()
+            Gl.bind_buffer(ARRAY, spots)
+            for at in 4u32..6u32 {
+                Gl.enable_attrib(at)
+                Gl.attrib(at, 4i32, FLOATS, 0u8, 32i32, ((at - 4u32) * 16u32).to_u64())
+                Gl.divisor(at, 1u32)
+            }
+            Gl.bind_buffer(CORNERS, one_buffer())
+            Gl.buffer_of(CORNERS, corners.len().to_i64(), corners.view_of(), 0x88E4u32)
+            Gl.bind_array(0u32)
+            levels.push(Level { vao, spots, long, many: 0i32 })
+        }
+    }
+    Kind { fine: 1.0, tall, bones, palette, levels, rising: false, spans: m.spans.clone() }
+}
+
+/// Eight numbers each: x, y, z, yaw, moment, how much is there (2: all), size, something of its own.
+pub fn Kind.stand(mut k: Kind, list: Vec<f32>, eye: bloodrig.V3) needs { Gl } {
+    let sets: Vec<Vec<f32>> = [[], [], [], []]
+    k.rising = false
+    for i in 0u64..list.len() / 8u64 {
+        let o = i * 8u64
+        let far = bloodrig.v3_len(bloodrig.v3_sub(bloodrig.v3(list[o], list[o + 1u64] + 0.6, list[o + 2u64]), eye))
+        let to = if far < 5.0 { 0u64 } else if far < 13.0 { 1u64 } else { 3u64 }
+        for j in 0u64..8u64 {
+            sets[to].push(list[o + j])
+            sets[2].push(list[o + j])
+        }
+        if list[o + 5u64] < 1.5 { k.rising = true }
+    }
+    for i in 0u64..4u64 {
+        k.levels[i].many = (sets[i].len() / 8u64).to_i32()
+        Gl.bind_buffer(ARRAY, k.levels[i].spots)
+        Gl.buffer_f(ARRAY, (sets[i].len() * 4u64).to_i64(), sets[i].view_of(), 0x88E0u32)
+    }
+}
+
+priv fn Kind.goes(k: Kind, rough: bool) needs { Gl } {
+    for i in 0u64..4u64 { if (i == 2u64) == rough && k.levels[i].many > 0i32 {
+        Gl.bind_array(k.levels[i].vao)
+        Gl.elements_many(TRIS, k.levels[i].long, WHOLES, 0u64, k.levels[i].many)
+    } }
+}
+
+priv fn crowd_shade(s: Stage, kinds: Vec<Kind>, seen: M4) needs { Gl } {
+    let p = s.p.shade
+    for k in kinds { if k.levels[2].many > 0i32 {
+        p.on()
+        p.m(c"lens", seen)
+        p.m(c"lensWas", seen)
+        p.t(c"bones", 8u32, k.bones)
+        p.f(c"tall", k.tall)
+        k.goes(true)
+    } }
+}
+
+priv fn crowd_out(s: Stage, kinds: Vec<Kind>, q: Scene, g: Side, others: M4, fires: [f32]) needs { Gl } {
+    if g.over && q.eye.y > 5.0 { return }
+    on_side(g)
+    for k in kinds { if k.levels[2].many > 0i32 {
+        let holes = k.rising || g.over
+        let p = if holes { s.p.crowd } else { s.p.stands }
+        if holes { Gl.disable(CULL) } else {
+            Gl.enable(CULL)
+            Gl.cull_face(0x0405u32)
+        }
+        p.on()
+        grained(s, p)
+        p.m(c"lens", g.m)
+        p.m(c"lensWas", g.m0)
+        p.t(c"bones", 8u32, k.bones)
+        p.t(c"palette", 9u32, k.palette)
+        p.t(c"thrown", 10u32, s.cast)
+        p.tk(c"surface", 4u32, 0x8C1Au32, s.surface)
+        p.f(c"fine", k.fine)
+        p.v(c"behind", bloodrig.v3_norm(q.behind))
+        p.m(c"others", others)
+        p.v4s(c"fires", fires)
+        p.v(c"fireColor", q.fire_color)
+        p.v(c"fog", q.fog)
+        p.f(c"haze", q.haze)
+        p.v(c"lamp", bloodrig.v3_norm(q.lamp))
+        p.v(c"key", q.key)
+        p.v(c"back", q.back)
+        p.v(c"fill", q.fill)
+        p.v(c"eye", if g.over { bloodrig.v3(q.eye.x, -q.eye.y, q.eye.z) } else { q.eye })
+        p.f(c"cut", if g.over { 0.004 } else { -9.0 })
+        p.f(c"tall", k.tall)
+        k.goes(g.over)
+    } }
+}

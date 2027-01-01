@@ -482,16 +482,7 @@ pub fn way_out(p: V3, d: V3, a: V3, b: V3, r: f32) -> f32 {
 /// Swings all that is loose through every movement.
 pub fn tracks_of(c: Character) -> Vec<Track> needs { std.tasks.Tasks } {
     if c.strands.is_empty() { return [] }
-    let solids = solids_of(c)
-    let shells = shells_of(c)
-    let made = [s.made for s in c.strands]
-    let ring = Option<u64>.None
-    for s in 0u64..c.strands.len() { if ring is .None && c.strands[s].kind == LOOSE_SKIRT { ring = .Some(s) } }
-    let over: Vec<Vec<Vec<(f32, V3)>>> = match ring {
-        .Some(r) => [over_ring(c, c.strands[r], k, made.view_of()) for k in 0u64..c.strands.len()]
-        .None => [[] for _s in c.strands]
-    }
-    let around = Around { solids, met: meets(c, solids.view_of()), behind: behind_of(c, shells.view_of(), made.view_of()), shells, ring, over }
+    let around = around_of(c)
     std.tasks.par_map(clips_of(c).view_of(), { n => swing(c, around, n) })
 }
 
@@ -516,6 +507,19 @@ priv struct Near {
     ring: [Vec<V3>]
     ring_m: Mat4
     ring_inv: Mat4
+}
+
+priv fn around_of(c: Character) -> Around {
+    let solids = solids_of(c)
+    let shells = shells_of(c)
+    let made = [s.made for s in c.strands]
+    let ring = Option<u64>.None
+    for s in 0u64..c.strands.len() { if ring is .None && c.strands[s].kind == LOOSE_SKIRT { ring = .Some(s) } }
+    let over: Vec<Vec<Vec<(f32, V3)>>> = match ring {
+        .Some(r) => [over_ring(c, c.strands[r], k, made.view_of()) for k in 0u64..c.strands.len()]
+        .None => [[] for _s in c.strands]
+    }
+    Around { solids, met: meets(c, solids.view_of()), behind: behind_of(c, shells.view_of(), made.view_of()), shells, ring, over }
 }
 
 /// What hangs before a body is pressed on it by the wind, not blown away.
@@ -553,6 +557,125 @@ priv fn hold_at(keys: [Vec<Hold>], s: u64, u: f32) -> Hold {
     let a = keys[i][s]
     let b = keys[j][s]
     Hold { m: Mat4 { c0: v3_lerp(a.m.c0, b.m.c0, t), c1: v3_lerp(a.m.c1, b.m.c1, t), c2: v3_lerp(a.m.c2, b.m.c2, t), c3: v3_lerp(a.m.c3, b.m.c3, t) }, q: q_nlerp(a.q, b.q, t) }
+}
+
+/// One small step of all that hangs: `keys` is where everything is held, and `v` how far between them, from 0 to 1.
+priv fn strands_step(c: Character, around: Around, keys: [Vec<Hold>], v: f32, odd: bool, dt: f32, wind: f32, mut now: Vec<Vec<V3>>, mut was: Vec<Vec<V3>>) {
+    let at: u64 = 0
+    let trunk: Vec<(Mat4, Mat4)> = []
+    for g in 0u64..around.shells.len() {
+        let m = hold_at(keys, c.strands.len() + around.solids.len() + g, v).m
+        trunk.push((m, m4_inv_rigid(m)))
+    }
+    for s in 0u64..c.strands.len() {
+        if c.strands[s].kind == LOOSE_WING {
+            at += 1
+            continue
+        }
+        let h = hold_at(keys, s, v)
+        let wide = is_strips(c.strands[s].kind, c.strands[s].rest.len())
+        // wide cloth is slow: half the steps will do
+        if wide && odd {
+            at += c.strands[s].rest.len()
+            continue
+        }
+        let limbs: Vec<Solid> = []
+        for (g, r) in around.met[s] {
+            let m = hold_at(keys, c.strands.len() + g, v).m
+            let e = around.solids[g]
+            limbs.push(Solid { bone: e.bone, a: m4_pt(m, e.a), b: m4_pt(m, e.b), r })
+        }
+        let ring: Vec<Vec<V3>> = []
+        let ring_m = m4_id()
+        if around.ring is .Some(k) && !around.over[s].is_empty() {
+            ring_m = hold_at(keys, k, v).m
+            let inv = m4_inv_rigid(ring_m)
+            let first: u64 = 0
+            for e in 0u64..k { first += c.strands[e].rest.len() }
+            ring = [[m4_pt(inv, p) for p in now[first + r]] for r in 0u64..c.strands[k].rest.len()]
+        }
+        let near = Near { limbs, behind: around.behind[s].view_of(), shells: around.shells.view_of(), at: trunk.view_of(), over: around.over[s].view_of(), ring: ring.view_of(), ring_m, ring_inv: m4_inv_rigid(ring_m) }
+        if wide { strips_step(c.strands[s], h, near, mut now, mut was, at, 2.0 * dt, wind, c.skel.total_h) } else { one_step(c.strands[s], h, near, mut now, mut was, at, dt, wind, v, c.skel.total_h) }
+        at += c.strands[s].rest.len()
+    }
+}
+
+/// The same while somebody plays: no clip, only where the bones are now. Everything is seen from the figure, and what hangs is carried along
+/// when it goes and turns, but not all the way, so a cape trails behind a run and swings out in a turn.
+pub struct Flow {
+    around: Around
+    last: Vec<Hold>
+    now: Vec<Vec<V3>>
+    was: Vec<Vec<V3>>
+    faced: Vec<Quat>
+    locals: Vec<Quat>
+    time: f32
+}
+
+priv fn holds_of(c: Character, around: Around, pose: PoseFrame) -> Vec<Hold> {
+    let w = world_of(c.skel, pose)
+    let q: Vec<Quat> = Vec.with_capacity<Quat>(w.len())
+    for i in 0u64..w.len() { q.push(if c.skel.bones[i].parent < 0 { pose.rots[i] } else { q_norm(q_mul(q[c.skel.bones[i].parent.to_u64()], pose.rots[i])) }) }
+    let hold = [Hold { m: w[s.root], q: q[s.root] } for s in c.strands]
+    for s in around.solids { hold.push(Hold { m: w[s.bone], q: q[s.bone] }) }
+    for s in around.shells { hold.push(Hold { m: w[s.bone], q: q[s.bone] }) }
+    hold
+}
+
+pub fn Flow.new(c: Character, pose: PoseFrame) -> Flow {
+    let around = around_of(c)
+    let last = holds_of(c, around, pose)
+    let f = Flow { around, last, now: [], was: [], faced: [], locals: [], time: 0.0 }
+    for s in 0u64..c.strands.len() {
+        for row in c.strands[s].rest {
+            f.now.push([m4_pt(f.last[s].m, p) for p in row])
+            f.was.push([m4_pt(f.last[s].m, p) for p in row])
+        }
+    }
+    f
+}
+
+/// `gone`: how far it went since the last time, seen from where it is now, and `turned` how far round, in radians. Puts the answer into the pose.
+pub fn Flow.swing(mut f: Flow, c: Character, mut pose: PoseFrame, gone: V3, turned: f32, dt: f32) {
+    if c.strands.is_empty() || dt <= 0.0 { return }
+    let small = q_axis_angle(v3(0.0, 1.0, 0.0), -turned * 0.55)
+    let left = v3_mul(gone, -0.30)
+    for r in 0u64..f.now.len() {
+        for i in 0u64..f.now[r].len() {
+            f.now[r][i] = v3_add(q_rot(small, f.now[r][i]), left)
+            f.was[r][i] = q_rot(small, f.was[r][i])
+        }
+    }
+    let next = holds_of(c, f.around, pose)
+    let keys: Vec<Vec<Hold>> = [f.last.clone(), next.clone()]
+    let steps = std.num.max(2i32, std.num.min(8i32, (dt * ANIM_FPS * SUBSTEPS.to_f32() + 0.5).to_i32()))
+    steps += steps % 2i32
+    let wind = std.f32.min(6.0, std.f32.max(0.0, gone.z / dt * 1.6))
+    f.time += dt
+    // the breath of the air goes on where it was
+    for k in 1i32..=steps { strands_step(c, f.around, keys.view_of(), k.to_f32() / steps.to_f32(), k % 2i32 == 1i32, dt / steps.to_f32(), wind, mut f.now, mut f.was) }
+    let at: u64 = 0
+    let turns: Vec<Quat> = []
+    for s in 0u64..c.strands.len() {
+        if c.strands[s].kind == LOOSE_WING {
+            let q = q_axis_angle(c.strands[s].out[0], 0.50 * std.f32.sin(TAU * 3.2 * f.time))
+            if f.faced.len() <= turns.len() {
+                f.faced.push(q)
+                f.locals.push(q)
+            }
+            turns.push(q)
+            at += 1
+            continue
+        }
+        for r in 0u64..c.strands[s].rest.len() { turns_of(c.strands[s].rest[r].view_of(), next[s].q, f.now[at + r].view_of(), mut f.faced, mut f.locals, mut turns) }
+        at += c.strands[s].rest.len()
+    }
+    let i: u64 = 0
+    for s in c.strands { for r in s.bones { for b in r {
+        pose.rots[b] = turns[i]
+        i += 1
+    } } }
+    f.last = next
 }
 
 priv fn swing(c: Character, around: Around, clip: str) -> Track {
@@ -598,43 +721,7 @@ priv fn swing(c: Character, around: Around, clip: str) -> Track {
         let from = if f == 0u64 { u } else { u_was }
         for step in 1i32..=SUBSTEPS {
             let v = lerp(from, to, step.to_f32() / SUBSTEPS.to_f32())
-            let at: u64 = 0
-            let trunk: Vec<(Mat4, Mat4)> = []
-            for g in 0u64..around.shells.len() {
-                let m = hold_at(keys.view_of(), c.strands.len() + around.solids.len() + g, v).m
-                trunk.push((m, m4_inv_rigid(m)))
-            }
-            for s in 0u64..c.strands.len() {
-                if c.strands[s].kind == LOOSE_WING {
-                    at += 1
-                    continue
-                }
-                let h = hold_at(keys.view_of(), s, v)
-                let wide = is_strips(c.strands[s].kind, c.strands[s].rest.len())
-                // wide cloth is slow: half the steps will do
-                if wide && step % 2i32 == 1i32 {
-                    at += c.strands[s].rest.len()
-                    continue
-                }
-                let limbs: Vec<Solid> = []
-                for (g, r) in around.met[s] {
-                    let m = hold_at(keys.view_of(), c.strands.len() + g, v).m
-                    let e = around.solids[g]
-                    limbs.push(Solid { bone: e.bone, a: m4_pt(m, e.a), b: m4_pt(m, e.b), r })
-                }
-                let ring: Vec<Vec<V3>> = []
-                let ring_m = m4_id()
-                if around.ring is .Some(k) && !around.over[s].is_empty() {
-                    ring_m = hold_at(keys.view_of(), k, v).m
-                    let inv = m4_inv_rigid(ring_m)
-                    let first: u64 = 0
-                    for e in 0u64..k { first += c.strands[e].rest.len() }
-                    ring = [[m4_pt(inv, p) for p in now[first + r]] for r in 0u64..c.strands[k].rest.len()]
-                }
-                let near = Near { limbs, behind: around.behind[s].view_of(), shells: around.shells.view_of(), at: trunk.view_of(), over: around.over[s].view_of(), ring: ring.view_of(), ring_m, ring_inv: m4_inv_rigid(ring_m) }
-                if wide { strips_step(c.strands[s], h, near, mut now, mut was, at, 2.0 * dt, wind, c.skel.total_h) } else { one_step(c.strands[s], h, near, mut now, mut was, at, dt, wind, v, c.skel.total_h) }
-                at += c.strands[s].rest.len()
-            }
+            strands_step(c, around, keys.view_of(), v, step % 2i32 == 1i32, dt, wind, mut now, mut was)
         }
         u_was = u
         let turned: Vec<Quat> = []

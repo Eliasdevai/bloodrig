@@ -1,0 +1,418 @@
+/// The story. One line of text makes somebody, the next one makes his trouble, and every line after that changes what he can do about it.
+/// Times are seconds of their world; z runs towards where the eye begins, the dragon comes from behind him.
+namespace film
+
+priv const P: f32 = 3.14159265
+
+priv fn p3(x: f32, y: f32, z: f32) -> bloodrig.V3 { bloodrig.v3(x, y, z) }
+
+pub const DAGGER: f32 = 15.35
+pub const SWORD: f32 = 17.85
+pub const CUT: f32 = 32.36
+pub const LANDS: f32 = 32.62
+pub const OVER: f32 = 41.0
+
+pub fn grub_beats() -> Vec<bloodrig.Beat> {
+    let b = bloodrig.Beat { at: 0.0, x: 0.0, z: 0.0, yaw: 0.0, drop: 0.04, bow: 0.05, lead: 0.3, hand: p3(-0.44, -0.84, 0.14), blade: p3(-0.1, -0.5, 0.85), other: p3(0.44, -0.84, 0.14), both: 0.0 }
+    let s = bloodrig.Beat { both: 1.0, drop: 0.12, bow: 0.15, lead: 0.7, yaw: 3.0 * P, hand: p3(-0.05, -0.35, 0.68), blade: p3(0.0, 0.72, 0.60), ..b }
+    [
+        // here I am: he looks at his own hands
+        b
+        bloodrig.Beat { at: 4.55, ..b }
+        bloodrig.Beat { at: 4.95, hand: p3(-0.34, -0.30, 0.66), other: p3(0.34, -0.30, 0.66), bow: 0.24, ..b }
+        bloodrig.Beat { at: 5.50, hand: p3(-0.30, -0.24, 0.66), other: p3(0.38, -0.34, 0.62), bow: 0.24, ..b }
+        // somebody writes behind his back
+        bloodrig.Beat { at: 5.90, ..b }
+        bloodrig.Beat { at: 6.10, yaw: 0.15, ..b }
+        bloodrig.Beat { at: 6.60, yaw: P, ..b }
+        bloodrig.Beat { at: 7.60, yaw: P, bow: -0.05, ..b }
+        // it grows, and he goes back step by step
+        bloodrig.Beat { at: 8.30, z: 0.40, yaw: P, bow: -0.20, drop: 0.12, hand: p3(-0.50, -0.50, 0.40), other: p3(0.50, -0.50, 0.40), ..b }
+        bloodrig.Beat { at: 9.10, z: 0.85, yaw: P, bow: -0.28, drop: 0.14, hand: p3(-0.52, -0.25, 0.55), other: p3(0.52, -0.25, 0.55), ..b }
+        // a storm out of its mouth
+        bloodrig.Beat { at: 9.40, z: 1.55, yaw: P, bow: 0.42, drop: 0.34, lead: 0.9, hand: p3(-0.28, 0.35, 0.55), other: p3(0.28, 0.35, 0.55), ..b }
+        bloodrig.Beat { at: 10.05, z: 2.05, yaw: P, bow: 0.44, drop: 0.32, lead: 0.9, hand: p3(-0.28, 0.35, 0.55), other: p3(0.28, 0.35, 0.55), ..b }
+        bloodrig.Beat { at: 10.45, z: 2.10, yaw: P, bow: 0.02, drop: 0.10, ..b }
+        // and he is off
+        bloodrig.Beat { at: 10.80, z: 2.35, yaw: 2.0 * P, bow: 0.30, drop: 0.14, hand: p3(-0.45, -0.45, 0.20), other: p3(0.45, -0.45, 0.20), ..b }
+        bloodrig.Beat { at: 11.20, z: 3.35, yaw: 2.0 * P, bow: 0.28, drop: 0.08, hand: p3(-0.45, -0.42, 0.22), other: p3(0.45, -0.42, 0.22), ..b }
+        bloodrig.Beat { at: 12.60, z: 7.30, yaw: 2.0 * P, bow: 0.28, drop: 0.10, hand: p3(-0.45, -0.42, 0.22), other: p3(0.45, -0.42, 0.22), ..b }
+        // down, and the fire goes over him
+        bloodrig.Beat { at: 12.86, z: 8.00, yaw: 2.0 * P, bow: 0.30, drop: 0.16, lift: 0.30, lean: 0.85, hand: p3(-0.35, 0.55, 0.75), other: p3(0.35, 0.55, 0.75), ..b }
+        bloodrig.Beat { at: 13.12, z: 8.60, yaw: 2.0 * P, bow: 0.05, drop: 0.76, lean: 1.36, hand: p3(-0.35, 0.80, 0.40), other: p3(0.35, 0.80, 0.40), ..b }
+        bloodrig.Beat { at: 13.75, z: 9.10, yaw: 2.0 * P, bow: 0.00, drop: 0.78, lean: 1.38, hand: p3(-0.40, 0.75, 0.35), other: p3(0.40, 0.75, 0.35), ..b }
+        bloodrig.Beat { at: 14.15, z: 9.20, yaw: 2.0 * P + 0.6, bow: 0.30, drop: 0.50, lean: 0.25, hand: p3(-0.45, -0.60, 0.45), other: p3(0.45, -0.60, 0.45), ..b }
+        bloodrig.Beat { at: 14.60, z: 9.25, yaw: 3.0 * P, bow: 0.05, drop: 0.10, ..b }
+        bloodrig.Beat { at: 15.25, z: 9.25, yaw: 3.0 * P, bow: 0.02, drop: 0.08, hand: p3(-0.35, -0.55, 0.45), blade: p3(-0.1, 0.5, 0.85), ..b }
+        // a dagger. Well
+        bloodrig.Beat { at: 15.50, z: 9.25, yaw: 3.0 * P, bow: 0.02, drop: 0.06, hand: p3(-0.34, 0.06, 0.86), blade: p3(-0.10, 0.90, 0.42), ..b }
+        bloodrig.Beat { at: 16.00, z: 9.22, yaw: 3.0 * P, bow: 0.02, drop: 0.06, hand: p3(-0.34, 0.08, 0.86), blade: p3(-0.05, 0.90, 0.42), ..b }
+        bloodrig.Beat { at: 16.30, z: 9.18, yaw: 3.0 * P, bow: -0.05, drop: 0.12, hand: p3(-0.40, 0.00, 0.30), blade: p3(0.0, 0.10, 1.0), twist: -0.35, ..b }
+        bloodrig.Beat { at: 16.52, z: 8.54, yaw: 3.0 * P, bow: 0.28, drop: 0.20, lead: 0.9, hand: p3(-0.05, 0.02, 1.02), blade: p3(0.0, 0.12, 1.0), twist: 0.35, ..b }
+        bloodrig.Beat { at: 16.80, z: 8.95, yaw: 3.0 * P, bow: 0.00, drop: 0.12, hand: p3(-0.30, -0.20, 0.55), blade: p3(0.0, 0.30, 0.95), ..b }
+        // it blows him off his feet with its nose
+        bloodrig.Beat { at: 17.15, z: 9.70, yaw: 3.0 * P, bow: 0.25, drop: 0.28, hand: p3(-0.45, 0.10, 0.45), other: p3(0.45, 0.15, 0.50), blade: p3(-0.3, 0.6, 0.6), ..b }
+        bloodrig.Beat { at: 17.70, z: 9.85, yaw: 3.0 * P, bow: 0.05, drop: 0.12, hand: p3(-0.20, -0.10, 0.65), other: p3(0.20, -0.20, 0.60), blade: p3(0.0, 0.8, 0.5), ..b }
+        // a sword as long as himself, and far too heavy
+        bloodrig.Beat { at: 17.92, z: 9.85, hand: p3(0.0, 0.04, 0.70), blade: p3(0.0, 0.92, 0.38), bow: -0.05, ..s }
+        bloodrig.Beat { at: 18.20, z: 9.90, hand: p3(0.0, 0.16, 0.66), blade: p3(0.0, 0.98, 0.10), bow: -0.30, drop: 0.16, ..s }
+        bloodrig.Beat { at: 18.46, z: 10.25, hand: p3(0.0, 0.10, 0.70), blade: p3(0.0, 0.92, 0.38), bow: 0.10, drop: 0.74, lean: -0.80, ..s }
+        bloodrig.Beat { at: 18.95, z: 10.45, hand: p3(0.0, 0.00, 0.72), blade: p3(0.0, 0.70, 0.70), bow: 0.15, drop: 0.78, lean: -0.85, ..s }
+        // it works, though
+        bloodrig.Beat { at: 19.40, z: 10.35, hand: p3(-0.10, -0.50, 0.60), blade: p3(0.0, 0.15, 0.98), drop: 0.36, bow: 0.35, ..s }
+        bloodrig.Beat { at: 19.80, z: 10.20, drop: 0.14, ..s }
+        bloodrig.Beat { at: 20.05, z: 9.70, hand: p3(-0.50, -0.25, 0.15), blade: p3(-0.70, 0.25, -0.60), twist: -0.60, bow: 0.25, both: 0.6, ..s }
+        bloodrig.Beat { at: 20.42, z: 8.05, yaw: 3.0 * P + 0.4, hand: p3(-0.58, -0.10, 0.10), blade: p3(-0.80, 0.25, -0.50), twist: -0.80, bow: 0.25, both: 0.6, ..s }
+        // his weight and that of the blade, round once
+        bloodrig.Beat { at: 20.66, x: 0.05, z: 7.95, yaw: 3.0 * P + 3.6, hand: p3(-0.20, 0.05, 0.80), blade: p3(-0.60, 0.25, 0.70), twist: -0.20, drop: 0.16, ..s }
+        bloodrig.Beat { at: 20.84, x: 0.05, z: 7.62, yaw: 5.0 * P, hand: p3(0.02, 0.10, 0.95), blade: p3(0.10, 0.28, 0.95), twist: 0.40, drop: 0.12, bow: 0.18, ..s }
+        bloodrig.Beat { at: 21.02, x: 0.0, z: 7.62, yaw: 5.0 * P + 0.25, hand: p3(0.55, 0.00, 0.50), blade: p3(0.92, 0.25, 0.10), twist: 0.90, drop: 0.18, ..s }
+        // it snaps at him, and he is no longer there
+        bloodrig.Beat { at: 21.32, x: -0.55, z: 7.75, yaw: 5.0 * P - 0.1, hand: p3(0.12, 0.48, 0.38), blade: p3(0.25, 0.95, 0.0), twist: 0.40, drop: 0.20, lift: 0.18, ..s }
+        bloodrig.Beat { at: 21.58, x: -1.30, z: 7.75, yaw: 5.0 * P - 0.75, hand: p3(0.0, 0.72, 0.12), blade: p3(0.0, 0.55, -0.83), bow: -0.25, drop: 0.06, lift: 0.24, ..s }
+        bloodrig.Beat { at: 21.82, x: -1.00, z: 7.45, yaw: 5.0 * P - 0.90, hand: p3(0.0, 0.00, 0.92), blade: p3(0.0, 0.10, 0.99), bow: 0.40, drop: 0.26, lead: 0.9, ..s }
+        bloodrig.Beat { at: 22.10, x: -1.10, z: 7.70, yaw: 5.0 * P - 0.70, hand: p3(0.0, -0.10, 0.80), blade: p3(0.0, 0.35, 0.93), bow: 0.25, drop: 0.20, ..s }
+        // and now it has him
+        bloodrig.Beat { at: 22.46, x: -0.95, z: 7.85, yaw: 5.0 * P - 0.30, hand: p3(0.0, 0.05, 0.60), blade: p3(0.30, 0.90, 0.20), bow: -0.05, drop: 0.14, ..s }
+        bloodrig.Beat { at: 22.72, x: -0.90, z: 9.00, yaw: 5.0 * P + 0.30, hand: p3(-0.30, 0.20, 0.45), blade: p3(-0.40, 0.80, 0.30), bow: 0.55, drop: 0.10, lift: 0.62, twist: 0.3, both: 0.3, ..s }
+        bloodrig.Beat { at: 23.05, x: -0.50, z: 10.90, yaw: 5.0 * P + 0.10, hand: p3(-0.55, -0.20, 0.15), blade: p3(-0.55, 0.00, -0.80), bow: 0.60, drop: 0.40, lift: 0.20, both: 0.0, other: p3(0.45, -0.90, 0.50), ..s }
+        bloodrig.Beat { at: 23.35, x: -0.25, z: 12.00, yaw: 5.0 * P, hand: p3(-0.74, -0.42, 0.15), blade: p3(-0.72, -0.08, -0.68), bow: 0.58, drop: 0.64, both: 0.0, other: p3(0.40, -0.98, 0.55), ..s }
+        bloodrig.Beat { at: 23.95, x: -0.05, z: 12.60, yaw: 5.0 * P, hand: p3(-0.74, -0.42, 0.20), blade: p3(-0.80, -0.06, -0.60), bow: 0.62, drop: 0.66, both: 0.0, other: p3(0.38, -1.0, 0.55), ..s }
+        bloodrig.Beat { at: 25.30, x: 0.0, z: 12.65, yaw: 5.0 * P, hand: p3(-0.72, -0.45, 0.22), blade: p3(-0.80, -0.04, -0.60), bow: 0.50, drop: 0.56, both: 0.0, other: p3(0.38, -0.95, 0.50), ..s }
+        // he is not alone any more
+        bloodrig.Beat { at: 26.20, x: 0.0, z: 12.65, yaw: 5.0 * P, hand: p3(-0.45, -0.60, 0.25), blade: p3(-0.30, -0.10, 0.90), bow: 0.15, drop: 0.20, both: 0.0, ..s }
+        bloodrig.Beat { at: 27.50, x: 0.0, z: 12.65, yaw: 5.0 * P, hand: p3(-0.20, -0.40, 0.55), blade: p3(0.0, 0.40, 0.90), bow: 0.05, drop: 0.10, both: 0.4, ..s }
+        bloodrig.Beat { at: 27.90, x: 0.0, z: 12.62, yaw: 5.0 * P, hand: p3(-0.78, 0.42, 0.22), blade: p3(-0.85, 0.80, 0.15), bow: -0.14, drop: 0.02, both: 0.0, other: p3(0.60, 0.30, 0.35), ..s }
+        bloodrig.Beat { at: 28.45, x: 0.0, z: 12.55, yaw: 5.0 * P, hand: p3(-0.78, 0.42, 0.22), blade: p3(-0.85, 0.80, 0.15), bow: -0.14, drop: 0.02, both: 0.0, other: p3(0.60, 0.30, 0.35), ..s }
+        bloodrig.Beat { at: 28.80, x: 0.0, z: 11.90, yaw: 5.0 * P, hand: p3(-0.66, -0.25, 0.18), blade: p3(-0.85, 0.25, -0.50), bow: 0.35, drop: 0.14, both: 0.3, ..s }
+        bloodrig.Beat { at: 30.55, x: 0.0, z: 6.10, yaw: 5.0 * P, hand: p3(-0.50, -0.25, 0.05), blade: p3(-0.85, 0.28, -0.48), bow: 0.35, drop: 0.16, both: 0.3, ..s }
+        // up
+        bloodrig.Beat { at: 30.72, x: 0.0, z: 5.60, yaw: 5.0 * P, hand: p3(-0.35, -0.10, 0.25), blade: p3(-0.50, 0.50, -0.70), bow: 0.40, drop: 0.36, both: 0.6, ..s }
+        bloodrig.Beat { at: 31.10, x: 0.0, z: 4.60, yaw: 5.0 * P, hand: p3(-0.08, 0.55, 0.22), blade: p3(-0.10, 0.65, -0.75), bow: -0.10, drop: 0.10, lift: 1.45, ..s }
+        bloodrig.Beat { at: 31.55, x: 0.0, z: 4.10, yaw: 5.0 * P, hand: p3(0.0, 0.78, 0.10), blade: p3(0.0, 0.50, -0.86), bow: -0.24, drop: 0.08, lift: 1.55, ..s }
+        bloodrig.Beat { at: 32.14, x: 0.0, z: 3.90, yaw: 5.0 * P, hand: p3(0.0, 0.80, 0.08), blade: p3(0.0, 0.40, -0.91), bow: -0.30, drop: 0.06, lift: 0.42, ..s }
+        bloodrig.Beat { at: 32.38, x: 0.0, z: 3.40, yaw: 5.0 * P, hand: p3(0.0, 0.00, 0.92), blade: p3(0.0, 0.00, 1.0), bow: 0.35, drop: 0.16, lift: 0.22, ..s }
+        bloodrig.Beat { at: 32.62, x: 0.0, z: 3.10, yaw: 5.0 * P, hand: p3(0.0, -0.40, 0.80), blade: p3(0.0, -0.18, 0.98), bow: 0.50, drop: 0.40, lift: 0.0, lead: 0.9, ..s }
+        bloodrig.Beat { at: 33.40, x: 0.0, z: 3.10, yaw: 5.0 * P, hand: p3(0.0, -0.42, 0.78), blade: p3(0.0, -0.16, 0.98), bow: 0.45, drop: 0.38, lead: 0.9, ..s }
+        // and there he stands, and looks at you
+        bloodrig.Beat { at: 34.50, x: 0.0, z: 3.10, yaw: 5.0 * P - 1.1, hand: p3(-0.34, -0.50, 0.42), blade: p3(-0.16, -0.70, 0.66), bow: 0.05, drop: 0.08, both: 0.0, ..s }
+        bloodrig.Beat { at: 36.00, x: 0.0, z: 3.10, yaw: 5.0 * P - 1.25, hand: p3(-0.34, -0.50, 0.42), blade: p3(-0.16, -0.70, 0.66), bow: 0.02, drop: 0.05, both: 0.0, ..s }
+        bloodrig.Beat { at: 41.00, x: 0.0, z: 3.10, yaw: 5.0 * P - 1.25, hand: p3(-0.34, -0.50, 0.42), blade: p3(-0.16, -0.70, 0.66), bow: 0.06, drop: 0.06, both: 0.0, ..s }
+    ]
+}
+
+/// Whom he looks at.
+pub fn eyes_at(w: f32, dragon: bloodrig.V3, own: bloodrig.V3, lens: bloodrig.V3) -> bloodrig.V3 {
+    if w < 4.7 { return lens }
+    if w < 5.15 { return p3(0.0, 0.45, 0.9) }
+    if w < 5.9 { return lens }
+    if w < 7.4 { return p3(0.0, 3.0, -4.4) }
+    if w > 10.5 && w < 13.9 { return p3(0.0, 0.7, 30.0) }
+    if w > 15.3 && w < 16.1 { return own }
+    if w > 17.8 && w < 18.25 { return own }
+    if w > 23.3 && w < 25.4 { return p3(0.0, 0.1, 10.5) }
+    if w > 26.1 && w < 27.3 { return p3(-5.0, 0.8, 14.5) }
+    if w > 33.6 { return lens }
+    dragon
+}
+
+/// How large he is.
+pub fn grown(w: f32) -> f32 { 1.0 + 6.0 * bloodrig.smoothstep((w - 31.45) / 0.70) }
+
+struct Key { at: f32, l: bloodrig.Lair }
+priv fn k(at: f32, x: f32, y: f32, z: f32, pitch: f32, roll: f32, ax: f32, ay: f32, az: f32, keen: f32, gape: f32) -> Key { Key { at, l: bloodrig.Lair { x, y, z, yaw: 0.0, pitch, roll, aim: p3(ax, ay, az), keen: std.f32.min(1.0, keen), gape, reach: std.f32.max(0.0, keen - 1.0) } } }
+
+priv fn dragon_keys() -> Vec<Key> {
+    [
+        k(0.0, 0.0, -0.9, -8.6, 0.0, 0.0, 0.0, 3.0, 2.0, 0.3, 0.0)
+        k(8.90, 0.0, -0.9, -8.6, -0.10, 0.0, 0.0, 3.2, 0.0, 0.5, 0.0)
+        k(9.15, 0.0, -0.8, -8.7, -0.34, 0.0, 0.0, 6.0, -1.0, 0.8, 0.3)
+        k(9.40, 0.0, -0.9, -8.0, 0.20, 0.0, 0.0, 1.6, 2.0, 0.9, 1.0)
+        k(10.10, 0.0, -0.9, -8.0, 0.16, 0.0, 0.0, 1.8, 2.0, 0.9, 1.0)
+        k(10.50, 0.0, -0.9, -7.8, 0.0, 0.0, 0.0, 2.4, 2.0, 0.8, 0.1)
+        k(11.10, 0.0, -0.6, -6.6, 0.14, 0.06, 0.0, 0.9, 2.4, 1.0, 0.9)
+        k(12.50, 0.0, -0.5, -1.6, 0.20, -0.06, 0.0, 1.0, 6.4, 1.0, 1.0)
+        k(13.20, 0.0, -0.3, 0.2, 0.16, 0.0, 0.0, 1.9, 9.6, 1.0, 1.0)
+        k(13.70, 0.0, -0.5, 0.8, 0.06, 0.0, 0.0, 2.2, 9.6, 0.9, 0.3)
+        k(14.60, 0.0, -0.8, 1.6, 0.20, 0.0, 0.0, 2.0, 7.0, 0.9, 0.0)
+        // what has he got there? It comes very near
+        k(15.70, 0.0, -0.9, 3.0, 0.50, 0.05, 0.0, 1.10, 7.35, 2.0, 0.0)
+        k(16.45, 0.0, -0.9, 3.2, 0.52, -0.05, 0.0, 0.90, 7.98, 2.0, 0.0)
+        k(16.66, 0.0, -0.9, 3.0, 0.48, 0.0, 0.0, 1.10, 7.45, 2.0, 0.1)
+        k(16.90, 0.0, -0.9, 2.7, 0.42, 0.0, 0.0, 1.35, 7.0, 2.0, 0.0)
+        k(17.08, 0.0, -0.9, 3.3, 0.52, 0.0, 0.0, 1.00, 7.80, 2.0, 0.45)
+        k(17.40, 0.0, -0.9, 3.0, 0.40, 0.0, 0.0, 1.50, 7.2, 2.0, 0.0)
+        k(18.05, 0.0, -0.8, 2.6, 0.02, 0.0, 0.0, 3.40, 6.4, 1.0, 0.3)
+        // the bite that should have been the last
+        k(18.42, 0.0, -0.9, 5.4, 0.46, 0.0, 0.0, 1.42, 9.75, 2.0, 1.0)
+        k(18.54, 0.0, -0.9, 5.5, 0.44, 0.0, 0.0, 1.32, 9.85, 2.0, 0.5)
+        k(18.90, 0.0, -0.7, 3.2, -0.36, 0.10, 0.0, 6.0, 6.0, 1.0, 1.0)
+        k(19.40, 0.0, -0.8, 2.3, -0.10, -0.06, 0.0, 4.0, 6.5, 0.9, 0.5)
+        k(20.10, 0.0, -0.9, 1.9, 0.34, 0.0, 0.0, 1.9, 6.2, 2.0, 0.1)
+        k(20.78, 0.0, -0.9, 2.0, 0.46, 0.0, 0.05, 0.84, 6.95, 2.0, 0.3)
+        k(21.00, -0.2, -0.8, 1.7, 0.34, 0.24, -1.2, 1.7, 5.7, 2.0, 0.8)
+        k(21.18, 0.1, -0.8, 1.7, 0.24, -0.05, 0.9, 2.6, 5.6, 2.0, 0.6)
+        k(21.44, 0.1, -0.9, 3.3, 0.54, 0.0, 0.25, 0.95, 7.50, 2.0, 1.0)
+        k(21.56, 0.1, -0.9, 3.3, 0.54, 0.0, 0.25, 0.95, 7.50, 2.0, 0.0)
+        k(21.80, 0.0, -0.9, 3.1, 0.58, 0.0, -0.20, 0.70, 6.90, 2.0, 0.2)
+        k(22.08, 0.3, -0.8, 2.6, 0.46, -0.16, 2.2, 1.35, 6.3, 2.0, 0.6)
+        // and across with the whole head
+        k(22.34, 0.3, -0.9, 3.0, 0.52, -0.18, 2.0, 1.00, 7.2, 2.0, 0.4)
+        k(22.56, -0.1, -0.9, 3.5, 0.54, 0.16, -0.9, 1.00, 7.7, 2.0, 0.5)
+        k(22.80, -0.3, -0.8, 2.8, 0.42, 0.22, -2.9, 1.50, 6.0, 1.0, 0.3)
+        k(23.60, 0.0, -0.8, 1.2, 0.0, 0.0, 0.0, 3.4, 7.0, 0.9, 0.0)
+        k(26.50, 0.0, -0.6, -1.0, 0.0, 0.0, 0.0, 3.2, 8.0, 0.9, 0.0)
+        k(28.60, 0.0, -0.4, -1.8, 0.05, 0.0, 0.0, 3.0, 8.0, 0.9, 0.1)
+        // fire for all of them
+        k(29.00, 0.0, -0.4, -1.8, 0.10, 0.0, -4.2, 0.8, 7.8, 1.0, 1.0)
+        k(30.40, 0.0, -0.4, -2.0, 0.10, 0.0, -2.4, 0.8, 6.2, 1.0, 1.0)
+        k(30.80, 0.0, -0.4, -2.2, 0.0, 0.0, 0.0, 3.2, 4.6, 1.0, 0.2)
+        k(31.60, 0.0, -0.5, -2.6, -0.14, 0.0, 0.0, 5.0, 4.0, 1.0, 0.25)
+        // oh no
+        k(31.84, 0.0, -0.6, -2.8, -0.20, 0.0, 1.9, 6.2, 3.2, 1.0, 0.3)
+        k(31.98, 0.0, -0.6, -2.9, -0.24, 0.0, -1.9, 6.6, 3.2, 1.0, 0.3)
+        k(32.12, 0.0, -0.6, -3.0, -0.26, 0.0, 1.9, 6.8, 3.2, 1.0, 0.3)
+        k(32.34, 0.0, -0.7, -3.1, -0.10, 0.0, 0.0, 5.0, 3.2, 1.0, 0.5)
+        k(33.00, 0.0, -1.0, -3.2, 0.30, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0)
+    ]
+}
+
+pub fn dragon_at(w: f32) -> bloodrig.Lair {
+    let list = dragon_keys()
+    let i = 0u64
+    while i + 2u64 < list.len() && w > list[i + 1u64].at { i += 1 }
+    let a = list[i]
+    let b = list[i + 1u64]
+    let p = if i > 0u64 { list[i - 1u64] } else { a }
+    let n = if i + 2u64 < list.len() { list[i + 2u64] } else { b }
+    let u = bloodrig.clamp01((w - a.at) / (b.at - a.at))
+    bloodrig.Lair {
+        x: bends(p.at, a.at, b.at, n.at, p.l.x, a.l.x, b.l.x, n.l.x, u), y: bends(p.at, a.at, b.at, n.at, p.l.y, a.l.y, b.l.y, n.l.y, u), z: bends(p.at, a.at, b.at, n.at, p.l.z, a.l.z, b.l.z, n.l.z, u), yaw: 0.0
+        pitch: bends(p.at, a.at, b.at, n.at, p.l.pitch, a.l.pitch, b.l.pitch, n.l.pitch, u), roll: bends(p.at, a.at, b.at, n.at, p.l.roll, a.l.roll, b.l.roll, n.l.roll, u)
+        aim: p3(bends(p.at, a.at, b.at, n.at, p.l.aim.x, a.l.aim.x, b.l.aim.x, n.l.aim.x, u), bends(p.at, a.at, b.at, n.at, p.l.aim.y, a.l.aim.y, b.l.aim.y, n.l.aim.y, u), bends(p.at, a.at, b.at, n.at, p.l.aim.z, a.l.aim.z, b.l.aim.z, n.l.aim.z, u))
+        keen: bloodrig.lerp(a.l.keen, b.l.keen, u), gape: bloodrig.lerp(a.l.gape, b.l.gape, bloodrig.smoothstep(u)), reach: bloodrig.lerp(a.l.reach, b.l.reach, bloodrig.smoothstep(u))
+    }
+}
+
+/// When it breathes fire.
+pub fn burning(w: f32) -> bool { w > 11.25 && w < 13.60 || w > 29.05 && w < 30.45 }
+
+/// One eye, from the first letter to the last: it never cuts.
+@derive(Copy)
+struct Sight { at: f32, eye: bloodrig.V3, aim: bloodrig.V3, wide: f32, open: f32, roll: f32 }
+priv fn e(at: f32, x: f32, y: f32, z: f32, ax: f32, ay: f32, az: f32, wide: f32, open: f32, roll: f32) -> Sight { Sight { at, eye: p3(x, y, z), aim: p3(ax, ay, az), wide, open, roll } }
+
+priv fn sights() -> Vec<Sight> {
+    [
+        e(0.0, 0.0, 1.35, 5.4, 0.12, 1.20, 0.0, 1.0, 0.0, 0.0)
+        e(2.3, 0.0, 1.25, 5.0, 0.05, 1.05, 0.0, 1.0, 0.0, 0.0)
+        e(3.6, 0.30, 0.95, 3.6, 0.0, 0.70, 0.0, 0.92, 0.05, 0.0)
+        e(5.0, 0.45, 0.88, 2.15, 0.0, 0.80, 0.0, 0.86, 0.45, 0.0)
+        e(6.1, 0.95, 0.85, 3.2, -0.10, 1.15, -1.5, 1.02, 0.15, 0.0)
+        e(7.3, 1.25, 0.60, 4.4, 0.0, 1.75, -3.0, 1.12, 0.0, 0.0)
+        e(9.0, 1.30, 0.42, 4.9, 0.0, 2.35, -3.6, 1.18, 0.0, 0.0)
+        e(10.2, 0.80, 0.60, 4.6, 0.0, 1.20, 0.6, 1.08, 0.10, 0.02)
+        e(11.2, 0.85, 0.65, 6.4, 0.0, 1.05, 2.6, 1.04, 0.0, -0.02)
+        e(12.5, 1.05, 0.55, 10.3, 0.0, 1.00, 6.6, 1.04, 0.0, 0.03)
+        e(13.3, 1.60, 0.35, 11.4, 0.0, 0.75, 8.5, 1.04, 0.0, 0.0)
+        e(14.3, 3.60, 0.70, 11.0, 0.0, 1.05, 8.3, 1.02, 0.0, 0.0)
+        e(15.4, 4.30, 0.85, 9.8, 0.0, 1.15, 7.9, 1.02, 0.0, 0.0)
+        e(16.5, 4.20, 0.75, 9.3, 0.0, 1.05, 7.8, 1.0, 0.0, 0.0)
+        e(17.6, 4.50, 0.80, 10.2, 0.0, 1.20, 8.5, 1.04, 0.0, 0.0)
+        e(18.5, 4.80, 0.50, 10.8, 0.0, 1.20, 9.0, 1.06, 0.0, -0.04)
+        e(19.5, 5.10, 0.65, 10.2, 0.0, 1.40, 8.4, 1.10, 0.0, 0.02)
+        e(20.6, 4.70, 0.50, 8.4, 0.0, 1.20, 6.7, 1.08, 0.0, -0.04)
+        e(21.5, 4.50, 0.65, 9.0, -0.1, 1.15, 7.0, 1.08, 0.0, 0.04)
+        e(22.4, 4.40, 0.55, 9.9, -0.2, 1.10, 7.7, 1.08, 0.0, -0.03)
+        e(23.3, 3.60, 0.45, 12.6, 0.0, 0.75, 11.2, 1.04, 0.0, 0.0)
+        e(24.4, 1.70, 0.55, 9.5, -0.10, 0.95, 12.6, 1.05, 0.20, 0.0)
+        e(25.6, 1.05, 0.72, 8.9, -0.15, 1.08, 12.7, 1.06, 0.10, 0.0)
+        e(27.0, 0.90, 1.45, 8.8, 0.0, 0.95, 13.2, 1.06, 0.0, 0.0)
+        e(28.2, 1.20, 0.60, 9.6, 0.0, 1.00, 12.8, 1.04, 0.0, 0.0)
+        e(29.2, 3.20, 0.50, 8.4, 0.1, 0.90, 10.2, 1.06, 0.0, 0.02)
+        e(30.4, 4.80, 0.55, 5.5, 0.0, 1.25, 5.2, 1.10, 0.0, 0.0)
+        e(31.1, 9.50, 1.10, 4.9, 0.0, 2.60, 3.0, 1.14, 0.0, -0.03)
+        e(31.55, 14.5, 1.15, 4.6, 0.0, 3.80, 1.9, 1.20, 0.0, 0.0)
+        e(32.1, 19.0, 1.30, 4.0, 0.0, 4.60, 1.2, 1.22, 0.0, 0.0)
+        e(32.6, 20.5, 1.40, 3.2, 0.0, 4.20, 0.8, 1.20, 0.0, 0.0)
+        e(34.2, 20.0, 1.50, 2.8, 0.0, 4.10, 1.8, 1.18, 0.0, 0.0)
+        e(36.0, 20.0, 1.35, 2.4, 0.0, 3.40, 2.2, 1.14, 0.45, 0.0)
+        e(41.0, 19.4, 1.30, 2.2, 0.0, 3.30, 2.2, 1.12, 0.50, 0.0)
+    ]
+}
+
+pub struct Look { pub eye: bloodrig.V3, pub aim: bloodrig.V3, pub wide: f32, pub open: f32, pub roll: f32 }
+
+pub fn look_at(w: f32) -> Look {
+    let list = sights()
+    let i = 0u64
+    while i + 2u64 < list.len() && w > list[i + 1u64].at { i += 1 }
+    let a = list[i]
+    let b = list[i + 1u64]
+    let p = if i > 0u64 { list[i - 1u64] } else { a }
+    let n = if i + 2u64 < list.len() { list[i + 2u64] } else { b }
+    let u = bloodrig.clamp01((w - a.at) / (b.at - a.at))
+    Look {
+        eye: bends3(p.at, a.at, b.at, n.at, p.eye, a.eye, b.eye, n.eye, u), aim: bends3(p.at, a.at, b.at, n.at, p.aim, a.aim, b.aim, n.aim, u)
+        wide: bends(p.at, a.at, b.at, n.at, p.wide, a.wide, b.wide, n.wide, u), open: bloodrig.lerp(a.open, b.open, u), roll: bends(p.at, a.at, b.at, n.at, p.roll, a.roll, b.roll, n.roll, u)
+    }
+}
+
+priv fn bends3(tp: f32, ta: f32, tb: f32, tn: f32, p: bloodrig.V3, a: bloodrig.V3, b: bloodrig.V3, n: bloodrig.V3, u: f32) -> bloodrig.V3 { p3(bends(tp, ta, tb, tn, p.x, a.x, b.x, n.x, u), bends(tp, ta, tb, tn, p.y, a.y, b.y, n.y, u), bends(tp, ta, tb, tn, p.z, a.z, b.z, n.z, u)) }
+
+/// Through moments without ever standing still in between.
+priv fn bends(tp: f32, ta: f32, tb: f32, tn: f32, p: f32, a: f32, b: f32, n: f32, u: f32) -> f32 {
+    let long = std.f32.max(1.0e-4, tb - ta)
+    let s0 = if ta - tp < 1.0e-4 { 0.0 } else { (b - p) / (tb - tp) * long }
+    let s1 = if tn - tb < 1.0e-4 { 0.0 } else { (n - a) / (tn - ta) * long }
+    // no further than three times what is asked: nothing swings out before it goes
+    let most = 3.0 * std.f32.abs(b - a) + 0.02
+    s0 = std.f32.max(-most, std.f32.min(most, s0))
+    s1 = std.f32.max(-most, std.f32.min(most, s1))
+    let u2 = u * u
+    let u3 = u2 * u
+    a * (2.0 * u3 - 3.0 * u2 + 1.0) + s0 * (u3 - 2.0 * u2 + u) + b * (3.0 * u2 - 2.0 * u3) + s1 * (u3 - u2)
+}
+
+/// How fast their world goes.
+pub fn pace_at(w: f32) -> f32 {
+    let out: f32 = 1.0
+    for (a, b, k) in [(12.78f32, 13.20f32, 0.55f32), (18.30, 18.62, 0.45), (20.70, 20.92, 0.55), (21.38, 21.60, 0.55), (22.42, 22.70, 0.50), (30.90, 32.20, 0.50), (32.28, 32.58, 0.22)] {
+        let into = bloodrig.smoothstep((w - a + 0.05) / 0.10) * (1.0 - bloodrig.smoothstep((w - b + 0.05) / 0.10))
+        out = std.f32.min(out, 1.0 - (1.0 - k) * into)
+    }
+    out
+}
+
+pub fn pages() -> Vec<Page> needs { Gl } {
+    [
+        Page.new(Written { text: "{\n  \"name\": \"grub\",\n  \"preset\": \"goblin\",\n  \"height\": 1.1,\n  \"weapon\": \"none\"\n}", from: 0.25, to: 1.75, melt: 2.35, slow: 0.85, gone: 5.0, mid: p3(0.12, 1.42, 0.0), wide: 3.3, letter: 92.0, w: 1536u64, h: 768u64, goal: p3(0.0, 0.0, 0.0), soft: false, edits: [] })
+        Page.new(Written { text: "{ \"name\": \"dragon\", \"height\": 6.0 }", from: 6.05, to: 6.95, melt: 7.15, slow: 0.7, gone: 9.3, mid: p3(0.0, 2.45, -4.4), wide: 6.8, letter: 84.0, w: 2048u64, h: 256u64, goal: p3(0.0, 0.0, -8.6), size: 0.036, edits: [] })
+        Page.new(Written { text: "\"weapon\": \"none\"", from: 14.60, to: 14.61, melt: 15.28, slow: 0.25, gone: 17.0, mid: p3(0.3, 1.66, 8.7), wide: 2.4, turn: 1.25, letter: 100.0, w: 1400u64, h: 200u64, goal: p3(0.0, 0.0, 8.9), size: 0.020, strong: 1.5, plate: true, edits: [Edit { at: 14.65, old: "\"none\"", new: "\"dagger\"", long: 0.45 }] })
+        Page.new(Written { text: "\"weapon\": \"dagger\"", from: 17.05, to: 17.06, melt: 17.78, slow: 0.22, gone: 19.5, mid: p3(0.3, 1.70, 8.85), wide: 2.5, turn: 1.20, letter: 92.0, w: 1500u64, h: 200u64, goal: p3(0.0, 0.0, 9.3), size: 0.020, strong: 1.5, plate: true, edits: [Edit { at: 17.12, old: "\"dagger\"", new: "\"GREATSWORD\"", long: 0.50 }] })
+        Page.new(Written { text: "$$ bloodrig crowd grub.json --count 300", from: 24.75, to: 25.55, melt: 25.90, slow: 0.6, gone: 28.0, mid: p3(-0.35, 1.62, 13.1), wide: 3.5, turn: 2.95, letter: 74.0, w: 2048u64, h: 200u64, goal: p3(0.0, 0.0, 15.0), size: 0.028, strong: 1.0, edits: [] })
+        Page.new(Written { text: "\"height\": 1.1", from: 30.95, to: 30.96, melt: 31.62, slow: 0.2, gone: 33.0, mid: p3(1.2, 2.9, 2.7), wide: 2.7, turn: 1.45, letter: 128.0, w: 1200u64, h: 200u64, goal: p3(0.0, 0.0, 3.0), size: 0.026, strong: 1.3, plate: true, edits: [Edit { at: 31.10, old: "1.1", new: "8.0", long: 0.40 }] })
+        Page.new(Written { text: "bloodrig", from: 35.6, to: 37.3, slow: 0.9, mid: p3(12.0, 1.62, 2.2), wide: 5.2, turn: 1.5708, letter: 400.0, w: 2048u64, h: 560u64, goal: p3(12.0, 0.0, 2.2), size: 0.030, middle: true, title: true, edits: [] })
+        Page.new(Written { text: "say it in JSON.", from: 37.5, to: 38.3, mid: p3(12.2, 0.78, 2.2), wide: 4.4, turn: 1.5708, letter: 62.0, w: 2048u64, h: 128u64, goal: p3(0.0, 0.0, 0.0), middle: true, strong: 1.0, edits: [] })
+        Page.new(Written { text: "github.com/Eliasdevai/bloodrig", from: 38.4, to: 39.0, mid: p3(12.3, 0.50, 2.2), wide: 4.0, turn: 1.5708, letter: 50.0, w: 2048u64, h: 110u64, goal: p3(0.0, 0.0, 0.0), middle: true, strong: 0.8, edits: [] })
+    ]
+}
+
+/// One of the army: where he comes up, when, and what he is like.
+@derive(Copy)
+pub struct Soldier { x: f32, z: f32, born: f32, size: f32, own: f32, off: f32, kind: u64 }
+
+pub fn army(many: i32, kinds: u64) -> Vec<Soldier> {
+    let d = Dice.new(11u64)
+    let out: Vec<Soldier> = []
+    for i in 0i32..many {
+        let row = (i / 20i32).to_f32()
+        let x = ((i % 20i32).to_f32() - 9.5) * 1.05 + (d.roll() - 0.5) * 0.45 + (if (i / 20i32) % 2i32 == 1i32 { 0.5 } else { 0.0 })
+        let z = 14.0 + row * 1.05 + (d.roll() - 0.5) * 0.4
+        let near = std.f32.sqrt(x * x * 0.3 + (z - 14.0) * (z - 14.0))
+        // a lane for who goes first
+        if std.f32.abs(x) < 0.85 { x = (if x < 0.0 { -0.85 } else { 0.85 }) + x * 0.15 }
+        out.push(Soldier { x, z, born: 26.0 + near * 0.125 + d.roll() * 0.25, size: 0.92 + d.roll() * 0.2, own: d.roll(), off: d.roll(), kind: std.num.min(kinds - 1u64, (d.roll() * kinds.to_f32()).to_u64()) })
+    }
+    out
+}
+
+/// Where he is now and in which moment of which movement: eight numbers for the chip.
+pub fn Soldier.now(s: Soldier, w: f32, spans: [Span]) -> [f32; 8] {
+    let starts = 28.75 + s.off * 0.25
+    let stops = 31.4 + s.off * 0.8
+    let which = if w < 27.9 + s.off * 0.3 { 0u64 } else if w < starts { 1u64 } else if w < stops { 2u64 } else { 1u64 }
+    let q = spans[which]
+    // nobody cheers as fast as the next one, and none of them in a hurry
+    let speed = if which == 2u64 { 0.84 } else if which == 1u64 { 0.62 + 0.22 * s.own } else { 0.8 + 0.3 * s.own }
+    let t = (w - (if which == 1u64 && w < 29.5 { 27.9 + s.off * 0.3 } else { 0.0 })) * speed / q.seconds + (if which == 1u64 && w < 29.5 { 0.0 } else { s.off })
+    let u = if which == 1u64 && w < 29.5 { bloodrig.clamp01(t) } else { t - std.f32.floor(t) }
+    let gone = std.f32.max(0.0, std.f32.min(w, stops) - starts)
+    let z = s.z - 2.9 * (gone - 0.25 * (1.0 - std.f32.exp(-gone * 4.0)))
+    let up = bloodrig.clamp01((w - s.born) / 0.75)
+    // half of them cannot keep their feet on the floor for joy
+    let hop: f32 = 0.0
+    if s.own > 0.5 && (w > stops + 0.3 || w > 27.95 && w < starts - 0.1) {
+        let long = 0.95 + 0.55 * s.off
+        let k = (w * (0.9 + 0.2 * s.own) + s.off * 7.0) / long
+        k = k - std.f32.floor(k)
+        // in the air for less than half a second, and then they stand again
+        let air = 0.42 / long
+        if k < air { hop = (0.13 + 0.17 * s.off) * 4.0 * (k / air) * (1.0 - k / air) * bloodrig.smoothstep((if w > 29.0 { w - stops - 0.3 } else { w - 27.95 }) * 4.0) }
+    }
+    [s.x, hop, z, P + (s.off - 0.5) * 0.25, q.from + u * q.of, if up < 1.0 { -0.05 + 1.40 * bloodrig.smoothstep(up) } else { 2.0 }, s.size, s.own]
+}
+
+/// Something that stands in the pool.
+@derive(Copy)
+pub struct Ruin { pub kind: u64, pub x: f32, pub z: f32, pub yaw: f32, pub size: f32, pub deep: f32 }
+
+/// Pillars, arches, swords of giants, dead trees and bones; never in the way of who fights or of the eye.
+pub fn scenery() -> Vec<Ruin> {
+    [
+        Ruin { kind: 1u64, x: -5.5, z: -19.0, yaw: 0.35, size: 1.30, deep: 0.20 }
+        Ruin { kind: 0u64, x: 7.5, z: -17.0, yaw: 0.20, size: 1.20, deep: 0.10 }
+        Ruin { kind: 0u64, x: 10.5, z: -20.0, yaw: 1.10, size: 1.40, deep: 0.60 }
+        Ruin { kind: 2u64, x: -11.0, z: -15.0, yaw: 0.50, size: 1.25, deep: 0.50 }
+        Ruin { kind: 3u64, x: 12.5, z: -14.0, yaw: 0.30, size: 1.30, deep: 0.10 }
+        Ruin { kind: 0u64, x: -9.0, z: -24.0, yaw: 0.70, size: 1.50, deep: 0.30 }
+        Ruin { kind: 1u64, x: 15.0, z: -27.0, yaw: -0.40, size: 1.70, deep: 0.40 }
+        Ruin { kind: 3u64, x: -15.0, z: -10.0, yaw: 1.90, size: 1.20, deep: 0.10 }
+        Ruin { kind: 4u64, x: 5.0, z: -26.0, yaw: 1.20, size: 1.60, deep: 0.30 }
+        Ruin { kind: 0u64, x: -9.5, z: 4.5, yaw: 0.40, size: 1.15, deep: 0.10 }
+        Ruin { kind: 1u64, x: -13.0, z: 9.5, yaw: 1.45, size: 1.15, deep: 0.20 }
+        Ruin { kind: 2u64, x: -10.5, z: 13.5, yaw: 1.20, size: 1.10, deep: 0.60 }
+        Ruin { kind: 3u64, x: -9.0, z: -1.5, yaw: 0.90, size: 1.00, deep: 0.10 }
+        Ruin { kind: 0u64, x: -15.0, z: 1.0, yaw: 0.10, size: 1.50, deep: 0.40 }
+        Ruin { kind: 4u64, x: -13.0, z: -5.0, yaw: 0.60, size: 1.10, deep: 0.20 }
+        Ruin { kind: 0u64, x: -12.0, z: 17.5, yaw: 0.60, size: 1.30, deep: 0.20 }
+        Ruin { kind: 3u64, x: -16.0, z: 14.0, yaw: 2.40, size: 1.50, deep: 0.10 }
+        Ruin { kind: 1u64, x: -22.0, z: -1.0, yaw: 1.70, size: 1.90, deep: 0.50 }
+        Ruin { kind: 0u64, x: -21.0, z: 6.0, yaw: 0.20, size: 1.80, deep: 0.30 }
+        Ruin { kind: 2u64, x: -19.0, z: 20.0, yaw: 1.70, size: 1.60, deep: 0.80 }
+        Ruin { kind: 0u64, x: -25.0, z: 12.0, yaw: 0.90, size: 2.10, deep: 0.60 }
+        Ruin { kind: 1u64, x: -8.0, z: 33.0, yaw: 0.15, size: 1.70, deep: 0.30 }
+        Ruin { kind: 0u64, x: 3.0, z: 35.0, yaw: 0.20, size: 1.60, deep: 0.20 }
+        Ruin { kind: 2u64, x: 10.0, z: 32.0, yaw: -0.30, size: 1.50, deep: 0.70 }
+        Ruin { kind: 0u64, x: 14.0, z: 29.0, yaw: 0.60, size: 1.50, deep: 0.30 }
+        Ruin { kind: 3u64, x: 18.0, z: 24.0, yaw: 1.10, size: 1.50, deep: 0.10 }
+        Ruin { kind: 1u64, x: 22.0, z: 36.0, yaw: -0.50, size: 2.00, deep: 0.40 }
+        Ruin { kind: 0u64, x: -16.0, z: 30.0, yaw: 0.50, size: 1.80, deep: 0.20 }
+    ]
+}
+
+/// Lightning, now and then: two short ones after each other.
+pub fn thunder(film: f32) -> f32 {
+    let out: f32 = 0.0
+    for t in [8.9f32, 9.75, 17.2, 22.9, 27.6, 31.2, 34.9] { for (d, v) in [(0.0f32, 1.0f32), (0.13, 0.6)] {
+        let u = film - t - d
+        if u >= 0.0 { out = std.f32.max(out, v * std.f32.exp(-u * 9.0)) }
+    } }
+    out
+}
+
+/// Pictures a second.
+pub const FPS: f32 = 60.0
+
+/// What he feels, and when: brows up, anger, smile, mouth open, eyes wide.
+pub fn mood_at(w: f32) -> bloodrig.Feeling {
+    let list: [(f32, f32, f32, f32, f32, f32); 40] = [
+        (0.0, 0.3, 0.0, 0.1, 0.0, 1.35), (4.4, 0.3, 0.0, 0.1, 0.0, 1.35), (4.9, 0.8, -0.4, 0.5, 0.25, 1.5), (5.5, 0.9, 0.0, 1.0, 0.45, 1.5), (5.95, 0.1, 0.0, 0.0, 0.0, 1.2), (7.5, 0.6, -0.5, -0.2, 0.2, 1.5),
+        (8.6, 1.0, -1.0, -0.6, 0.7, 1.5), (9.4, -0.6, -0.6, -0.8, 0.3, 0.25), (10.0, -0.6, -0.6, -0.8, 0.3, 0.25), (10.5, 1.0, -1.0, -0.8, 1.0, 1.5), (12.6, 1.0, -1.0, -0.7, 1.0, 1.5), (13.1, -0.5, -0.5, -0.6, 0.0, 0.15),
+        (13.8, -0.5, -0.5, -0.6, 0.0, 0.15), (14.3, 0.9, -0.8, -0.5, 0.2, 1.4), (15.2, 0.9, -0.8, -0.5, 0.2, 1.4), (15.5, 0.8, 0.0, 0.1, 0.35, 1.5), (16.0, 0.4, -0.5, -0.5, 0.0, 1.1), (16.4, -0.2, 0.5, -0.1, 0.0, 1.1),
+        (16.7, 0.9, -0.9, -0.6, 0.5, 1.5), (17.15, -0.5, -0.5, -0.6, 0.2, 0.3), (17.7, 0.6, -0.3, -0.2, 0.1, 1.3), (18.0, 1.0, -0.2, 0.6, 0.6, 1.5), (18.3, 1.0, -1.0, -0.9, 1.0, 1.5), (18.7, 1.0, -1.0, -0.9, 1.0, 1.5),
+        (19.2, 0.9, -0.3, 0.1, 0.3, 1.5), (19.7, -0.3, 0.8, 0.7, 0.2, 1.2), (20.4, -0.6, 1.0, 0.0, 0.9, 1.2), (21.2, -0.5, 1.0, -0.1, 0.6, 1.3), (22.3, -0.5, 1.0, -0.1, 0.8, 1.3), (22.6, 0.6, -0.8, -0.9, 1.0, 0.5),
+        (23.6, 0.2, -0.9, -0.9, 0.3, 0.35), (25.0, 0.7, -0.8, -0.8, 0.1, 0.9), (26.6, 0.9, -0.3, 0.1, 0.3, 1.5), (27.5, 0.2, 0.3, 0.8, 0.2, 1.3), (28.0, -0.5, 1.0, 0.3, 1.0, 1.1), (30.7, -0.6, 1.0, 0.0, 1.0, 1.2), (32.6, -0.6, 1.0, -0.2, 0.5, 1.1),
+        (33.8, 0.3, 0.2, 0.2, 0.0, 1.2), (35.0, 0.6, 0.1, 1.0, 0.25, 1.3), (41.0, 0.6, 0.1, 1.0, 0.25, 1.3),
+    ]
+    let i = 0u64
+    while i + 2u64 < list.len() && w > list[i + 1u64].0 { i += 1 }
+    let a = list[i]
+    let b = list[i + 1u64]
+    let u = bloodrig.smoothstep((w - a.0) / (b.0 - a.0))
+    // he blinks, when his eyes are open anyway
+    let beat = w * 0.37 + 0.2 * std.f32.sin(w * 1.3)
+    let lid = std.f32.exp(-std.f32.pow((beat - std.f32.floor(beat) - 0.5) * 38.0, 2.0))
+    let eyes = bloodrig.lerp(a.5, b.5, u)
+    bloodrig.Feeling { lift: bloodrig.lerp(a.1, b.1, u), anger: bloodrig.lerp(a.2, b.2, u), smile: bloodrig.lerp(a.3, b.3, u), open: bloodrig.lerp(a.4, b.4, u), eyes: bloodrig.lerp(eyes, std.f32.min(eyes, 0.12), lid) }
+}

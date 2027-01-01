@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DShadow;
+layout(location=0) in vec4 from; layout(location=1) in vec4 to; uniform mat4 lens; uniform vec2 screen; uniform sampler2D dist; out float fat; void main() { vec4 a = lens * vec4(from.xyz, 1); vec2 uv = a.xy / a.w * .5 + .5; fat = a.w > .1 && a.w < textureLod(dist, uv, 0.).a + .1 ? 1. : 0.; gl_Position = fat > .5 ? a : vec4(0, 0, 9, 1); gl_PointSize = max(1.5, from.w * screen.y / a.w); }

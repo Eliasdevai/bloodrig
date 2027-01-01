@@ -1,0 +1,3 @@
+#version 300 es
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DShadow;
+layout(location=0) in vec4 from; layout(location=1) in vec4 to; uniform mat4 lens; uniform vec2 screen; out vec2 q; out float hot; void main() { vec4 a = lens * vec4(from.xyz, 1), b = lens * vec4(to.xyz, 1); hot = to.w; vec2 d = (b.xy / b.w - a.xy / a.w) * screen; float l = length(d); d = l > .001 ? d / l : vec2(1, 0); vec2 k = vec2(gl_VertexID & 1, gl_VertexID >> 1); q = k * 2. - 1.; vec4 p = k.x < .5 ? a : b; float w = max(.7, from.w * screen.y / p.w); p.xy += (vec2(-d.y, d.x) * q.y * w + d * q.x * w) / screen * p.w * 2.; gl_Position = a.w < .1 || b.w < .1 ? vec4(0, 0, 9, 1) : p; }
