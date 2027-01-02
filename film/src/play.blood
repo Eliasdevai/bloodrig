@@ -1,0 +1,710 @@
+/// Plays a story that somebody wrote down. Nobody has to say how a step or a blow goes: the figures are the ones of a game (`Live`), and
+/// this is who tells them what to do, keeps them apart, looks at them, and says what will look wrong, before anything is drawn.
+namespace film
+
+/// Somebody while he plays.
+struct Player {
+    live: bloodrig.Live
+    high: f32
+    wide: f32
+    /// where he is for an eye that follows him
+    soft: bloodrig.V3
+    here: bool
+    came: f32
+    gone: f32
+    /// where he is going, and the act that says so
+    way: Option<u64>
+    /// the act that is under way, when it began, whether it met him it was for, and how many shots are left
+    act: Option<u64>
+    since: f32
+    met: bool
+    shots: i32
+    next: f32
+    nearest: f32
+    /// how far the blade stayed from whom it was for, and since when it is carried over the head
+    missed: f32
+    aloft: f32
+    watch: Option<Goal>
+    turns: bool
+    spots: Vec<f32>
+    wounds: u64
+    tip: Option<bloodrig.V3>
+}
+
+@derive(Copy)
+struct Bolt { p: bloodrig.V3, v: bloodrig.V3, left: f32, act: u64, on: u64 }
+
+/// Something that is wrong, from when to when.
+struct Fault { what: str, from: f32, to: f32 }
+struct Faults { list: Vec<Fault> }
+priv fn Faults.add(mut f: Faults, w: f32, what: str) {
+    for q in mut f.list { if q.what == what && w - q.to < 0.35 {
+        q.to = w
+        return
+    } }
+    f.list.push(Fault { what: what.clone(), from: w, to: w })
+}
+priv fn two(v: f32) -> f64 { (v * 100.0 + 0.5).to_i32().to_f64() / 100.0 }
+
+priv fn middle_of(p: Player) -> bloodrig.V3 { bloodrig.v3(p.soft.x, 0.58 * p.high, p.soft.z) }
+priv fn place_of(g: Goal, all: [Player]) -> bloodrig.V3 {
+    if g.at is .Some(v) { return v }
+    let m = bloodrig.v3_zero()
+    for i in g.who { m = bloodrig.v3_add(m, middle_of(all[i])) }
+    bloodrig.v3_mul(m, 1.0 / std.f32.max(1.0, g.who.len().to_f32()))
+}
+priv fn on_floor(g: Goal, all: [Player]) -> (f32, f32) {
+    if g.at is .Some(v) { return (v.x, v.z) }
+    let (x, z) = (0.0f32, 0.0f32)
+    for i in g.who {
+        x += all[i].live.x
+        z += all[i].live.z
+    }
+    let n = std.f32.max(1.0, g.who.len().to_f32())
+    (x / n, z / n)
+}
+
+struct Seen { eye: bloodrig.V3, aim: bloodrig.V3, wide: f32, roll: f32, blur: f32, shot: u64 }
+priv fn seen_from(k: Shot, all: [Player]) -> (bloodrig.V3, bloodrig.V3) {
+    let aim = place_of(k.see, all)
+    (k.from ?? bloodrig.v3(aim.x + std.f32.sin(k.round) * k.far, k.up, aim.z + std.f32.cos(k.round) * k.far), aim)
+}
+/// From one place to the next without standing still, until a cut.
+priv fn sees_at(list: [Shot], w: f32, all: [Player]) -> Seen {
+    let i = 0u64
+    while i + 1u64 < list.len() && w >= list[i + 1u64].at { i += 1 }
+    let j = if i + 1u64 < list.len() && !list[i + 1u64].cut { i + 1u64 } else { i }
+    let h = if i > 0u64 && !list[i].cut { i - 1u64 } else { i }
+    let n = if j > i && j + 1u64 < list.len() && !list[j + 1u64].cut { j + 1u64 } else { j }
+    let (pe, pa) = seen_from(list[h], all)
+    let (ae, aa) = seen_from(list[i], all)
+    let (be, ba) = seen_from(list[j], all)
+    let (ne, na) = seen_from(list[n], all)
+    let (tp, ta, tb, tn) = (list[h].at, list[i].at, if j > i { list[j].at } else { list[i].at + 1.0 }, if n > j { list[n].at } else if j > i { list[j].at } else { list[i].at + 1.0 })
+    let u = if j > i { bloodrig.clamp01((w - ta) / std.f32.max(0.001, tb - ta)) } else { 0.0 }
+    Seen {
+        eye: bends3(tp, ta, tb, tn, pe, ae, be, ne, u), aim: bends3(tp, ta, tb, tn, pa, aa, ba, na, u), wide: bends(tp, ta, tb, tn, list[h].wide, list[i].wide, list[j].wide, list[n].wide, u), roll: bends(tp, ta, tb, tn, list[h].roll, list[i].roll, list[j].roll, list[n].roll, u)
+        blur: bloodrig.lerp(list[i].blur, list[j].blur, u), shot: i
+    }
+}
+
+/// How thick somebody is for who bumps into him.
+priv fn girth(c: bloodrig.Character) -> f32 {
+    let h = c.skel.total_h
+    let foot: f32 = 0.0
+    for v in c.mesh.verts { if v.pos.y < 0.1 * h { foot = std.f32.max(foot, std.f32.sqrt(v.pos.x * v.pos.x + v.pos.z * v.pos.z)) } }
+    if foot > 0.0 { std.f32.min(0.34 * h, std.f32.max(0.15 * h, foot * 0.6)) } else { 0.34 * h }
+}
+/// How high he is with everything on his head; of an animal, what the recipe says.
+priv fn crown(c: bloodrig.Character) -> f32 {
+    let top = c.skel.total_h
+    if c.being is .Person { .. } { for v in c.mesh.verts { if v.j0.to_u64() == bloodrig.B_HEAD { top = std.f32.max(top, v.pos.y) } } }
+    top
+}
+priv fn steps_of(yaw: f32, to: f32) -> f32 {
+    let d = to - yaw
+    d - std.f32.floor(d / 6.2831853 + 0.5) * 6.2831853
+}
+priv fn shape_of(name: str, wide: i32) -> (i32, i32) {
+    let w = wide / 128i32 * 128i32
+    let h = if name == "portrait" { w * 16i32 / 9i32 } else if name == "screen" { w * 9i32 / 16i32 } else { w * 17i32 / 40i32 }
+    (w, h / 16i32 * 16i32)
+}
+
+priv fn Player.stain(mut p: Player, at: bloodrig.V3, size: f32) {
+    let r = p.live.at_rest(at)
+    let k = p.wounds % 5u64 * 4u64
+    for (i, v) in [(0u64, r.x), (1u64, r.y), (2u64, r.z), (3u64, size)] { p.spots[k + i] = v }
+    p.wounds += 1
+}
+priv fn Player.bloody(mut p: Player) {
+    if p.live.edge_at_rest() is .Some(e) {
+        let long = bloodrig.v3_len(bloodrig.v3_sub(e.1, e.0))
+        for j in 0u64..3u64 {
+            let q = bloodrig.v3_lerp(e.1, e.0, 0.04 + 0.16 * j.to_f32())
+            for (i, v) in [(0u64, q.x), (1u64, q.y), (2u64, q.z), (3u64, std.f32.min(0.10 * p.high, long * 0.20))] { p.spots[(5u64 + j) * 4u64 + i] = v }
+        }
+    }
+}
+
+/// `what`: "check", "all", or moments with commas in between.
+pub fn plays(file: str, what: str, out: str, wide: Option<i32>, quality: Option<i32>, shape: Option<str>) needs { Gl, Va, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, bloodrig.SpecError, std.json.Bad } {
+    let t0 = std.perf.now_ns()
+    let checks = what == "check"
+    let stills: Vec<f32> = []
+    if !checks && what != "all" { for s in what.split(",") { stills.push(std.num.parse_f64(s)?.to_f32()) } }
+    let q0 = script_of(file)?
+    // every recipe is tried, so that all that is wrong is told at once
+    let people: Vec<bloodrig.Character> = []
+    for r in q0.cast { if !r.recipe.is_empty() { match try { bloodrig.make_character(r.recipe)? } {
+        .Ok(c) => people.push(c)
+        .Err(e) => q0.faults.push("story.cast.${r.name}.recipe: ${e.message}")
+    } } }
+    let made: Vec<Made> = []
+    for i in 0u64..q0.things.len() { let t = q0.things[i]
+ if !t.is_empty() { match try { made_prop(t)? } {
+        .Ok(m) => made.push(m)
+        .Err(e) => q0.faults.push("story.set, recipe ${i + 1u64}: ${e.message}")
+    } } }
+    let first_folk = made.len()
+    let folk_kinds: Vec<u64> = []
+    if q0.faults.is_empty() { for i in 0u64..q0.crowd.len() { let f = q0.crowd[i]
+
+        let n = std.num.min(8i32, f.many)
+        for k in 0i32..n { match try { made_kind(if f.vary > 0.0 { bloodrig.one_of_many(f.recipe, 5u64, k.to_u64(), f.vary.to_f64())? } else { f.recipe.clone() })? } {
+            .Ok(m) => made.push(m)
+            .Err(e) => {
+                q0.faults.push("story.crowd[$i].recipe: ${e.message}")
+                break
+            }
+        } }
+        folk_kinds.push(n.to_u64())
+    } }
+    if !q0.faults.is_empty() {
+        for f in q0.faults { std.sys.Stdio.eprintln("wrong: $f") }
+        std.sys.Stdio.eprintln("${q0.faults.len()} things to put right in the story; nothing was made")
+        return
+    }
+    let form = shape ?? q0.shape
+    let (w_px, h_px) = shape_of(form, wide ?? if form == "portrait" { 1024i32 } else { 1920i32 })
+    let flat_ = w_px.to_f32() / h_px.to_f32()
+    // ---- who plays ----
+    let all: Vec<Player> = []
+    for i in 0u64..q0.cast.len() { let r = q0.cast[i]
+
+        let live = bloodrig.Live.new(people[i].clone())
+        live.stands_at(r.x, r.z)
+        let high = crown(live.c)
+        let wide_ = girth(live.c)
+        all.push(Player { live, high, wide: wide_, soft: bloodrig.v3(r.x, 0.0, r.z), here: false, came: -99.0, gone: 1.0e9, way: .None, act: .None, since: 0.0, met: false, shots: 0i32, next: 0.0, nearest: 1.0e9, missed: 1.0e9, aloft: 0.0, watch: .None, turns: false, spots: Vec.filled<f32>(32u64, 0.0), wounds: 0u64, tip: .None })
+    }
+    for i in 0u64..q0.cast.len() { let r = q0.cast[i]
+
+        if r.looks is .Some(g) {
+            let (x, z) = on_floor(g, all)
+            all[i].live.looks(std.f32.atan2(x - r.x, z - r.z))
+            all[i].watch = .Some(g.clone())
+        } else { all[i].live.looks(r.yaw) }
+    }
+    if !checks && !opens() {
+        std.sys.Stdio.eprintln("there is no graphics chip here")
+        return
+    }
+    // none when it is only checked, one otherwise
+    let draws: Vec<Stage> = []
+    let tape: Vec<Video> = []
+    let cast: Vec<Drawn> = []
+    let kinds: Vec<Kind> = []
+    let pages: Vec<Page> = []
+    let letters = Letters.new()?
+    if !checks {
+        draws.push(Stage.new(w_px, h_px)?)
+        if Video.new(w_px.to_u64(), h_px.to_u64(), if !stills.is_empty() { 14i32 } else { quality ?? 25i32 }) is .Some(v) { tape.push(v) }
+        if tape.is_empty() {
+            std.sys.Stdio.eprintln("this graphics chip has nothing that makes video")
+            return
+        }
+        for p in all { cast.push(Drawn.new(p.live.fine)?) }
+        for i in 0u64..made.len() {
+            kinds.push(if i < first_folk { Kind.cut(made[i], [0.003f32, 0.003, 0.003]) } else { Kind.new(made[i]) })
+            if i < first_folk { kinds[i].fine = 0.32 }
+        }
+        for l in q0.lines {
+            // as sharp as fits into 2048 points
+            let n = l.text.len().to_f32()
+            let letter = std.f32.min(150.0, 2048.0 * 0.92 / std.f32.max(1.0, n * 0.602))
+            let tall = (letter * 1.5).to_u64() / 8u64 * 8u64 + 8u64
+            let long = std.num.min(2048u64, (n * 0.602 * letter / 0.92).to_u64() / 8u64 * 8u64 + 16u64)
+            pages.push(Page.new(Written { text: l.text.clone(), from: l.from, to: l.to, gone: l.gone, mid: bloodrig.v3_zero(), wide: 1.0, letter, w: long, h: tall, goal: bloodrig.v3_zero(), middle: true, strong: 1.0, edits: [] }))
+        }
+    }
+    // ---- where the many stand ----
+    let many: Vec<(f32, f32, f32, f32, u64, u64)> = []
+    let d = Dice.new(11u64)
+    let base = first_folk
+    for i in 0u64..q0.crowd.len() { let f = q0.crowd[i]
+
+        let way = bloodrig.v3_norm(bloodrig.v3_sub(f.looks, bloodrig.v3(f.x, 0.0, f.z + 0.001)))
+        let gap = std.f32.max(0.7, made[base].c.skel.total_h * 0.85)
+        let row = std.num.max(1i32, (f.wide / gap).to_i32())
+        for k in 0i32..f.many {
+            let a = ((k % row).to_f32() - (row - 1i32).to_f32() * 0.5) * gap + (d.roll() - 0.5) * gap * 0.45
+            let b = (k / row).to_f32() * gap + (d.roll() - 0.5) * gap * 0.4
+            many.push((f.x + way.z * a - way.x * b, f.z - way.x * a - way.z * b, std.f32.atan2(way.x, way.z) + (d.roll() - 0.5) * 0.3, d.roll(), base + (d.roll() * folk_kinds[i].to_f32()).to_u64() % folk_kinds[i], i))
+        }
+        base += folk_kinds[i]
+    }
+    let t1 = std.perf.now_ns()
+    // ---- it begins ----
+    let air = Air.new()
+    let wrong = Faults { list: [] }
+    let heard: Vec<(f32, u32, f32)> = []
+    let blades: Vec<f32> = []
+    let moods: Vec<(f32, str)> = []
+    let bolts: Vec<Bolt> = []
+    let falls: Vec<(f32, u64)> = []
+    let w: f32 = 0.0
+    let film: f32 = 0.0
+    let shake: f32 = 0.0
+    let flash: f32 = 0.0
+    let hold: f32 = 0.0
+    let lit: [f32; 4] = [0.0; 4]
+    let next = 0u64
+    let nth = 0u64
+    let frames = 0u64
+    let shot = 1000u64
+    while w < q0.seconds {
+        let was = w
+        let pace: f32 = 1.0
+        for (a, b, k) in q0.slow { pace = std.f32.min(pace, 1.0 - (1.0 - k) * bloodrig.smoothstep((w - a + 0.05) / 0.10) * (1.0 - bloodrig.smoothstep((w - b + 0.05) / 0.10))) }
+        w += (if hold > 0.0 { std.f32.min(0.12, pace) } else { pace }) / FPS
+        hold -= 1.0 / FPS
+        film += 1.0 / FPS
+        let dt = w - was
+        for (t, m) in q0.music { if (was < t || was == 0.0) && w >= t && moods.len() < q0.music.len() && moods.len().to_f32() >= 0.0 { if moods.is_empty() || moods[moods.len() - 1u64].1 != m || w - dt <= t { moods.push((film, m.clone())) } } }
+        for (t, s, v) in q0.sounds { if was < t && w >= t {
+            if s == "splash" { heard.push((film, 11u32, 1.6 * v)) } else { heard.push((film, if s == "roar" { 12u32 } else if s == "steel" { 43u32 } else if s == "fire" { 16u32 } else if s == "crowd" { 21u32 } else { 40u32 }, v)) }
+        } }
+        for t in q0.world.thunder { if was < t && w >= t { heard.push((film, 41u32, 1.0f32)) } }
+        // ---- who comes ----
+        for i in 0u64..all.len() { if !all[i].here && w >= q0.cast[i].from {
+            all[i].here = true
+            all[i].came = if q0.cast[i].rises { w } else { -99.0 }
+            if q0.cast[i].rises {
+                let h = all[i].high
+                air.crowns(q0.cast[i].x, q0.cast[i].z, all[i].wide, 2.0 * std.f32.sqrt(h), (60.0 * h).to_i32(), 0.012 * h)
+                air.ring(q0.cast[i].x, q0.cast[i].z, 0.6 * h)
+                heard.push((film, 11u32, std.f32.min(3.0, 0.8 * h)))
+            }
+        } }
+        // ---- what they are told ----
+        while next < q0.acts.len() && q0.acts[next].at <= w {
+            let a = q0.acts[next]
+            let i = a.who
+            let who = q0.cast[i].name.clone()
+            next += 1
+            if w < q0.cast[i].from { wrong.add(w, "${a.path}: $who is not there yet, he comes at ${two(q0.cast[i].from)} s; begin later or put \"from\" earlier") }
+            if all[i].live.act == "die" {
+                wrong.add(w, "${a.path}: $who is dead by now; take \"kills\" away or this act")
+                continue
+            }
+            if all[i].act is .Some(k) { if q0.acts[k].on.is_some() && !all[i].met && all[i].live.busy() { wrong.add(w, "${a.path}: begins while ${q0.acts[k].path} (\"${q0.acts[k].what}\") is still under way; leave it ${two(all[i].live.reaches(all[i].live.act).1)} s") } }
+            if a.what == "walk" || a.what == "run" {
+                all[i].way = .Some(next - 1u64)
+                all[i].act = .None
+                continue
+            }
+            if a.what == "look" || a.what == "stand" {
+                if a.to is .Some(g) { all[i].watch = .Some(g.clone()) }
+                all[i].way = .None
+                continue
+            }
+            if all[i].way is .Some(k) { if all[i].nearest > 0.4 * all[i].high {
+                let (x, z) = on_floor(q0.acts[k].to ?? Goal { who: [], at: .None }, all)
+                let (slow, fast) = all[i].live.paces()
+                let left = std.f32.sqrt((x - all[i].live.x) * (x - all[i].live.x) + (z - all[i].live.z) * (z - all[i].live.z))
+                wrong.add(w, "${a.path}: $who is still ${two(left)} m from where ${q0.acts[k].path} sends him; he walks ${two(slow)} and runs ${two(fast)} m a second: begin that earlier, this later, or let him run")
+            } }
+            all[i].way = .None
+            let clip = if a.what == "shoot" || a.what == "breathe" { "cast" } else { a.what.clone() }
+            let mark: Option<bloodrig.Mark> = .None
+            if a.on is .Some(v) {
+                let (tx, tz, t_here, t_dead) = (all[v].live.x, all[v].live.z, all[v].here, all[v].live.act == "die")
+                mark = .Some(bloodrig.Mark { x: tx, z: tz, wide: all[v].wide, high: all[v].high })
+                all[i].watch = .Some(Goal { who: [v], at: .None })
+                if !t_here { wrong.add(w, "${a.path}: ${q0.cast[v].name} is not there yet") }
+                if t_dead { wrong.add(w, "${a.path}: ${q0.cast[v].name} is dead already") }
+                let gap = std.f32.sqrt((tx - all[i].live.x) * (tx - all[i].live.x) + (tz - all[i].live.z) * (tz - all[i].live.z))
+                let (reach, _long, far) = all[i].live.reaches(clip)
+                if a.what == "attack" && !far && gap > reach * 2.4 + all[v].wide {
+                    wrong.add(w, "${a.path}: $who cannot reach ${q0.cast[v].name}: they are ${two(gap)} m apart and his blow with a step into it goes ${two(reach * 2.4 + all[v].wide)} m; let him walk \"to\": \"${q0.cast[v].name}\" before this, or \"shoot\"")
+                }
+            }
+            let ok = if a.what == "breathe" {
+                let v = a.on ?? 0u64
+                all[i].live.breathe(bloodrig.v3(all[v].live.x, 0.55 * all[v].high, all[v].live.z), a.seconds)
+            } else { all[i].live.does(clip, mark) }
+            if !ok {
+                wrong.add(w, if a.what == "breathe" { "${a.path}: $who has no mouth that opens, so he cannot breathe fire; \"shoot\" works for everybody" } else if all[i].live.reaches(clip).1 <= 0.0 { "${a.path}: there is no \"${a.what}\"; use one of: ${words_of(DOES)}, or a clip of his recipe" } else { "${a.path}: $who is still busy with the last blow; begin ${two(all[i].live.reaches(clip).1 * 0.5)} s later" })
+                continue
+            }
+            all[i].act = .Some(next - 1u64)
+            all[i].since = w
+            all[i].met = false
+            all[i].missed = 1.0e9
+            all[i].shots = if a.what == "shoot" || a.what == "attack" && all[i].live.reaches(clip).2 { a.shots } else { 0i32 }
+            all[i].next = -1.0
+        }
+        // ---- they move ----
+        for _half in 0i32..2i32 {
+            let h = dt * 0.5
+            for i in 0u64..all.len() { if all[i].here {
+                let s = bloodrig.Steer {}
+                if all[i].way is .Some(k) {
+                    let a = q0.acts[k]
+                    let g = a.to ?? Goal { who: [], at: .None }
+                    let (x, z) = on_floor(g, all)
+                    let (dx, dz) = (x - all[i].live.x, z - all[i].live.z)
+                    let gap = std.f32.sqrt(dx * dx + dz * dz)
+                    // to somebody: as near as a blow needs
+                    let near = a.stop ?? if g.who.is_empty() { 0.05 } else { all[g.who[0]].wide + std.f32.max(all[i].wide, all[i].live.reaches("attack").0 * 0.9) }
+                    let left = std.f32.max(0.0, gap - near)
+                    all[i].nearest = left
+                    if left < 0.04 * all[i].high { all[i].way = .None } else {
+                        // he slows down before he is there
+                        let (slow, _fast) = all[i].live.paces()
+                        let much = std.f32.min(1.0, 0.25 + left / (0.35 * std.f32.max(0.3, slow)))
+                        s = bloodrig.Steer { x: dx / gap * much, z: dz / gap * much, run: a.what == "run" && left > 0.5 * all[i].high }
+                    }
+                } else if !all[i].live.busy() { if all[i].watch is .Some(g) {
+                    let (x, z) = on_floor(g, all)
+                    let off = steps_of(all[i].live.yaw, std.f32.atan2(x - all[i].live.x, z - all[i].live.z))
+                    if std.f32.abs(off) > 0.35 { all[i].turns = true }
+                    if std.f32.abs(off) < 0.05 { all[i].turns = false }
+                    if all[i].turns { all[i].live.looks(all[i].live.yaw + std.f32.max(-3.5 * h, std.f32.min(3.5 * h, off * 8.0 * h))) }
+                } }
+                all[i].live.tick(s, h)
+                for t in all[i].live.told { if t == .Step {
+                    let p = all[i]
+                    let k = std.f32.min(1.0, p.high / 4.0)
+                    air.ring(p.live.x, p.live.z, 0.14 + 0.9 * k)
+                    air.crowns(p.live.x, p.live.z, 0.06 + 0.5 * k, 0.9 + 1.6 * k, 6i32 + (20.0 * k).to_i32(), 0.007 + 0.016 * k)
+                    heard.push((film, 2u32, 0.5 + k))
+                    if p.high > 2.6 { shake = std.f32.max(shake, 0.010 * k) }
+                } }
+            } }
+            // nobody stands in anybody
+            for i in 0u64..all.len() { for j in i + 1u64..all.len() { if all[i].here && all[j].here && all[i].live.act != "die" && all[j].live.act != "die" {
+                let (dx, dz) = (all[j].live.x - all[i].live.x, all[j].live.z - all[i].live.z)
+                let gap = std.f32.max(0.001, std.f32.sqrt(dx * dx + dz * dz))
+                let deep = all[i].wide + all[j].wide - gap
+                if deep > 0.0 {
+                    let k = all[j].high / (all[i].high + all[j].high)
+                    all[i].live.stands_at(all[i].live.x - dx / gap * deep * k, all[i].live.z - dz / gap * deep * k)
+                    all[j].live.stands_at(all[j].live.x + dx / gap * deep * (1.0 - k), all[j].live.z + dz / gap * deep * (1.0 - k))
+                }
+            } } }
+            // ---- what they do to each other ----
+            for i in 0u64..all.len() { if all[i].act is .Some(k) {
+                let a = q0.acts[k]
+                if a.on is .Some(v) {
+                    let t = (all[v].live.x, all[v].live.z, all[v].wide, all[v].high)
+                    if a.what == "attack" && !all[i].met && all[i].shots == 0i32 { if all[i].live.misses(all[v].live.skin().view_of()) is .Some(near) {
+                        all[i].missed = std.f32.min(all[i].missed, near.0)
+                        if near.0 <= 0.02 + 0.012 * t.3 {
+                        let p = near.1
+                        all[i].met = true
+                        lands(mut all, q0, k, i, v, p, film, w, mut air, mut heard, mut falls)
+                        if !q0.cast[v].sparks { all[i].bloody() }
+                        hold = 0.04 + 0.07 * a.hard
+                        shake = std.f32.max(shake, 0.014 + 0.045 * a.hard)
+                        lit = [p.x, p.y, p.z, 1.0 + 3.0 * a.hard]
+                        if a.kills { flash = 0.04 }
+                    } } }
+                    if a.what == "breathe" && all[i].live.breathes() {
+                        let (m, way) = all[i].live.mouth()
+                        air.burns(m, way, all[i].high, h)
+                        shake = std.f32.max(shake, 0.010)
+                        if all[i].next < 0.0 {
+                            all[i].next = w + 0.35
+                            heard.push((film, 16u32, std.f32.min(2.0, 0.6 + 0.3 * all[i].high)))
+                        }
+                        if !all[i].met && w >= all[i].next {
+                            all[i].met = true
+                            lands(mut all, q0, k, i, v, bloodrig.v3(t.0, 0.5 * t.3, t.1), film, w, mut air, mut heard, mut falls)
+                        }
+                    }
+                    if all[i].shots > 0i32 {
+                        if all[i].next < 0.0 { for q in all[i].live.told { if q == .Loose || q == .Swing { all[i].next = w } } }
+                        if all[i].next < 0.0 && w - all[i].since > 0.7 { all[i].next = w }
+                        if all[i].next >= 0.0 && w >= all[i].next {
+                            let (m, _way) = all[i].live.mouth()
+                            let to = bloodrig.v3_norm(bloodrig.v3_sub(bloodrig.v3(t.0, 0.58 * t.3, t.1), m))
+                            bolts.push(Bolt { p: m, v: bloodrig.v3_mul(to, 26.0), left: 2.0, act: k, on: v })
+                            air.strikes(m, to, 8i32, 2.0)
+                            lit = [m.x, m.y, m.z, 2.5]
+                            heard.push((film, 42u32, 1.0f32))
+                            all[i].shots -= 1
+                            all[i].next = w + 0.11
+                        }
+                    }
+                }
+                if !all[i].live.busy() && all[i].shots == 0i32 {
+                    if a.on is .Some(v) { if a.what != "shoot" && !all[i].met && !(a.what == "attack" && all[i].live.reaches("attack").2) { wrong.add(w, "${a.path}: this blow never touched ${q0.cast[v].name}${if all[i].missed < 100.0 { ": it stayed ${two(all[i].missed)} m away" } else { "" }}; stand closer before it (\"stop\" in the walk), or keep him on the ground if he flies (in his recipe \"gait\": \"ground\", of a monster \"flies\": false)") } }
+                    all[i].act = .None
+                }
+            } }
+            for b in mut bolts {
+                b.p = bloodrig.v3_add(b.p, bloodrig.v3_mul(b.v, h))
+                b.left -= h
+                let was_at = bloodrig.v3_sub(b.p, bloodrig.v3_mul(b.v, h))
+                let tall = all[b.on].high
+                let near = b.left > 0.0 && bloodrig.v3_len(bloodrig.v3_sub(b.p, bloodrig.v3(all[b.on].live.x, 0.5 * tall, all[b.on].live.z))) < 1.5 * tall
+                if near && bloodrig.off_line(was_at, b.p, all[b.on].live.skin().view_of()).0 < 0.04 + 0.03 * tall {
+                    b.left = -1.0
+                    let i = q0.acts[b.act].who
+                    lands(mut all, q0, b.act, i, b.on, b.p, film, w, mut air, mut heard, mut falls)
+                    shake = std.f32.max(shake, 0.012 + 0.02 * q0.acts[b.act].hard)
+                    lit = [b.p.x, b.p.y, b.p.z, 2.0 + 3.0 * q0.acts[b.act].hard]
+                }
+            }
+            bolts.retain { b => b.left > 0.0 }
+        }
+        for (t, i) in falls { if was < t && w >= t && !q0.cast[i].melts {
+            let p = all[i]
+            air.crowns(p.live.x, p.live.z, 0.4 * p.high, 1.9 * std.f32.sqrt(p.high), (90.0 * p.high).to_i32(), 0.012 * std.f32.sqrt(p.high))
+            air.ring(p.live.x, p.live.z, 0.7 * p.high)
+            heard.push((film, 7u32, 1.0f32))
+            shake = std.f32.max(shake, 0.012 * p.high)
+        } }
+        // ---- blades through the air, and an eye that follows softly ----
+        let quick: f32 = 0.0
+        for p in mut all {
+            p.soft = bloodrig.v3_add(p.soft, bloodrig.v3_mul(bloodrig.v3_sub(bloodrig.v3(p.live.x, 0.0, p.live.z), p.soft), 1.0 - std.f32.exp(-dt * 7.0)))
+            let e: Option<(bloodrig.V3, bloodrig.V3)> = if p.here && p.act.is_some() { p.live.edge } else { .None }
+            if e is .Some(q) { if p.tip is .Some(o) { quick = std.f32.max(quick, bloodrig.v3_len(bloodrig.v3_sub(q.1, o)) * FPS) } }
+            p.tip = if e is .Some(q) { .Some(q.1) } else { .None }
+        }
+        for i in 0u64..all.len() { if all[i].act.is_some() { if all[i].live.edge is .Some(e) { air.swept(i, e) } } }
+        blades.push(quick)
+        air.goes(dt)
+        for i in 0u64..q0.crowd.len() { let f = q0.crowd[i]
+
+            if was < f.from && w >= f.from { for m in many { if m.5 == i && air.dice.roll() < 0.4 { air.crowns(m.0, m.1, 0.18, 1.6, 7i32, 0.02) } } }
+            for (a, _b) in f.cheers { if was < a && w >= a { heard.push((film, 21u32, 1.0f32)) } }
+        }
+        // ---- the eye ----
+        let look = sees_at(q0.eye.view_of(), w, all)
+        let cut = look.shot != shot && (shot == 1000u64 || q0.eye[look.shot].cut)
+        shot = look.shot
+        let hand = 0.006
+        let nx = std.f32.sin(film * 1.9) * hand + std.f32.sin(film * 61.0) * shake
+        let ny = std.f32.sin(film * 2.3 + 2.0) * hand + std.f32.cos(film * 73.0) * shake
+        shake *= std.f32.pow(0.76, 24.0 / FPS)
+        let eye = bloodrig.v3_add(look.eye, bloodrig.v3(nx, ny, nx * 0.5))
+        let aim = bloodrig.v3_add(look.aim, bloodrig.v3(-nx * 0.6, ny * 0.8, ny * 0.4))
+        // the same height is seen in every shape of picture
+        let tall = std.f32.tan(look.wide * 0.5) / 2.353
+        let angle = 2.0 * std.f32.atan(tall * flat_)
+        if checks { for i in 0u64..all.len() {
+            // nobody walks about with his sword over his head
+            if all[i].here && !all[i].live.busy() && all[i].live.speed > 0.1 { if all[i].live.tip_high() is .Some(y) {
+                all[i].aloft = if y > 1.12 * all[i].high && y < 2.5 * all[i].high { all[i].aloft + dt } else { 0.0 }
+                if all[i].aloft > 0.7 { wrong.add(w, "story.cast.${q0.cast[i].name}: walks with his weapon over his head; in his recipe put \"hold\": \"low\" in look and take the arms out of his idle") }
+            } }
+        } }
+        if checks && frames % 6u64 == 0u64 {
+            let p = q0.eye[look.shot].path.clone()
+            for i in q0.eye[look.shot].see.who { if all[i].here && w > all[i].came + 1.0 && all[i].gone > w && all[i].live.act != "die" {
+                let m = bloodrig.v3(all[i].live.x, 0.94 * all[i].high, all[i].live.z)
+                let (x, y) = in_picture(tall, flat_, look.eye, look.aim, look.roll, m)
+                if std.f32.abs(x) > 0.97 || std.f32.abs(y) > 1.0 { wrong.add(w, "$p: the head of ${q0.cast[i].name} is out of the picture (${if x < -0.97 { "left" } else if x > 0.97 { "right" } else if y > 0.0 { "above" } else { "below" }}); larger \"far\" or \"wide\", or aim \"see\" higher") }
+            } }
+            // does something of the scenery stand between the eye and who it looks at?
+            for i in q0.eye[look.shot].see.who { if all[i].here && w > all[i].came + 1.0 && all[i].gone > w {
+                let m = bloodrig.v3(all[i].live.x, 0.75 * all[i].high, all[i].live.z)
+                for s in q0.stones { if in_the_way(made[s.recipe].c, s, look.eye, m) {
+                    wrong.add(w, "$p: scenery at [${two(s.x)}, ${two(s.z)}] stands between the camera and ${q0.cast[i].name}; move it, or look from another side with \"round\"")
+                    break
+                } }
+            } }
+            if look.eye.y < 0.12 { wrong.add(w, "$p: the camera is under the floor; \"up\" or the second number of \"from\" must be above 0.15") }
+            for i in 0u64..all.len() { if all[i].here && all[i].gone > w {
+                let (dx, dz) = (all[i].live.x - look.eye.x, all[i].live.z - look.eye.z)
+                if dx * dx + dz * dz < all[i].wide * all[i].wide && look.eye.y < all[i].high { wrong.add(w, "$p: the camera stands inside ${q0.cast[i].name}; move it with \"far\", \"round\" or \"from\"") }
+            } }
+            for l in q0.lines { if w > l.from && w < l.gone {
+                let most = 0.92 * 2.0 * flat_ / (l.size * 2.0 * 0.602)
+                if l.text.len().to_f32() > most { wrong.add(w, "a text is too long for this shape of picture: '${l.text}' has ${l.text.len()} letters and ${most.to_i32()} fit at this size; smaller \"size\" or two texts") }
+            } }
+        }
+        let takes = stills.is_empty() && !checks
+        if nth < stills.len() && w >= stills[nth] {
+            takes = true
+            nth += 1
+        }
+        if takes {
+            let list: Vec<Actor> = []
+            let m = look.aim
+            let far: f32 = 3.0
+            for i in 0u64..all.len() { if all[i].here && w < all[i].gone + 0.5 { m = bloodrig.v3_lerp(m, all[i].soft, 1.0 / (2.0 + i.to_f32())) } }
+            for i in 0u64..all.len() { if all[i].here {
+                let p = all[i]
+                let gone = bloodrig.clamp01((w - p.gone) / 0.5)
+                if gone >= 1.0 { continue }
+                let up = w - p.came
+                let born = if gone > 0.0 { (bloodrig.lerp(1.5 * p.high, -0.1 * p.high, gone), 1.0f32) } else if up < 2.6 { (p.high * (-0.12 + 1.75 * bloodrig.smoothstep(bloodrig.clamp01(up / 1.3))), std.f32.max(0.001, std.f32.min(1.0, 1.0 - (up - 1.3) / 1.3))) } else { (0.0f32, 0.0f32) }
+                let bones = Vec.filled<f32>(cast[i].nbones * 12u64, 0.0)
+                p.live.bones(mut bones, 0u64)
+                far = std.f32.max(far, bloodrig.v3_len(bloodrig.v3_sub(p.soft, m)) + 1.2 * p.high)
+                list.push(Actor { who: i, x: p.live.x, y: 0.0, z: p.live.z, yaw: p.live.yaw, bones, fresh: w - q0.cast[i].from < dt * 1.5, born, stains: p.spots.clone() })
+            } }
+            // ---- what does not play ----
+            let sets: Vec<Vec<f32>> = [[] for _i in 0u64..kinds.len()]
+            for s in q0.stones { for v in [s.x, -s.deep, s.z, s.yaw, 0.0, 2.0, s.size, 0.35] { sets[s.recipe].push(v) } }
+            for c in many {
+                let f = q0.crowd[c.5]
+                let since = w - f.from - c.3 * 0.6
+                if since <= 0.0 { continue }
+                let glad = false
+                for (a, b) in f.cheers { if w > a + c.3 * 0.3 && w < b + c.3 * 0.4 { glad = true } }
+                let q = kinds[c.4].spans[if glad { 1u64 } else { 0u64 }]
+                let t = w * (if glad { 0.62 + 0.22 * c.3 } else { 0.8 + 0.3 * c.3 }) / q.seconds + c.3
+                for v in [c.0, 0.0, c.1, c.2, q.from + (t - std.f32.floor(t)) * q.of, if f.from > 0.0 && since < 0.75 { -0.05 + 1.40 * bloodrig.smoothstep(since / 0.75) } else { 2.0 }, 0.92 + 0.16 * c.3, c.3] { sets[c.4].push(v) }
+            }
+            for i in 0u64..kinds.len() { kinds[i].stand(sets[i], eye) }
+            let sheets: Vec<Sheet> = []
+            let reads: f32 = 0.0
+            let forth = bloodrig.v3_norm(bloodrig.v3_sub(aim, eye))
+            let right = bloodrig.q_rot(bloodrig.q_axis_angle(forth, look.roll), bloodrig.v3_norm(bloodrig.v3_cross(forth, bloodrig.v3(0.0, 1.0, 0.0))))
+            let over = bloodrig.v3_cross(right, forth)
+            let i = 0u64
+            for p in mut pages {
+                let l = q0.lines[i]
+                i += 1
+                let typed = p.keys.len()
+                if p.now(letters, w, mut air.dice) is .Some(v0) {
+                    let v = v0
+                    // it hangs before the eye; half the height of the picture is `t` there
+                    let t = 0.8 * tall
+                    let high = l.size * 2.0 * t * 1.5
+                    let wide_ = high * p.w.to_f32() / p.h.to_f32()
+                    // no wider than the picture
+                    let fits = std.f32.min(1.0, 2.0 * t * flat_ * 0.96 / wide_)
+                    high *= fits
+                    wide_ *= fits
+                    let y = if l.where_ == "top" { t * 0.84 - high } else if l.where_ == "middle" { -high * 0.5 } else { -t * 0.84 }
+                    v.at = bloodrig.v3_add(bloodrig.v3_add(eye, bloodrig.v3_mul(forth, 0.8)), bloodrig.v3_add(bloodrig.v3_mul(right, -wide_ * 0.5), bloodrig.v3_mul(over, y)))
+                    v.right = bloodrig.v3_mul(right, wide_)
+                    v.up = bloodrig.v3_mul(over, high)
+                    v.near = true
+                    v.strong *= 1.0 - bloodrig.smoothstep((w - l.gone + 0.3) / 0.3)
+                    reads = std.f32.max(reads, v.strong)
+                    sheets.push(v)
+                }
+                if p.keys.len() > typed && stills.is_empty() { heard.push((film, 1u32, 0.7f32)) }
+            }
+            let c = q0.world
+            let fires = air.lamps()
+            fires.truncate(std.num.min(fires.len(), 5u64 - q0.lamps.len()))
+            if lit[3] > 0.02 { fires.push(lit) }
+            for l in q0.lamps { fires.push(l) }
+            let sparks = with_ash(air.lights(), eye, aim, film, c.ash)
+            for b in bolts {
+                let o = bloodrig.v3_sub(b.p, bloodrig.v3_mul(b.v, 0.035))
+                for (k, thick) in [(1.0f32, 0.022f32), (0.35, 0.060)] { for x in [o.x, o.y, o.z, thick, b.p.x, b.p.y, b.p.z, k] { sparks.push(x) } }
+            }
+            let hot = if c.own { bloodrig.v3(c.moon.x, c.moon.y * 10.0, c.moon.z * 10.0) } else { bloodrig.v3(1.0, 1.0, 1.0) }
+            let cold = if c.own { bloodrig.v3(c.night.x / 0.35, c.night.y / 0.45, c.night.z) } else { bloodrig.v3(1.0, 1.0, 1.0) }
+            let churn: [f32; 4] = [0.0; 4]
+            for p in all { if p.here && w - p.came < 2.2 && w - p.came >= 0.0 { churn = [p.live.x, p.live.z, 1.2 * p.high, std.f32.sin(3.1416 * bloodrig.clamp01((w - p.came) / 2.2))] } }
+            let bolt: f32 = 0.0
+            for t in c.thunder { for (d2, v) in [(0.0f32, 1.0f32), (0.13, 0.6)] { if w - t - d2 >= 0.0 { bolt = std.f32.max(bolt, v * std.f32.exp(-(w - t - d2) * 9.0)) } } }
+            let scene = Scene {
+                eye, aim, angle, roll: look.roll, sharp: bloodrig.v3_len(bloodrig.v3_sub(aim, eye)), open: look.blur * 0.5 * (1.0 - reads), cut: cut || !stills.is_empty(), time: film, actors: list
+                mid: bloodrig.v3(m.x, 0.0, m.z), room: std.f32.min(16.0, far), lamp: bloodrig.v3(-0.45, 0.80, 0.55), behind: bloodrig.v3_norm(bloodrig.v3_lerp(bloodrig.v3_norm(bloodrig.v3(aim.x - eye.x, 2.0, aim.z - eye.z)), c.moon_at, 0.55))
+                key: bloodrig.v3_mul(c.key, c.light), back: bloodrig.v3_mul(c.back, c.light), fill: bloodrig.v3_mul(c.fill, c.light), pool_key: bloodrig.v3_mul(c.key, 2.9 * c.light), pool_fill: bloodrig.v3_mul(c.fill, 2.0 * c.light)
+                fog: bloodrig.v3(0.0160 * hot.x + 0.005 * cold.x, 0.0050 * hot.y + 0.0058 * cold.y, 0.0060 * hot.z + 0.0150 * cold.z), haze: c.haze, here: 1.0, moon: c.moon_at, bolt, beams: 0.55, fire_color: c.fire, tint: bloodrig.v3(1.0, 0.45 + 0.35 * c.fire.y, 0.30 + 0.60 * c.fire.z)
+                glow: bloodrig.v3(0.10 * c.moon.x, 0.05 * c.moon.y, 0.07 * c.moon.z), glow_at: (0.5f32, 0.48f32), flash: bloodrig.v3_mul(c.fire, flash), fade: bloodrig.smoothstep(film / 0.35) * (1.0 - bloodrig.smoothstep((w - q0.seconds + 0.6) / 0.55))
+                rings: air.rings.clone(), churn, fires, shutter: 0.85, splash: air.drops(), sparks, flames: air.fire(), sheets, hot, cold, moon_wide: c.moon_size, mountains: c.mountains, town: c.town, water: if c.own { .Some(c.water) } else { .None }
+            }
+            for s in mut draws { for v in mut tape {
+                s.shoot(mut cast, kinds, scene)
+                s.keeps(mut v)
+            } }
+        }
+        flash *= std.f32.pow(0.55, 24.0 / FPS)
+        lit[3] = lit[3] * std.f32.pow(0.66, 24.0 / FPS)
+        frames += 1
+    }
+    for i in 0u64..all.len() { if all[i].way is .Some(k) { if all[i].nearest > 0.4 * all[i].high { wrong.add(w, "${q0.acts[k].path}: ${q0.cast[i].name} never gets there before the film is over") } } }
+    for q in wrong.list { std.sys.Stdio.eprintln("${two(q.from)}${if q.to > q.from { " to ${two(q.to)}" } else { "" }} s: wrong: ${q.what}") }
+    let t2 = std.perf.now_ns()
+    if checks {
+        for i in 0u64..q0.cast.len() { let r = q0.cast[i]
+
+            let (slow, fast) = all[i].live.paces()
+            let (reach, long, _f) = all[i].live.reaches("attack")
+            std.sys.Stdio.eprintln("${r.name}: ${two(all[i].high)} m high, walks ${two(slow)} and runs ${two(fast)} m/s, its blow takes ${two(long)} s and reaches ${two(reach)} m; ends at [${two(all[i].live.x)}, ${two(all[i].live.z)}]")
+        }
+    } else { for s in mut draws { for v in mut tape {
+        s.ends(mut v)
+        v.ends()
+        let (l, r) = if stills.is_empty() { scored_by(heard, blades, moods, film) } else { (Vec.filled<f32>(stills.len() * 2000u64, 0.0), Vec.filled<f32>(stills.len() * 2000u64, 0.0)) }
+        std.sys.Fs.write(out, std.bytes.Bytes.into_vec(mp4(v, aac(l.view_of(), r.view_of()), l.len())))?
+    } } }
+    std.sys.Stdio.eprintln("$frames pictures of ${(film * 10.0).to_i32().to_f64() / 10.0} s, $w_px x $h_px; made ready in ${in_ms(t0, t1)}, played in ${in_ms(t1, t2)}, sound and file ${in_ms(t2, std.perf.now_ns())}")
+}
+
+/// A blow, a shot or a breath arrives.
+priv fn lands(mut all: Vec<Player>, q: Script, k: u64, i: u64, v: u64, p: bloodrig.V3, film: f32, w: f32, mut air: Air, mut heard: Vec<(f32, u32, f32)>, mut falls: Vec<(f32, u64)>) {
+    let a = q.acts[k]
+    // of many shots only the last one kills
+    let dead = a.kills && all[i].shots == 0i32
+    if all[v].live.act == "die" { return }
+    let (dx, dz) = (all[v].live.x - all[i].live.x, all[v].live.z - all[i].live.z)
+    let out = bloodrig.v3_norm(bloodrig.v3_add(bloodrig.v3_mul(bloodrig.v3_norm(bloodrig.v3(-dx, 0.0, -dz)), 0.5), bloodrig.v3(0.3, 0.6, 0.0)))
+    let big = std.f32.sqrt(all[v].high)
+    if q.cast[v].sparks {
+        air.strikes(p, out, (20.0 + 110.0 * a.hard).to_i32(), 2.5 + 3.0 * a.hard)
+        heard.push((film, 43u32, 0.5 + 0.6 * a.hard))
+    } else {
+        air.bleeds(p, out, (30.0 + 240.0 * a.hard).to_i32(), 1.8 + 1.6 * a.hard, (0.009 + 0.010 * a.hard) * big, 0.05 * all[v].high)
+        heard.push((film, if all[v].high > 3.0 { 3u32 } else { 5u32 }, 0.5 + 0.5 * a.hard))
+        all[v].stain(p, (0.05 + 0.06 * a.hard) * all[v].high)
+    }
+    all[v].live.struck(dx, dz, a.hard, dead)
+    all[v].way = .None
+    if dead {
+        all[v].act = .None
+        falls.push((w + 0.60, v))
+        if q.cast[v].melts {
+            all[v].gone = w + 0.12
+            for _n in 0i32..14i32 {
+                let m = bloodrig.v3(all[v].live.x + (air.dice.roll() - 0.5) * all[v].wide * 1.6, all[v].high * (0.1 + 0.85 * air.dice.roll()), all[v].live.z + (air.dice.roll() - 0.5) * all[v].wide * 1.6)
+                if q.cast[v].sparks { air.strikes(m, bloodrig.v3(0.0, 0.8, 0.0), 22i32, 5.0 * big) } else { air.bleeds(m, bloodrig.v3(0.0, 0.7, 0.0), 30i32, 3.0 * big, 0.022 * big, 0.12 * all[v].high) }
+            }
+            heard.push((film, 6u32, 1.0f32))
+        }
+    }
+}
+
+/// Whether something of the scenery hides a place from the eye: its real triangles, not a box round it.
+priv fn in_the_way(c: bloodrig.Character, s: Stone, eye: bloodrig.V3, at: bloodrig.V3) -> bool {
+    let (sin, cos) = (std.f32.sin(-s.yaw), std.f32.cos(-s.yaw))
+    // the eye and the place as the stone sees them
+    let (ax, az) = (eye.x - s.x, eye.z - s.z)
+    let (bx, bz) = (at.x - s.x, at.z - s.z)
+    let k = 1.0 / s.size
+    let a = bloodrig.v3((ax * cos + az * sin) * k, (eye.y + s.deep) * k, (az * cos - ax * sin) * k)
+    let b = bloodrig.v3((bx * cos + bz * sin) * k, (at.y + s.deep) * k, (bz * cos - bx * sin) * k)
+    let d = bloodrig.v3_sub(b, a)
+    let m = c.mesh
+    for i in 0u64..m.tris.len() / 3u64 {
+        let p = m.verts[m.tris[i * 3u64].to_u64()].pos
+        let e1 = bloodrig.v3_sub(m.verts[m.tris[i * 3u64 + 1u64].to_u64()].pos, p)
+        let e2 = bloodrig.v3_sub(m.verts[m.tris[i * 3u64 + 2u64].to_u64()].pos, p)
+        let h = bloodrig.v3_cross(d, e2)
+        let det = bloodrig.v3_dot(e1, h)
+        if std.f32.abs(det) < 1.0e-9 { continue }
+        let o = bloodrig.v3_sub(a, p)
+        let u = bloodrig.v3_dot(o, h) / det
+        if u < 0.0 || u > 1.0 { continue }
+        let q = bloodrig.v3_cross(o, e1)
+        let v = bloodrig.v3_dot(d, q) / det
+        if v < 0.0 || u + v > 1.0 { continue }
+        let t = bloodrig.v3_dot(e2, q) / det
+        if t > 0.0 && t < 0.97 { return true }
+    }
+    false
+}
+
+/// Where in the picture a place is, from -1 to 1 both ways; `tall` is how much half the height opens.
+priv fn in_picture(tall: f32, flat_: f32, eye: bloodrig.V3, aim: bloodrig.V3, roll: f32, p: bloodrig.V3) -> (f32, f32) {
+    let forth = bloodrig.v3_norm(bloodrig.v3_sub(aim, eye))
+    let right = bloodrig.q_rot(bloodrig.q_axis_angle(forth, roll), bloodrig.v3_norm(bloodrig.v3_cross(forth, bloodrig.v3(0.0, 1.0, 0.0))))
+    let d = bloodrig.v3_sub(p, eye)
+    let far = bloodrig.v3_dot(d, forth)
+    if far < 0.05 { return (9.0, 9.0) }
+    (bloodrig.v3_dot(d, right) / (far * tall * flat_), bloodrig.v3_dot(d, bloodrig.v3_cross(right, forth)) / (far * tall))
+}

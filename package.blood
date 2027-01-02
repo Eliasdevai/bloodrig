@@ -1,6 +1,6 @@
 Package {
     name: "bloodrig"
-    version: "0.12.1"
+    version: "0.13.0"
     entry: "bloodrig.main"
     ffi: Ffi { symbols: ["bloodrig_*"] }
 }

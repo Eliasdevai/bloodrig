@@ -876,6 +876,90 @@ pub fn Live.touches(s: Live, x: f32, z: f32, r: f32, high: f32) -> Option<V3> {
     .None
 }
 
+/// A place in the world as it was on the figure at rest, seen from the bone that is nearest: there a wound is painted.
+pub fn Live.at_rest(s: Live, p: V3) -> V3 {
+    let q = from_world(s, p)
+    let world = world_of(s.c.skel, s.shown)
+    let best = 0u64
+    let least: f32 = 1.0e9
+    for i in 1u64..world.len() {
+        let d = v3_len(v3_sub(world[i].c3, q))
+        if d < least {
+            least = d
+            best = i
+        }
+    }
+    m4_pt(s.c.skel.bind_world[best], m4_pt(m4_inv_rigid(world[best]), q))
+}
+
+/// Hilt and tip of what it strikes with, on the figure at rest.
+pub fn Live.edge_at_rest(s: Live) -> Option<(V3, V3)> {
+    for b in s.blows { if b.clip == "attack" && !b.far {
+        let m = s.c.skel.bind_world[b.bone]
+        return .Some((m4_pt(m, b.base), m4_pt(m, b.tip)))
+    } }
+    .None
+}
+
+/// Every point of its skin in the world, without what hangs loose: limbs as rods would count the air between horns.
+pub fn Live.skin(s: Live) -> Vec<V3> {
+    let skin = skin_of(s.c.skel, s.shown)
+    let out: Vec<V3> = []
+    for v in s.c.mesh.verts { if v.loose == 0u16 {
+        let p = v3_mul(m4_pt(skin[v.j0.to_u64()], v.pos), v.w0)
+        for (j, w) in [(v.j1, v.w1), (v.j2, v.w2), (v.j3, v.w3)] { if w > 0.0 { p = v3_add(p, v3_mul(m4_pt(skin[j.to_u64()], v.pos), w)) } }
+        out.push(s.in_world(p))
+    } }
+    out
+}
+
+/// How far a line stays from the nearest of these points, and which that is.
+pub fn off_line(a: V3, b: V3, points: [V3]) -> (f32, V3) {
+    let d = v3_sub(b, a)
+    let long = std.f32.max(1.0e-9, v3_dot(d, d))
+    let least: f32 = 1.0e18
+    let at = a
+    for p in points {
+        let q = v3_sub(p, a)
+        let k = clamp01(v3_dot(q, d) / long)
+        let r = v3_sub(q, v3_mul(d, k))
+        let far = v3_dot(r, r)
+        if far < least {
+            least = far
+            at = p
+        }
+    }
+    (std.f32.sqrt(least), at)
+}
+
+/// How far the edge stayed from a skin in this last picture, and where it was nearest. Nothing between the blows.
+pub fn Live.misses(s: Live, points: [V3]) -> Option<(f32, V3)> {
+    if s.swept.len() < 2u64 { return .None }
+    let (a0, a1) = s.swept[0]
+    let (b0, b1) = s.swept[1]
+    let out = (1.0e9f32, v3_zero())
+    for k in 1i32..=6 {
+        let t = k.to_f32() / 6.0
+        let q = off_line(v3_lerp(a0, b0, t), v3_lerp(a1, b1, t), points)
+        if q.0 < out.0 { out = q }
+    }
+    .Some(out)
+}
+
+/// How high the tip is of what it strikes with.
+pub fn Live.tip_high(s: Live) -> Option<f32> {
+    for b in s.blows { if b.clip == "attack" && !b.far { return .Some(s.in_world(m4_pt(world_of(s.c.skel, s.shown)[b.bone], b.tip)).y) } }
+    .None
+}
+
+/// How far a movement reaches, how many seconds it takes, and whether it strikes from afar.
+pub fn Live.reaches(s: Live, clip: str) -> (f32, f32, bool) {
+    if blow_named(s, clip) is .Some(b) { (b.reach, seconds_of(s, clip), b.far) } else { (0.0, seconds_of(s, clip), false) }
+}
+
+/// How fast it walks and runs, in metres a second.
+pub fn Live.paces(s: Live) -> (f32, f32) { (s.walk.stride / s.walk.seconds, s.dash.stride / s.dash.seconds) }
+
 /// A matrix for every bone, as the artist wants them, into `out` from there on; its place and the way it looks come apart from them.
 pub fn Live.bones(s: Live, mut out: [f32], from: u64) {
     let at = from

@@ -1,3 +1,5 @@
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/logo/bloodrig-dark.svg"><img src="docs/logo/bloodrig-light.svg" alt="bloodrig" width="420"></picture>
+
 ![bloodrig — say what you want, get a rigged, animated 3D model](https://github.com/user-attachments/assets/9ec5d631-1448-4206-9898-635226f38a06)
 
 ```sh
@@ -144,16 +146,26 @@ A foot that stands stays where it stands, a step is as long as the legs make it,
 
 ## A film
 
-`film/` is a film program in Blood: one line of JSON becomes a goblin, the next one a dragon, and then they have to sort it out. It draws with the graphics chip, composes the
-music and writes the `.mp4` itself, without a browser, ffmpeg or a game engine. 45 seconds at 60 pictures a second take about 85 seconds on a small desktop.
+`film/` is a film program in Blood. You write down who is in it, what they do, where the camera is and what the music feels, in one JSON file; steps, blows, wounds, splashes, sound
+and the score follow from that. It draws with the graphics chip, composes the music and writes the `.mp4` itself, without a browser, ffmpeg or a game engine.
+
+```json
+"acts": [
+  {"at": 10, "who": "paladin", "do": "run", "to": "wyrm"},
+  {"at": 12.6, "who": "paladin", "do": "attack", "on": "wyrm"}
+]
+```
 
 ```sh
 docker build -t bloodrig-toolchain:0.0.25 tools/docker && docker build -t bloodrig-film:0.0.25 film/docker
-film/make.sh goblin.mp4
+film/check.sh film/stories/blue_wyrm/story.json               # plays it without drawing and says what will look wrong, and how to put it right
+film/make.sh  film/stories/blue_wyrm/story.json wyrm.mp4      # 24 seconds at 60 pictures a second, in about 35 seconds on a small desktop
 ```
 
-It needs Linux and an Intel or AMD graphics chip that makes H.264; tried on Intel only. Its shaders are GLSL. The story is still written in code ([`film/src/story.blood`](film/src/story.blood)),
-so this is for reading and trying out, not yet a tool for your own film. More in [`film/README.md`](film/README.md).
+The checker is made for an AI as much as for you: a sword that misses by 34 cm, somebody who cannot be there in time, a head out of the picture, a pillar in front of the lens. An AI
+writes a film without touching the code. All there is to say in a story is in [`film/README.md`](film/README.md).
+
+It needs Linux and an Intel or AMD graphics chip that makes H.264; tried on Intel only. Its shaders are GLSL. Faces do not change yet in a film from a story.
 
 ## Why Blood
 

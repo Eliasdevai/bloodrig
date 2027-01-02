@@ -2,7 +2,7 @@
 /// Every option list lives here once; `bloodrig schema` writes schema/*.json from the same lists.
 namespace bloodrig
 
-pub const VERSION: str = "0.12.1"
+pub const VERSION: str = "0.13.0"
 pub const SPEC_VERSION: u32 = 1u32
 
 pub const OPT_PRESET: str = "human|dwarf|orc|elf|goblin|chibi|ogre|troll|cyclops|minotaur|werewolf|gnoll|yeti|lizardfolk|dragonborn|kobold|ratfolk|birdfolk|zombie|mummy|vampire|demon|imp|gargoyle|harpy|medusa|centaur|naga|mermaid|drider"

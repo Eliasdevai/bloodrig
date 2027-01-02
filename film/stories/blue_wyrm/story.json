@@ -1,0 +1,45 @@
+{
+  "film": 1,
+  "title": "The blue wyrm",
+  "seconds": 23,
+  "world": {"moon": "#8FD0FF", "moon_size": 1.6, "moon_at": [-20, 16], "night": "#1E3A6A", "water": "#0A4A6A", "key": "#DCEBFF", "back": "#58A8FF", "fill": "#4A5A8A", "fire": "#6FD0FF", "town": false, "light": 1.5, "ash": 0.4, "thunder": [5.1, 14.2]},
+  "set": [
+    {"recipe": "arch", "at": [-7, -10], "turn": 20},
+    {"recipe": "pillar", "at": [-9, -4]},
+    {"recipe": "tree", "at": [-10, 3], "turn": 70},
+    {"recipe": "ribs", "at": [-9, -19], "size": 1.4}
+  ],
+  "cast": {
+    "paladin": {"recipe": "paladin.json", "at": [0, 5], "looks": "wyrm"},
+    "wyrm": {"recipe": "dragon.json", "at": [0, -7], "looks": "paladin", "from": 4.5, "ends": "melts"}
+  },
+  "crowd": [
+    {"recipe": "knight.json", "many": 60, "at": [0, 13], "wide": 12, "looks": [0, 0], "from": 16.5, "cheers": [[19.8, 23]]}
+  ],
+  "acts": [
+    {"at": 0.5, "who": "paladin", "do": "walk", "to": [0, 2]},
+    {"at": 7.0, "who": "wyrm", "do": "breathe", "on": "paladin", "seconds": 1.2, "hard": 0.3},
+    {"at": 10.0, "who": "paladin", "do": "run", "to": "wyrm", "stop": 3.4},
+    {"at": 12.6, "who": "paladin", "do": "attack", "on": "wyrm"},
+    {"at": 13.9, "who": "wyrm", "do": "attack", "on": "paladin", "hard": 0.6},
+    {"at": 15.3, "who": "paladin", "do": "run", "to": "wyrm", "stop": 3.4},
+    {"at": 16.6, "who": "paladin", "do": "attack", "on": "wyrm", "kills": true},
+    {"at": 19.4, "who": "paladin", "do": "look", "to": [0, -20]},
+    {"at": 20.4, "who": "paladin", "do": "cheer"}
+  ],
+  "camera": [
+    {"at": 0, "see": "paladin", "far": 8, "round": 30, "up": 0.9},
+    {"at": 4.4, "see": "paladin", "far": 6.5, "round": 60, "up": 1.5},
+    {"at": 6.8, "see": ["paladin", "wyrm"], "far": 18, "round": 60, "up": 1.2},
+    {"at": 11.5, "see": ["paladin", "wyrm"], "far": 18, "round": 80, "up": 1.0},
+    {"at": 16.5, "see": ["paladin", "wyrm"], "far": 19, "round": 100, "up": 0.9},
+    {"at": 18.8, "see": "paladin", "far": 8, "round": 170, "up": 1.5},
+    {"at": 23, "see": "paladin", "far": 10, "round": 180, "up": 2.2}
+  ],
+  "slow": [{"from": 16.9, "to": 17.4, "speed": 0.35}],
+  "texts": [
+    {"text": "THE BLUE WYRM", "from": 0.8, "to": 4, "where": "top", "size": 0.11},
+    {"text": "nobody came back from this lake.", "from": 2.2, "to": 4.4}
+  ],
+  "music": [{"at": 0, "mood": "quiet"}, {"at": 4.2, "mood": "dread"}, {"at": 10, "mood": "fight"}, {"at": 17.9, "mood": "triumph"}]
+}

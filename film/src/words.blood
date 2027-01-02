@@ -38,7 +38,7 @@ pub struct Page {
 
 /// What a page is this moment, for the chip.
 @derive(Copy)
-pub struct Sheet { at: bloodrig.V3, right: bloodrig.V3, up: bloodrig.V3, goal: bloodrig.V3, strong: f32, melt: f32, size: f32, stays: bool, tex: u32, vao: u32, count: i32, used: f32 }
+pub struct Sheet { at: bloodrig.V3, right: bloodrig.V3, up: bloodrig.V3, goal: bloodrig.V3, strong: f32, melt: f32, size: f32, stays: bool, tex: u32, vao: u32, count: i32, used: f32, near: bool = false }
 
 /// `mid`: where its middle is; `wide`: how wide in the world; `turn`: which way it faces; `letter`: how high a letter is, in pixels of `w` by `h`.
 pub struct Written { text: str, from: f32, to: f32, melt: f32 = 1.0e9, slow: f32 = 0.7, gone: f32 = 1.0e9, mid: bloodrig.V3, wide: f32, turn: f32 = 0.0, letter: f32, w: u64, h: u64, goal: bloodrig.V3, size: f32 = 0.03, strong: f32 = 0.9, middle: bool = false, soft: bool = true, title: bool = false, plate: bool = false, edits: Vec<Edit> }
@@ -214,7 +214,7 @@ pub fn Page.now(mut p: Page, l: Letters, t: f32, mut dice: Dice) -> Option<Sheet
 
 /// The pages in the picture: letters that stand still, whatever moves behind them.
 priv fn read_out(s: Stage, q: Scene, g: Side, eye: bloodrig.V3, forth: bloodrig.V3) needs { Gl } {
-    for v in q.sheets { if v.strong > 0.0 {
+    for v in q.sheets { if v.strong > 0.0 && !(v.near && g.over) {
         on_side(g)
         Gl.disable(CULL)
         Gl.depth_mask(0u8)

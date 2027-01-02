@@ -74,6 +74,13 @@ pub struct Scene {
     pub beams: f32 = 1.0
     pub moon: bloodrig.V3
     pub glow_at: (f32, f32)
+    /// the colours of sky and pool, against those of the first film; how large the moon is; whether mountains and a town stand there
+    pub hot: bloodrig.V3 = bloodrig.V3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub cold: bloodrig.V3 = bloodrig.V3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub moon_wide: f32 = 0.150
+    pub mountains: bool = true
+    pub town: bool = true
+    pub water: Option<bloodrig.V3> = .None
     pub glow_wide: f32 = 0.45
     pub bright: f32 = 1.15
     pub glowing: f32 = 0.85
@@ -375,6 +382,9 @@ priv fn burns(s: Stage, q: Scene, g: Side, up: bloodrig.V3, right: bloodrig.V3, 
     Gl.disable(BLEND)
 }
 
+/// White with so much of a colour in it.
+priv fn tinted(c: bloodrig.V3, k: f32) -> bloodrig.V3 { bloodrig.v3(1.0 - k + k * c.x, 1.0 - k + k * c.y, 1.0 - k + k * c.z) }
+
 priv fn behind(s: Stage, q: Scene, g: Side, forth: bloodrig.V3, right: bloodrig.V3, up: bloodrig.V3, past: M4) needs { Gl } {
     on_side(g)
     Gl.disable(CULL)
@@ -393,6 +403,10 @@ priv fn behind(s: Stage, q: Scene, g: Side, forth: bloodrig.V3, right: bloodrig.
     p.f(c"here", q.here)
     p.f(c"bolt", q.bolt)
     p.v(c"moonAt", q.moon)
+    p.v(c"hot", q.hot)
+    p.v(c"cold", q.cold)
+    p.f(c"moonWide", q.moon_wide)
+    p.f2(c"stands", if q.mountains { 1.0 } else { 0.0 }, if q.town { 1.0 } else { 0.0 })
     p.m(c"lensWas", past)
     Gl.bind_array(s.none)
     Gl.draw(TRIS, 0i32, 3i32)
@@ -519,6 +533,11 @@ pub fn Stage.shoot(mut s: Stage, mut cast: Vec<Drawn>, kinds: Vec<Kind>, q: Scen
     p.v(c"lamp", sunny)
     p.v(c"key", q.pool_key)
     p.v(c"fill", q.pool_fill)
+    let (deep, glint, steep, flatly) = if q.water is .Some(c) { (bloodrig.v3_mul(c, 0.017), tinted(c, 0.65), tinted(c, 0.82), tinted(c, 0.28)) } else { (bloodrig.v3(0.017, 0.0003, 0.0013), bloodrig.v3(1.0, 0.35, 0.32), bloodrig.v3(0.95, 0.16, 0.18), bloodrig.v3(1.0, 0.72, 0.70)) }
+    p.v(c"deep", deep)
+    p.v(c"glint", glint)
+    p.v(c"steep", steep)
+    p.v(c"flatly", flatly)
     p.v(c"fog", q.fog)
     p.v(c"fireColor", q.fire_color)
     p.v4s(c"fires", fires.view_of())

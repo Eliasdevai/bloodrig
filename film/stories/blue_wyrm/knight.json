@@ -1,0 +1,13 @@
+{
+  "spec": 1,
+  "name": "iron_knight",
+  "preset": "human",
+  "look": {
+    "helmet": "greathelm",
+    "cape": true,
+    "weapon_r": "sword",
+    "weapon_l": "kite_shield",
+    "cloth": "#C42830",
+    "trim": "#E8B446"
+  }
+}

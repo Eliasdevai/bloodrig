@@ -13,6 +13,9 @@ Blood changes fast: `blood guide`, `blood guide std` and `blood map --sig 'std.j
 - A closure that captures something can only be passed straight to a call, not kept in a variable: make it a function.
 - Library calls that touch the system live in `src/io.blood` only.
 
+- Films: `film/`. Somebody who wants a film gets a `story.json` (`film/README.md`), never a change in `film/src`. Something a story cannot say yet is a new key in `script.blood`
+  and `play.blood`, for every story, with a line in that README and a check.
+
 ## Rules
 - **Same recipe, same bytes.** No clock or chance in geometry, movement or files.
 - **One list of options** (`src/spec.blood`, `src/shapes.blood`, `src/style.blood`, `src/skill.blood`): the reader and the schema both use it. After a change write the

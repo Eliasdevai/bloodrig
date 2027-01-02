@@ -1,0 +1,337 @@
+/// A film somebody wrote down: `story.json`. Who is in it, where, what they do, where the eye is, what one reads and what the music feels.
+/// Everything that is wrong is told at once, each with its place in the file and what to write instead.
+namespace film
+
+/// Somebody or a place to look at.
+pub struct Goal { pub who: Vec<u64>, pub at: Option<bloodrig.V3> }
+pub struct Role { pub name: str, pub recipe: str, pub x: f32, pub z: f32, pub looks: Option<Goal>, pub yaw: f32, pub from: f32, pub rises: bool, pub melts: bool, pub sparks: bool }
+pub struct Act { pub at: f32, pub who: u64, pub what: str, pub to: Option<Goal>, pub on: Option<u64>, pub stop: Option<f32>, pub kills: bool, pub hard: f32, pub seconds: f32, pub shots: i32, pub path: str }
+pub struct Shot { pub at: f32, pub see: Goal, pub from: Option<bloodrig.V3>, pub far: f32, pub round: f32, pub up: f32, pub wide: f32, pub blur: f32, pub roll: f32, pub cut: bool, pub path: str }
+pub struct Line { pub text: str, pub from: f32, pub to: f32, pub gone: f32, pub size: f32, pub where_: str }
+pub struct Stone { pub recipe: u64, pub x: f32, pub z: f32, pub yaw: f32, pub size: f32, pub deep: f32 }
+pub struct Folk { pub recipe: str, pub many: i32, pub x: f32, pub z: f32, pub wide: f32, pub looks: bloodrig.V3, pub from: f32, pub vary: f32, pub cheers: Vec<(f32, f32)> }
+pub struct World { pub moon: bloodrig.V3, pub night: bloodrig.V3, pub water: bloodrig.V3, pub key: bloodrig.V3, pub back: bloodrig.V3, pub fill: bloodrig.V3, pub fire: bloodrig.V3, pub own: bool, pub moon_size: f32, pub moon_at: bloodrig.V3, pub mountains: bool, pub town: bool, pub light: f32, pub haze: f32, pub ash: f32, pub thunder: Vec<f32> }
+pub struct Script { pub seconds: f32, pub shape: str, pub world: World, pub stones: Vec<Stone>, pub things: Vec<str>, pub lamps: Vec<[f32; 4]>, pub cast: Vec<Role>, pub acts: Vec<Act>, pub eye: Vec<Shot>, pub slow: Vec<(f32, f32, f32)>, pub lines: Vec<Line>, pub music: Vec<(f32, str)>, pub sounds: Vec<(f32, str, f32)>, pub crowd: Vec<Folk>, pub faults: Vec<str> }
+
+pub const DOES: [str; 11] = ["walk", "run", "look", "attack", "shoot", "breathe", "cast", "cheer", "hit", "die", "stand"]
+pub const MOODS: [str; 7] = ["silence", "quiet", "dread", "march", "fight", "sad", "triumph"]
+pub const NOISES: [str; 6] = ["roar", "splash", "steel", "fire", "boom", "crowd"]
+const TURN_: f32 = 0.017453293
+
+/// One part of the file, and where it stands in it.
+struct Node { path: str, t: bloodrig.Tree }
+struct Reader { faults: Vec<str>, names: Vec<str>, dir: str }
+
+priv fn Reader.wrong(mut r: Reader, path: str, what: str) { if r.faults.len() < 30u64 { r.faults.push("$path: $what") } }
+priv fn words_of(list: [str]) -> str {
+    let s = ""
+    for i in 0u64..list.len() { s.push("${if i > 0u64 { ", " } else { "" }}${list[i]}") }
+    s
+}
+priv fn is_one_of(list: [str], s: str) -> bool {
+    for q in list { if q == s { return true } }
+    false
+}
+priv fn of_screen(v: u8) -> f32 { std.f32.pow(v.to_f32() / 255.0, 2.2) }
+priv fn plain(raw: str) -> str { try { std.json.decode<str>(raw)? } catch { _e => raw.clone() } }
+
+/// The parts of an object; a key nobody knows is told with those that there are.
+priv fn Reader.opens(mut r: Reader, n: Node, keys: [str]) -> Vec<Node> {
+    let out: Vec<Node> = []
+    if n.t is .Fields(all) {
+        for e in all {
+            if !is_one_of(keys, e.key) { r.wrong("${n.path}.${e.key}", "there is no such key; use one of: ${words_of(keys)}") } else { out.push(Node { path: e.key.clone(), t: e.value.clone() }) }
+        }
+    } else { r.wrong(n.path, "must be an object { } with: ${words_of(keys)}") }
+    out
+}
+priv fn part(all: [Node], path: str, key: str) -> Option<Node> {
+    for n in all { if n.path == key { return .Some(Node { path: "$path.$key", t: n.t.clone() }) } }
+    .None
+}
+priv fn Reader.items(mut r: Reader, n: Option<Node>, what: str) -> Vec<Node> {
+    let .Some(q) = n else { return [] }
+    if q.t is .List(all) { return [Node { path: "${q.path}[$i]", t: all[i].clone() } for i in 0u64..all.len()] }
+    r.wrong(q.path, "must be a list [ ] of $what")
+    []
+}
+priv fn Reader.number(mut r: Reader, n: Option<Node>, lo: f32, hi: f32, none: f32) -> f32 {
+    let .Some(q) = n else { return none }
+    if q.t is .Number(v) {
+        let x = v.to_f32()
+        if x >= lo && x <= hi { return x }
+        r.wrong(q.path, "must be from $lo to $hi, not $v")
+        return none
+    }
+    r.wrong(q.path, "must be a number from $lo to $hi")
+    none
+}
+priv fn Reader.needs_number(mut r: Reader, all: [Node], path: str, key: str, lo: f32, hi: f32) -> f32 {
+    let n = part(all, path, key)
+    if n.is_none() { r.wrong(path, "needs \"$key\", a number from $lo to $hi") }
+    r.number(n, lo, hi, lo)
+}
+priv fn Reader.yes(mut r: Reader, n: Option<Node>, none: bool) -> bool {
+    let .Some(q) = n else { return none }
+    if q.t is .Text(s) { if s == "true" || s == "false" { return s == "true" } }
+    r.wrong(q.path, "must be true or false")
+    none
+}
+priv fn Reader.word(mut r: Reader, n: Option<Node>, none: str) -> str {
+    let .Some(q) = n else { return none.clone() }
+    if q.t is .Text(s) { if s.starts_with("\"") { return plain(s) } }
+    r.wrong(q.path, "must be text between quotes")
+    none.clone()
+}
+priv fn Reader.choice(mut r: Reader, n: Option<Node>, list: [str], none: str) -> str {
+    let path = if n is .Some(q) { q.path.clone() } else { "" }
+    let s = r.word(n, none)
+    if !is_one_of(list, s) {
+        r.wrong(path, "'$s' is not one of: ${words_of(list)}")
+        return none.clone()
+    }
+    s
+}
+/// A colour as light: no longer as it is written for a screen.
+priv fn Reader.colour(mut r: Reader, n: Option<Node>, none: bloodrig.V3) -> bloodrig.V3 {
+    let .Some(q) = n else { return none }
+    let s = r.word(.Some(Node { path: q.path.clone(), t: q.t.clone() }), "#000000")
+    let c = try { bloodrig.parse_hex_rgb(s)? } catch { _e => {
+        r.wrong(q.path, "must be a colour like \"#FF8A30\", not '$s'")
+        return none
+    } }
+    bloodrig.v3(of_screen(c.r), of_screen(c.g), of_screen(c.b))
+}
+priv fn Reader.numbers(mut r: Reader, n: Node, how_many: u64, what: str) -> Option<Vec<f32>> {
+    if n.t is .List(all) { if all.len() == how_many {
+        let out: Vec<f32> = []
+        for a in all { if a is .Number(v) { if v > -500.0 && v < 500.0 { out.push(v.to_f32()) } } }
+        if out.len() == how_many { return .Some(out) }
+    } }
+    r.wrong(n.path, "must be $what")
+    .None
+}
+priv fn Reader.floor_place(mut r: Reader, n: Option<Node>, none: (f32, f32)) -> (f32, f32) {
+    let .Some(q) = n else { return none }
+    match r.numbers(q, 2u64, "a place on the floor, [x, z] in metres, like [0, -4]") {
+        .Some(v) => (v[0], v[1])
+        .None => none
+    }
+}
+priv fn Reader.somebody(mut r: Reader, n: Option<Node>, path: str, key: str) -> Option<u64> {
+    let .Some(q) = n else {
+        r.wrong(path, "needs \"$key\", a name from the cast: ${words_of(r.names.view_of())}")
+        return .None
+    }
+    let s = r.word(.Some(Node { path: q.path.clone(), t: q.t.clone() }), "")
+    for i in 0u64..r.names.len() { if r.names[i] == s { return .Some(i) } }
+    r.wrong(q.path, "there is nobody called '$s'; the cast is: ${words_of(r.names.view_of())}")
+    .None
+}
+/// A name, several names, a place on the floor or a place in the air.
+priv fn Reader.goal(mut r: Reader, n: Node) -> Option<Goal> {
+    match n.t {
+        .Text(_) => match r.somebody(.Some(Node { path: n.path.clone(), t: n.t.clone() }), n.path, "") {
+            .Some(i) => .Some(Goal { who: [i], at: .None })
+            .None => .None
+        }
+        .List(all) => {
+            if all.len() > 0u64 { if all[0] is .Text(_) {
+                let who: Vec<u64> = []
+                for i in 0u64..all.len() { if r.somebody(.Some(Node { path: "${n.path}[$i]", t: all[i].clone() }), n.path, "") is .Some(k) { who.push(k) } }
+                return if who.is_empty() { .None } else { .Some(Goal { who, at: .None }) }
+            } }
+            if all.len() == 2u64 { if r.numbers(n, 2u64, "[x, z]") is .Some(v) { return .Some(Goal { who: [], at: .Some(bloodrig.v3(v[0], 0.0, v[1])) }) } }
+            match r.numbers(n, 3u64, "a name from the cast (${words_of(r.names.view_of())}), a list of names, or a place [x, y, z] in metres") {
+                .Some(v) => .Some(Goal { who: [], at: .Some(bloodrig.v3(v[0], v[1], v[2])) })
+                .None => .None
+            }
+        }
+        _ => {
+            r.wrong(n.path, "must be a name from the cast (${words_of(r.names.view_of())}), a list of names, or a place [x, y, z] in metres")
+            .None
+        }
+    }
+}
+/// A recipe: written here, a file beside the story, or one that comes with the program.
+priv fn Reader.recipe(mut r: Reader, n: Option<Node>, path: str, own: str) -> str needs { std.sys.Fs } {
+    let .Some(q) = n else {
+        r.wrong(path, "needs \"recipe\": a file beside this one, like \"knight.json\", or the recipe itself")
+        return ""
+    }
+    if q.t is .Fields(_) { return bloodrig.text_of_tree(q.t) }
+    let s = r.word(.Some(Node { path: q.path.clone(), t: q.t.clone() }), "")
+    let tries = ["${r.dir}$s", "film/$own/$s", "film/$own/$s.json", s.clone()]
+    for f in tries { if f.ends_with(".json") { 
+        let text: Option<str> = try { std.sys.Fs.read_text(f)? }
+        if text is .Some(t) { return t }
+     } }
+    r.wrong(q.path, "there is no file '$s' beside the story${if own == "set" { "; these come with the program: pillar, arch, blade, tree, ribs" } else { "" }}")
+    ""
+}
+priv fn Reader.spans(mut r: Reader, n: Option<Node>) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for q in r.items(n, "[from, to] in seconds") { if r.numbers(q, 2u64, "[from, to] in seconds") is .Some(v) { out.push((v[0], v[1])) } }
+    out
+}
+priv fn as_bright(c: bloodrig.V3, to: f32) -> bloodrig.V3 { bloodrig.v3_mul(c, to / std.f32.max(0.001, std.f32.max(c.x, std.f32.max(c.y, c.z)))) }
+
+pub fn script_of(file: str) -> Script needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bloodrig.SpecError } {
+    let text = std.sys.Fs.read_text(file)?
+    let slash: Option<u64> = try { file.rfind("/")? }
+    let dir = if slash is .Some(k) { file[0u64..k + 1u64].clone() } else { "" }
+    let r = Reader { faults: [], names: [], dir }
+    let root = "story"
+    let all = r.opens(Node { path: root.clone(), t: bloodrig.tree_of(text)? }, ["film", "title", "seconds", "shape", "world", "set", "lamps", "cast", "crowd", "acts", "camera", "slow", "texts", "music", "sounds"])
+    let _ = r.needs_number(all, root, "film", 1.0, 1.0)
+    let seconds = r.needs_number(all, root, "seconds", 1.0, 300.0)
+    let shape = r.choice(part(all, root, "shape"), ["wide", "screen", "portrait"], "wide")
+    // ---- the world ----
+    let none = bloodrig.v3_zero()
+    let w = World { moon: bloodrig.v3(1.0, 0.1, 0.1), night: bloodrig.v3(0.35, 0.45, 1.0), water: bloodrig.v3(1.0, 0.02, 0.08), key: bloodrig.v3(1.16, 1.30, 1.56), back: bloodrig.v3(2.3, 0.42, 0.30), fill: bloodrig.v3(0.22, 0.25, 0.40), fire: bloodrig.v3(1.0, 0.48, 0.18), own: false, moon_size: 0.150, moon_at: bloodrig.v3(-0.90, 0.205, -0.37), mountains: true, town: true, light: 1.0, haze: 0.014, ash: 1.0, thunder: [] }
+    if part(all, root, "world") is .Some(n) {
+        let p = n.path.clone()
+        let q = r.opens(n, ["moon", "moon_size", "moon_at", "night", "water", "key", "back", "fill", "fire", "mountains", "town", "light", "haze", "ash", "thunder"])
+        w.own = true
+        w.moon = as_bright(r.colour(part(q, p, "moon"), w.moon), 1.0)
+        w.night = as_bright(r.colour(part(q, p, "night"), w.night), 1.0)
+        w.water = as_bright(r.colour(part(q, p, "water"), w.water), 1.0)
+        if part(q, p, "key") is .Some(c) { w.key = as_bright(r.colour(.Some(c), w.key), 1.56) }
+        if part(q, p, "back") is .Some(c) { w.back = as_bright(r.colour(.Some(c), w.back), 2.3) }
+        if part(q, p, "fill") is .Some(c) { w.fill = as_bright(r.colour(.Some(c), w.fill), 0.40) }
+        if part(q, p, "fire") is .Some(c) { w.fire = as_bright(r.colour(.Some(c), w.fire), 1.0) }
+        w.moon_size *= r.number(part(q, p, "moon_size"), 0.1, 5.0, 1.0)
+        if part(q, p, "moon_at") is .Some(c) { if r.numbers(c, 2u64, "[round, high] in degrees: round 0 is behind the stage (-z), 90 to the right (+x); high 0 is the horizon") is .Some(v) {
+            let (a, h) = (v[0] * TURN_, std.f32.max(1.0, std.f32.min(80.0, v[1])) * TURN_)
+            w.moon_at = bloodrig.v3(std.f32.sin(a) * std.f32.cos(h), std.f32.sin(h), -std.f32.cos(a) * std.f32.cos(h))
+        } }
+        w.mountains = r.yes(part(q, p, "mountains"), true)
+        w.town = r.yes(part(q, p, "town"), true)
+        w.light = r.number(part(q, p, "light"), 0.1, 4.0, 1.0)
+        w.haze = r.number(part(q, p, "haze"), 0.0, 1.0, 0.14) * 0.1
+        w.ash = r.number(part(q, p, "ash"), 0.0, 3.0, 1.0)
+        for t in r.items(part(q, p, "thunder"), "moments in seconds") { w.thunder.push(r.number(.Some(t.clone()), 0.0, seconds, 0.0)) }
+    }
+    // ---- who ----
+    let cast: Vec<Role> = []
+    let nodes: Vec<Node> = []
+    if part(all, root, "cast") is .Some(n) { if n.t is .Fields(list) { for e in list {
+        r.names.push(e.key.clone())
+        nodes.push(Node { path: "${n.path}.${e.key}", t: e.value.clone() })
+    } } else { r.wrong(n.path, "must be an object: { \"hero\": { \"recipe\": \"knight.json\", \"at\": [0, 0] } }") } } else { r.wrong(root, "needs \"cast\": { \"hero\": { \"recipe\": \"knight.json\", \"at\": [0, 0] } }") }
+    if nodes.len() > 8u64 { r.wrong("story.cast", "at most 8; for more, use \"crowd\"") }
+    for n in nodes {
+        let p = n.path.clone()
+        let q = r.opens(Node { path: p.clone(), t: n.t.clone() }, ["recipe", "at", "looks", "from", "comes", "ends", "bleeds"])
+        let (x, z) = r.floor_place(part(q, p, "at"), (0.0, 0.0))
+        let looks: Option<Goal> = .None
+        let yaw: f32 = 0.0
+        if part(q, p, "looks") is .Some(g) { if g.t is .Number(v) { yaw = v.to_f32() * TURN_ } else { looks = r.goal(g) } }
+        let from = r.number(part(q, p, "from"), 0.0, seconds, 0.0)
+        cast.push(Role {
+            name: r.names[cast.len()].clone(), recipe: r.recipe(part(q, p, "recipe"), p, "cast"), x, z, looks, yaw, from
+            rises: r.choice(part(q, p, "comes"), ["rises", "stands"], if from > 0.0 { "rises" } else { "stands" }) == "rises", melts: r.choice(part(q, p, "ends"), ["lies", "melts"], "lies") == "melts", sparks: r.choice(part(q, p, "bleeds"), ["blood", "sparks"], "blood") == "sparks"
+        })
+    }
+    // ---- what stands there ----
+    let things: Vec<str> = []
+    let stones: Vec<Stone> = []
+    for n in r.items(part(all, root, "set"), "{ \"recipe\": \"pillar\", \"at\": [x, z] }") {
+        let p = n.path.clone()
+        let q = r.opens(n, ["recipe", "at", "turn", "size", "deep"])
+        let recipe = r.recipe(part(q, p, "recipe"), p, "set")
+        let k = things.len()
+        for i in 0u64..things.len() { if things[i] == recipe { k = i } }
+        if k == things.len() { things.push(recipe) }
+        let (x, z) = r.floor_place(part(q, p, "at"), (0.0, 0.0))
+        stones.push(Stone { recipe: k, x, z, yaw: r.number(part(q, p, "turn"), -360.0, 360.0, 0.0) * TURN_, size: r.number(part(q, p, "size"), 0.05, 20.0, 1.0), deep: r.number(part(q, p, "deep"), -20.0, 20.0, 0.1) })
+    }
+    let lamps: Vec<[f32; 4]> = []
+    for n in r.items(part(all, root, "lamps"), "{ \"at\": [x, y, z], \"power\": 4 }") {
+        let p = n.path.clone()
+        let q = r.opens(n, ["at", "power"])
+        if part(q, p, "at") is .Some(a) { if r.numbers(a, 3u64, "a place [x, y, z] in metres") is .Some(v) { lamps.push([v[0], v[1], v[2], r.number(part(q, p, "power"), 0.0, 40.0, 3.0)]) } }
+    }
+    if lamps.len() > 3u64 { r.wrong("story.lamps", "at most 3: fire, shots and blows need the other three") }
+    let crowd: Vec<Folk> = []
+    for n in r.items(part(all, root, "crowd"), "{ \"recipe\": \"grub.json\", \"many\": 80, \"at\": [x, z] }") {
+        let p = n.path.clone()
+        let q = r.opens(n, ["recipe", "many", "at", "wide", "looks", "from", "vary", "cheers"])
+        let (x, z) = r.floor_place(part(q, p, "at"), (0.0, 0.0))
+        let (lx, lz) = r.floor_place(part(q, p, "looks"), (0.0, 0.0))
+        crowd.push(Folk { recipe: r.recipe(part(q, p, "recipe"), p, "cast"), many: r.number(part(q, p, "many"), 1.0, 400.0, 60.0).to_i32(), x, z, wide: r.number(part(q, p, "wide"), 1.0, 60.0, 12.0), looks: bloodrig.v3(lx, 0.0, lz), from: r.number(part(q, p, "from"), 0.0, seconds, 0.0), vary: r.number(part(q, p, "vary"), 0.0, 1.0, 0.5), cheers: r.spans(part(q, p, "cheers")) })
+    }
+    // ---- what happens ----
+    let acts: Vec<Act> = []
+    for n in r.items(part(all, root, "acts"), "{ \"at\": 2, \"who\": \"hero\", \"do\": \"walk\", \"to\": [0, -4] }") {
+        let p = n.path.clone()
+        let q = r.opens(n, ["at", "who", "do", "to", "on", "stop", "kills", "hard", "seconds", "shots"])
+        let at = r.needs_number(q, p, "at", 0.0, seconds)
+        let who = r.somebody(part(q, p, "who"), p, "who") ?? 0u64
+        let what = r.word(part(q, p, "do"), "")
+        if what.is_empty() { r.wrong(p, "needs \"do\", one of: ${words_of(DOES)}, or a clip of its own recipe") }
+        let to: Option<Goal> = if part(q, p, "to") is .Some(g) { r.goal(g) } else { .None }
+        let on: Option<u64> = if part(q, p, "on") is .Some(g) { r.somebody(.Some(g), p, "on") } else { .None }
+        if to.is_none() && is_one_of(["walk", "run", "look"], what) && part(q, p, "to").is_none() { r.wrong(p, "\"$what\" needs \"to\": a place [x, z] or a name") }
+        if on.is_none() && is_one_of(["attack", "shoot", "breathe"], what) && part(q, p, "on").is_none() { r.wrong(p, "\"$what\" needs \"on\": the name of whom it is for") }
+        let stop: Option<f32> = if part(q, p, "stop") is .Some(g) { .Some(r.number(.Some(g), 0.0, 100.0, 0.0)) } else { .None }
+        let kills = r.yes(part(q, p, "kills"), false)
+        acts.push(Act { at, who, what, to, on, stop, kills, hard: r.number(part(q, p, "hard"), 0.0, 1.0, if kills { 1.0 } else { 0.5 }), seconds: r.number(part(q, p, "seconds"), 0.2, 20.0, 1.2), shots: r.number(part(q, p, "shots"), 1.0, 30.0, 1.0).to_i32(), path: p })
+    }
+    for i in 1u64..std.num.max(1u64, acts.len()) { if acts[i].at < acts[i - 1u64].at { r.wrong(acts[i].path, "comes before ${acts[i - 1u64].path}: put acts in order of \"at\"") } }
+    // ---- the eye ----
+    let eye: Vec<Shot> = []
+    for n in r.items(part(all, root, "camera"), "{ \"at\": 0, \"see\": \"hero\", \"far\": 4, \"round\": 30 }") {
+        let p = n.path.clone()
+        let q = r.opens(n, ["at", "see", "from", "far", "round", "up", "wide", "blur", "roll", "cut"])
+        let at = r.needs_number(q, p, "at", 0.0, seconds)
+        let see: Option<Goal> = if part(q, p, "see") is .Some(g) { r.goal(g) } else { .None }
+        if part(q, p, "see").is_none() { r.wrong(p, "needs \"see\": a name, a list of names or a place [x, y, z]") }
+        let from: Option<bloodrig.V3> = .None
+        if part(q, p, "from") is .Some(g) {
+            if r.numbers(g, 3u64, "a place [x, y, z] in metres; or leave it out and give \"far\", \"round\" and \"up\"") is .Some(v) { from = .Some(bloodrig.v3(v[0], v[1], v[2])) }
+            if part(q, p, "far").is_some() || part(q, p, "round").is_some() { r.wrong(p, "has both \"from\" and \"far\"/\"round\": take one of them") }
+        }
+        eye.push(Shot { at, see: see ?? Goal { who: [], at: .Some(none) }, from, far: r.number(part(q, p, "far"), 0.3, 200.0, 5.0), round: r.number(part(q, p, "round"), -720.0, 720.0, 0.0) * TURN_, up: r.number(part(q, p, "up"), 0.15, 60.0, 1.1), wide: r.number(part(q, p, "wide"), 10.0, 110.0, 52.0) * TURN_, blur: r.number(part(q, p, "blur"), 0.0, 1.0, 0.0), roll: r.number(part(q, p, "roll"), -45.0, 45.0, 0.0) * TURN_, cut: r.yes(part(q, p, "cut"), false), path: p })
+    }
+    if eye.is_empty() && part(all, root, "camera").is_none() { r.wrong(root, "needs \"camera\": [ { \"at\": 0, \"see\": \"hero\", \"far\": 4, \"round\": 30 } ]") }
+    for i in 1u64..std.num.max(1u64, eye.len()) { if eye[i].at <= eye[i - 1u64].at { r.wrong(eye[i].path, "\"at\" must be later than that of ${eye[i - 1u64].path}") } }
+    // ---- time, words and sound ----
+    let slow: Vec<(f32, f32, f32)> = []
+    for n in r.items(part(all, root, "slow"), "{ \"from\": 5, \"to\": 5.5, \"speed\": 0.4 }") {
+        let p = n.path.clone()
+        let q = r.opens(n, ["from", "to", "speed"])
+        slow.push((r.needs_number(q, p, "from", 0.0, seconds), r.needs_number(q, p, "to", 0.0, seconds), r.number(part(q, p, "speed"), 0.1, 1.0, 0.5)))
+    }
+    let lines: Vec<Line> = []
+    for n in r.items(part(all, root, "texts"), "{ \"text\": \"THE LAKE\", \"from\": 1, \"to\": 4 }") {
+        let p = n.path.clone()
+        let q = r.opens(n, ["text", "from", "to", "where", "size"])
+        let text = r.word(part(q, p, "text"), "")
+        if text.is_empty() { r.wrong(p, "needs \"text\"") }
+        for c in std.bytes.of_str(text) { if c < 32u8 || c > 126u8 {
+            r.wrong("$p.text", "only plain letters, figures and signs (ASCII), on one line: write another text with its own \"where\" for a second line")
+            break
+        } }
+        let from = r.needs_number(q, p, "from", 0.0, seconds)
+        let gone = r.needs_number(q, p, "to", 0.0, seconds + 1.0)
+        if gone <= from { r.wrong("$p.to", "must be later than \"from\"") }
+        let size = r.number(part(q, p, "size"), 0.02, 0.4, 0.07)
+        lines.push(Line { text, from, to: from + std.f32.min(0.9, (gone - from) * 0.35), gone, size, where_: r.choice(part(q, p, "where"), ["top", "middle", "bottom"], "bottom") })
+    }
+    let music: Vec<(f32, str)> = []
+    for n in r.items(part(all, root, "music"), "{ \"at\": 0, \"mood\": \"dread\" }") {
+        let p = n.path.clone()
+        let q = r.opens(n, ["at", "mood"])
+        music.push((r.needs_number(q, p, "at", 0.0, seconds), r.choice(part(q, p, "mood"), MOODS, "silence")))
+    }
+    for i in 1u64..std.num.max(1u64, music.len()) { if music[i].0 <= music[i - 1u64].0 { r.wrong("story.music[$i].at", "must be later than the one before") } }
+    if music.len() > 12u64 { r.wrong("story.music", "at most 12 moods") }
+    let sounds: Vec<(f32, str, f32)> = []
+    for n in r.items(part(all, root, "sounds"), "{ \"at\": 3, \"sound\": \"roar\" }") {
+        let p = n.path.clone()
+        let q = r.opens(n, ["at", "sound", "loud"])
+        sounds.push((r.needs_number(q, p, "at", 0.0, seconds), r.choice(part(q, p, "sound"), NOISES, "boom"), r.number(part(q, p, "loud"), 0.0, 3.0, 1.0)))
+    }
+    Script { seconds, shape, world: w, stones, things, lamps, cast, acts, eye, slow, lines, music, sounds, crowd, faults: r.faults }
+}

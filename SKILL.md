@@ -1,6 +1,6 @@
 ---
 name: bloodrig
-description: Make rigged, animated 3D game models (characters, monsters, creatures, weapons, props) and spell effects from a short JSON recipe, as .glb, sprite sheets or a web page. Use when somebody asks for a 3D model, game character, enemy, creature, item, sprite sheet or spell effect in a stylised look. Not for realistic people or for editing an existing mesh.
+description: Make rigged, animated 3D game models (characters, monsters, creatures, weapons, props) and spell effects from a short JSON recipe, as .glb, sprite sheets, a web page or a short film. Use when somebody asks for a 3D model, game character, enemy, creature, item, sprite sheet, spell effect or animated scene in a stylised look. Not for realistic people or for editing an existing mesh.
 ---
 
 # Using bloodrig
@@ -41,6 +41,10 @@ Do not use `bloodrig make` yourself: that starts another AI to write the recipe,
 - **Too much glow.** A few small parts, never a whole body.
 - **Cracks, lava and rust** are for requests they fit. A farmer has none.
 - **Gold under blue light** turns green: use a warm or white rim.
+
+## A film
+Asked for a video, a trailer or a scene? **Do not change any code.** Write a `story.json` beside the recipes and read `film/README.md` first: it has every key and an example. Then
+`film/check.sh my/story.json` until it finds nothing wrong, `film/look.sh my/story.json 2,5,9` and look at the pictures, and `film/make.sh my/story.json my.mp4`. Linux with an Intel or AMD chip, and Docker.
 
 ## More
 ```sh

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.0 — 2027-01-02
+
+- Films from a file: `film/make.sh story.json film.mp4`. Who, what they do, the camera, text, music and the world round them in JSON; any recipe can play in it. Wide, screen or
+  portrait. `film/check.sh story.json` plays it without drawing and tells what will look wrong, where in the file, and what to write instead. `film/stories/blue_wyrm` is an example.
+- Blows in a film count when the blade meets the real skin, and no longer the air under somebody who flies.
+- The rune paladin carries his sword beside his leg, in the studio and the arena too; he walked with it over his head.
+- A logo: a b of three bones (`docs/logo`).
+
 ## 0.12.1 — 2027-01-02
 
 - `rig.live(recipe)`: a figure that somebody plays, made anew for every picture. Feet stay where they stand, blows go through the whole body and land when the blade is there,
