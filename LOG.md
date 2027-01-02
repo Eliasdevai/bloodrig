@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.1 — 2027-01-02
+
+- `rig.live(recipe)`: a figure that somebody plays, made anew for every picture. Feet stay where they stand, blows go through the whole body and land when the blade is there,
+  archers draw the bow, a dragon breathes fire.
+- `web/arena.html`: a small example of it, to walk and fight in: https://eliasdevai.github.io/bloodrig/web/arena.html
+
 ## 0.12.0 — 2027-01-02
 
 - One way of moving for everything that is exported, drawn or filmed: people walk on straight legs over heel and toes, their run leaves the floor, empty arms hang, and

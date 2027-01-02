@@ -77,7 +77,7 @@ Put the program in your PATH, or write where it is wherever it says `bloodrig` b
 
 ## Try it, without an AI
 
-Open **[BloodRig Studio](https://eliasdevai.github.io/bloodrig/)** directly in your browser (or the [character mixer](https://eliasdevai.github.io/bloodrig/web/mix.html)) — nothing leaves your device.
+Open **[BloodRig Studio](https://eliasdevai.github.io/bloodrig/)** directly in your browser (or the [character mixer](https://eliasdevai.github.io/bloodrig/web/mix.html), or [fight in the arena](https://eliasdevai.github.io/bloodrig/web/arena.html)) — nothing leaves your device.
 
 Or run it locally:
 
@@ -126,6 +126,21 @@ Bloodrig.player(orc).play("walk")
 ```
 
 Both of these are part of bloodrig, so the AGPL-3.0 goes for them too. A finished `.glb` in your game asks nothing of you.
+
+### Somebody you play
+
+`rig.live(recipe)` gives a figure that is not played from finished clips: the engine makes its pose anew for every picture, in about a quarter of a millisecond.
+
+```js
+const hero = rig.live(recipe), drawn = artist.load(hero.figure)
+hero.tick(dt, { x, z, run })                          // where the stick points
+hero.does('attack', { x: foe.x, z: foe.z, wide: 0.4, high: 1.8 }) // turns to somebody and steps up; legs go on walking
+const at = hero.touches({ x: foe.x, z: foe.z, wide: 0.4, high: 1.8 })
+if (at) foe.struck(foe.x - hero.x, foe.z - hero.z)     // only when the blade is really there, and where
+drawn.pose(hero.bones)
+```
+
+A foot that stands stays where it stands, a step is as long as the legs make it, and cloth swings with what really happens. **[The arena](https://eliasdevai.github.io/bloodrig/web/arena.html)** is a small example to fight in, with a keyboard, a mouse or a thumb (`web/arena.html`, `web/arena.js`). Who plays the clips of a .glb instead finds with `bloodrig facts` at which moment each blow lands.
 
 ## A film
 

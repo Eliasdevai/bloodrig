@@ -13,6 +13,7 @@ const GIVE_CLIPS: i32 = 3i32
 const GIVE_POINTS: i32 = 4i32
 const GIVE_TRIS: i32 = 5i32
 const GIVE_BONES: i32 = 6i32
+const GIVE_FACTS: i32 = 7i32
 
 priv fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
 
@@ -101,3 +102,108 @@ pub fn web_figure(recipe: [u8], wish: [u8]) -> i32 {
         }
     }
 }
+
+/// A figure that somebody plays (`Live`), with everything to draw it; what it strikes with and how far its steps go come along as facts.
+/// The answer is its number for the calls below, 0 when the recipe is wrong.
+@export("bloodrig_live")
+pub fn web_live(recipe: [u8]) -> u64 {
+    provide { std.tasks.PoolTasks, Page } {
+        match try { make_character(text_of(recipe))? } {
+            .Ok(c) => {
+                let s = Live.new(move c)
+                match try { figure_from(s.fine, [])? } {
+                    .Ok(f) => {
+                        Page.give(GIVE_POINTS, 0i32, 0i32, f.points.view_of())
+                        Page.give(GIVE_TRIS, 0i32, 0i32, f.tris.view_of())
+                        Page.give(GIVE_CLIPS, 0i32, 0i32, std.bytes.of_str(f.index).view_of())
+                    }
+                    .Err(e) => {
+                        Page.give(GIVE_ERROR, 0i32, 0i32, std.bytes.of_str(e.message).view_of())
+                        return 0u64
+                    }
+                }
+                Page.give(GIVE_FACTS, 0i32, 0i32, std.bytes.of_str(s.facts()).view_of())
+                match std.hot.try_box_new(move s) { .Ok(b) => b, .Err(_) => 0u64 }
+            }
+            .Err(e) => {
+                Page.give(GIVE_ERROR, 0i32, 0i32, std.bytes.of_str(e.message).view_of())
+                0u64
+            }
+        }
+    }
+}
+
+/// One picture further. `out`: where it is (x, z, yaw), how fast, whether it is busy, and then 12 numbers a bone. The answer: what it told,
+/// 1 a step, 2 a blow begins, 4 something leaves its hand, 8 it is done, 16 it is breathing, 32 it has an arrow in its hand. Before the bones also where its breath or
+/// bolt leaves it (x, y, z) and which way; with a bow, from the hand on the string to the one on the bow.
+@export("bloodrig_live_tick")
+pub fn web_live_tick(live: u64, dt: f32, x: f32, z: f32, run: i32, mut out: [f32]) -> i32 {
+    let .Some(s) = std.hot.try_box_take<Live>(live) else { return 0i32 }
+    s.tick(Steer { x, z, run: run != 0i32 }, dt)
+    let bits: i32 = 0
+    for t in s.told { bits = bits | (match t { .Step => 1i32, .Swing => 2i32, .Loose => 4i32, .Over => 8i32 }) }
+    if s.breathes() { bits = bits | 16i32 }
+    if s.nocked() { bits = bits | 32i32 }
+    let (at, way) = s.mouth()
+    let head = [s.x, s.z, s.yaw, s.speed, if s.busy() { 1.0f32 } else { 0.0f32 }, at.x, at.y, at.z, way.x, way.y, way.z]
+    if out.len() > 11u64 {
+        for i in 0u64..11u64 { out[i] = head[i] }
+        s.bones(mut out, 11u64)
+    }
+    let _ = std.hot.try_box_put(live, move s)
+    bits
+}
+
+/// Begins a movement; `wide` above 0: against somebody at x, z who is that thick and that tall.
+@export("bloodrig_live_does")
+pub fn web_live_does(live: u64, name: [u8], x: f32, z: f32, wide: f32, high: f32) -> i32 {
+    let .Some(s) = std.hot.try_box_take<Live>(live) else { return 0i32 }
+    let ok = s.does(text_of(name), if wide > 0.0 { .Some(Mark { x, z, wide, high }) } else { .None })
+    let _ = std.hot.try_box_put(live, move s)
+    if ok { 1i32 } else { 0i32 }
+}
+
+/// Breathes at x, y, z for so many seconds; 0 when it has no mouth or is busy.
+@export("bloodrig_live_breathe")
+pub fn web_live_breathe(live: u64, x: f32, y: f32, z: f32, seconds: f32) -> i32 {
+    let .Some(s) = std.hot.try_box_take<Live>(live) else { return 0i32 }
+    let ok = s.breathe(v3(x, y, z), seconds)
+    let _ = std.hot.try_box_put(live, move s)
+    if ok { 1i32 } else { 0i32 }
+}
+
+/// It is hit, thrown towards x, z. `how`: how hard, from 0 to 1; 2 is the last blow, below 0 it gets up again.
+@export("bloodrig_live_struck")
+pub fn web_live_struck(live: u64, x: f32, z: f32, how: f32) {
+    let .Some(s) = std.hot.try_box_take<Live>(live) else { return }
+    if how < 0.0 { s.rises() } else { s.struck(x, z, std.f32.min(1.0, how), how >= 2.0) }
+    let _ = std.hot.try_box_put(live, move s)
+}
+
+/// Whether what it strikes with touched somebody in the last picture, and where (x, y, z).
+@export("bloodrig_live_touches")
+pub fn web_live_touches(live: u64, x: f32, z: f32, wide: f32, high: f32, mut out: [f32]) -> i32 {
+    let .Some(s) = std.hot.try_box_take<Live>(live) else { return 0i32 }
+    let got = s.touches(x, z, wide, high)
+    let _ = std.hot.try_box_put(live, move s)
+    if got is .Some(p) {
+        if out.len() > 2u64 {
+            out[0] = p.x
+            out[1] = p.y
+            out[2] = p.z
+        }
+        return 1i32
+    }
+    0i32
+}
+
+@export("bloodrig_live_place")
+pub fn web_live_place(live: u64, x: f32, z: f32, yaw: f32) {
+    let .Some(s) = std.hot.try_box_take<Live>(live) else { return }
+    s.stands_at(x, z)
+    s.looks(yaw)
+    let _ = std.hot.try_box_put(live, move s)
+}
+
+@export("bloodrig_live_drop")
+pub fn web_live_drop(live: u64) { let _ = std.hot.try_box_take<Live>(live) }
